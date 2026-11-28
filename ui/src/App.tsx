@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { api } from '@/api/client';
+import { api, ServiceError, ServiceUnreachableError } from '@/api/client';
 import { Alert, Button, Card, Skeleton, ToastProvider } from '@/components/primitives';
 import { Shell } from '@/components/shell';
 import { Products } from '@/modules/catalogue/Products';
@@ -50,7 +50,7 @@ function Entry() {
   }
 
   if (setup.isError) {
-    return <Unreachable />;
+    return <Unreachable error={setup.error} />;
   }
 
   if (setup.data?.setup_required && !provisioned) {
@@ -125,7 +125,25 @@ function Starting() {
   );
 }
 
-function Unreachable() {
+/*
+ * The first request failed. Say which way: a service that could not be reached at all,
+ * or one that answered and refused, quoting its reason, since the two need different
+ * remedies and "not responding" would be untrue of the second.
+ */
+function Unreachable({ error }: { error: unknown }) {
+  const answered = error instanceof ServiceError;
+  const title = answered
+    ? 'The application service refused the request'
+    : 'The application service is not responding';
+  let reason: string;
+  if (answered) {
+    reason = `${error.message} (${error.code}, HTTP ${error.status})`;
+  } else if (error instanceof ServiceUnreachableError) {
+    reason =
+      'The local service could not be reached. It may still be starting, or it may have stopped.';
+  } else {
+    reason = error instanceof Error ? error.message : 'The first request could not be completed.';
+  }
   return (
     <div className="centred">
       <div className="centred__panel">
@@ -138,12 +156,13 @@ function Unreachable() {
             <span className="brand-lockup__edition">Service unavailable</span>
           </span>
         </div>
-        <Card title="The application service is not responding">
+        <Card title={title}>
           <div className="stack gap-4">
-            <Alert tone="error">
-              The local service could not be reached. It may still be starting, or it may have
-              stopped.
-            </Alert>
+            <Alert tone="error">{reason}</Alert>
+            <p className="muted">
+              Closing and reopening the application starts the service afresh. If this
+              persists, the application log holds the details.
+            </p>
             <Button tone="primary" block onClick={() => window.location.reload()}>
               Try again
             </Button>
