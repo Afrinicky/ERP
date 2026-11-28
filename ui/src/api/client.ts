@@ -324,14 +324,20 @@ function askDesktopForToken(): Promise<string | null> {
     function ask(): void {
       const bridge = window.pywebview?.api?.local_token;
       if (!bridge) return;
+      // A bridge that fails or answers nothing ends nothing: the host's route may still
+      // arrive. Only a token, or the time limit, settles the wait.
       bridge().then(
-        (token) => settle(token || null),
-        () => settle(null),
+        (token) => {
+          if (token) settle(token);
+        },
+        () => undefined,
       );
     }
     // Two routes, whichever arrives first: the page asks the bridge, and the host, once
     // it sees the page loaded, hands the token in through this function.
-    window.nicklandReceiveToken = (token: string) => settle(token || null);
+    window.nicklandReceiveToken = (token: string) => {
+      if (token) settle(token);
+    };
     window.addEventListener('pywebviewready', ask);
     ask();
   });
