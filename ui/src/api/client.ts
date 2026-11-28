@@ -291,6 +291,8 @@ interface DesktopBridge {
 declare global {
   interface Window {
     pywebview?: DesktopBridge;
+    /** The host's second route for the token: it calls this once the page has loaded. */
+    nicklandReceiveToken?: (token: string) => void;
   }
 }
 
@@ -316,16 +318,26 @@ function askDesktopForToken(): Promise<string | null> {
       settled = true;
       window.clearTimeout(timer);
       window.removeEventListener('pywebviewready', ask);
+      delete window.nicklandReceiveToken;
       resolve(token);
     }
     function ask(): void {
       const bridge = window.pywebview?.api?.local_token;
       if (!bridge) return;
+      // A bridge that fails or answers nothing ends nothing: the host's route may still
+      // arrive. Only a token, or the time limit, settles the wait.
       bridge().then(
-        (token) => settle(token || null),
-        () => settle(null),
+        (token) => {
+          if (token) settle(token);
+        },
+        () => undefined,
       );
     }
+    // Two routes, whichever arrives first: the page asks the bridge, and the host, once
+    // it sees the page loaded, hands the token in through this function.
+    window.nicklandReceiveToken = (token: string) => {
+      if (token) settle(token);
+    };
     window.addEventListener('pywebviewready', ask);
     ask();
   });
@@ -482,7 +494,13 @@ async function request<T>(
   if (response.status === 204) return undefined as T;
 
   const text = await response.text();
-  const payload: unknown = text ? JSON.parse(text) : null;
+  let payload: unknown = null;
+  try {
+    payload = text ? JSON.parse(text) : null;
+  } catch {
+    // Not JSON (a bare error page): the status below still says what happened.
+    payload = null;
+  }
 
   if (!response.ok) {
     const envelope = payload as { error?: ApiError } | null;

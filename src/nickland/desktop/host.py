@@ -7,10 +7,12 @@ is exposed to the network.
 
 from __future__ import annotations
 
+import json
 import secrets
 import socket
 import threading
 from dataclasses import dataclass
+from typing import Any
 
 import uvicorn
 
@@ -29,6 +31,15 @@ INITIAL_SIZE = (1440, 900)
 DESKTOP_SHELL_QUERY = "shell=desktop"
 
 
+def _hand_in_token(window: Any, token: str) -> None:
+    script = "window.nicklandReceiveToken && window.nicklandReceiveToken(" + json.dumps(token) + ")"
+    try:
+        window.evaluate_js(script)
+        logger.info("Handed the window its token after the page loaded")
+    except Exception:  # the window closed first; nothing is waiting for it
+        logger.exception("Could not hand the window its token")
+
+
 class WindowBridge:
     """What the page inside the application window may ask of the host: its token.
 
@@ -42,6 +53,7 @@ class WindowBridge:
         self._token = token
 
     def local_token(self) -> str:
+        logger.info("The window asked for its token through the bridge")
         return self._token
 
 
@@ -250,7 +262,7 @@ def run() -> int:
         # would record it, nor through the served page, which any local process could
         # fetch. The interface asks for it before its first request; the query string
         # only tells it that it is running in this window and should ask.
-        webview.create_window(
+        window = webview.create_window(
             WINDOW_TITLE,
             url=f"{service.url}/?{DESKTOP_SHELL_QUERY}",
             width=INITIAL_SIZE[0],
@@ -260,6 +272,10 @@ def run() -> int:
             confirm_close=True,
             js_api=WindowBridge(service.token),
         )
+        # The second route: once the window reports the page loaded, hand the token in
+        # directly. The page takes whichever of the two arrives first and is waiting for
+        # either, so a bridge call that fails on some WebView does not leave it locked out.
+        window.events.loaded += lambda: _hand_in_token(window, service.token)
         webview.start()
         return 0
     finally:

@@ -67,6 +67,9 @@ from nickland.domain.identity import LockoutPolicy, PasswordPolicy, SessionPolic
 from nickland.persistence.models import Business
 from nickland.platform.clock import Clock
 from nickland.platform.config import Settings
+from nickland.platform.logging import get_logger
+
+logger = get_logger(__name__)
 
 SESSION_HEADER = "X-Nickland-Session"
 LOCAL_HEADER = "X-Nickland-Local-Token"
@@ -149,6 +152,12 @@ def verify_local_token(
     if runtime.local_token is None:
         return
     if local_token != runtime.local_token:
+        # Logged, because the window cannot say why it was refused, and a window that
+        # never received its token is otherwise indistinguishable from one that crashed.
+        logger.warning(
+            "Refused a request %s the desktop token",
+            "without" if not local_token else "with the wrong",
+        )
         raise AuthenticationError("This request did not come from the application.")
 
 
