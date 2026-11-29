@@ -21,6 +21,9 @@ ICON = str(ROOT / "packaging" / "assets" / "nickland.ico")
 
 datas = [
     (str(ROOT / "ui" / "dist"), "ui"),
+    # Read at run time from nickland.platform.frozen.resource_root(), under these paths.
+    (str(ROOT / "tokens"), "tokens"),
+    (str(ROOT / "ui" / "public" / "mark.svg"), "ui/public"),
     (str(SRC / "nickland" / "persistence" / "migrations"), "nickland/persistence/migrations"),
 ]
 for package in ("weasyprint", "pyphen", "tinycss2", "cssselect2", "tinyhtml5", "fontTools"):

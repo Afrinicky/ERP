@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from functools import lru_cache
-from pathlib import Path
 from typing import Any
 
 from nickland.domain.colour import (
@@ -27,8 +26,9 @@ from nickland.domain.colour import (
     tint,
 )
 from nickland.domain.errors import ValidationError
+from nickland.platform.frozen import resource_root
 
-TOKENS_ROOT = Path(__file__).resolve().parents[3] / "tokens"
+TOKENS_ROOT = resource_root() / "tokens"
 
 
 @dataclass(frozen=True, slots=True)

@@ -18,7 +18,6 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -51,8 +50,9 @@ from nickland.persistence.document_models import (
 )
 from nickland.persistence.models import Address, Branch, Business
 from nickland.platform.clock import Clock, SystemClock
+from nickland.platform.frozen import resource_root
 
-MARK_PATH = Path(__file__).resolve().parents[4] / "ui" / "public" / "mark.svg"
+MARK_PATH = resource_root() / "ui" / "public" / "mark.svg"
 """The product mark, used on a document until the business uploads its own logo."""
 
 ACKNOWLEDGEMENT_KINDS = frozenset({"signature", "scan", "photograph", "verbal"})
