@@ -19,6 +19,20 @@ def bundle_root() -> Path | None:
     return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
 
 
+def resource_root() -> Path:
+    """Where files that ship beside the package are: the theme tokens, the brand mark.
+
+    The bundle when frozen, where the PyInstaller specification puts them under the same
+    relative paths; otherwise the source tree, of which they are part. A path built by
+    walking up from a module's own file finds the source tree only, and an installed copy
+    then looks for them beside its program folder, where they are not.
+    """
+    bundle = bundle_root()
+    if bundle is not None:
+        return bundle
+    return Path(__file__).resolve().parents[3]
+
+
 def prepare() -> None:
     """Make the bundled GTK and Pango libraries visible to WeasyPrint on Windows."""
     root = bundle_root()
