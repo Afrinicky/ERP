@@ -8,10 +8,10 @@
  * approximated here. The preview keeps nothing, so a quotation exists only once it is
  * saved; that matters because a quotation cannot afterwards be deleted.
  *
- * A line is priced from its cost. Where the operator knows the price they intend to
- * charge rather than the margin they intend to earn, "Price to charge" sets the line's
- * margin to reach it; the figure shown back is still the engine's, so a rate that
- * cannot land exactly on the asking price is visible rather than hidden.
+ * A line is priced from its cost. Where the operator states the price to charge
+ * instead of the margin to earn, that price is sent to the service, which solves for
+ * the margin reaching it against the landed cost. The price shown back is the
+ * engine's, so a rate that cannot land exactly on the stated price remains visible.
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -54,6 +54,8 @@ interface LineForm {
   costSource: string | null;
   /** Empty means the margin policy decides. */
   marginRate: string;
+  /** What to charge per unit; the service solves for the margin that reaches it. */
+  askingPrice: string;
   marginMethod: 'markup_on_cost' | 'target_gross_margin';
   discountValue: string;
   discountMethod: 'percentage' | 'amount';
@@ -101,6 +103,7 @@ function blankLine(): LineForm {
     unitCost: '',
     costSource: null,
     marginRate: '',
+    askingPrice: '',
     marginMethod: 'markup_on_cost',
     discountValue: '0',
     discountMethod: 'percentage',
@@ -116,28 +119,6 @@ function priceable(line: LineForm): boolean {
     line.unitCost.trim() !== '' &&
     /^\d*(\.\d*)?$/.test(line.unitCost.trim())
   );
-}
-
-/**
- * The margin rate that takes a cost to an asking price.
- *
- * This solves for an input, not for a figure anyone is shown: the price displayed is
- * always the one the engine returns for the rate this produces. A rate that rounds to
- * a price a pesewa away is therefore visible on the screen rather than assumed.
- */
-function rateForPrice(
-  cost: string,
-  price: string,
-  method: LineForm['marginMethod'],
-): string | null {
-  const costValue = Number(cost);
-  const priceValue = Number(price);
-  if (!Number.isFinite(costValue) || !Number.isFinite(priceValue)) return null;
-  if (costValue <= 0 || priceValue <= 0) return null;
-  const rate =
-    method === 'markup_on_cost' ? priceValue / costValue - 1 : 1 - costValue / priceValue;
-  if (!Number.isFinite(rate) || rate < 0 || rate >= 1_000) return null;
-  return rate.toFixed(6);
 }
 
 export function QuotationBuilder({
@@ -273,9 +254,11 @@ export function QuotationBuilder({
         unit_id: line.unitId,
         unit_cost: line.unitCost,
         line_weight: line.lineWeight || '0',
-        ...(line.marginRate.trim()
-          ? { margin_method: line.marginMethod, margin_rate: line.marginRate }
-          : {}),
+        ...(line.askingPrice.trim()
+          ? { margin_method: line.marginMethod, target_unit_price: line.askingPrice }
+          : line.marginRate.trim()
+            ? { margin_method: line.marginMethod, margin_rate: line.marginRate }
+            : {}),
         discount_method: line.discountMethod,
         discount_value: line.discountValue || '0',
       })),
@@ -372,7 +355,7 @@ export function QuotationBuilder({
       <WorkSurface>
         <PageHeading
           title={requestId ? 'Quote a request' : 'New quotation'}
-          detail="The figures are the service’s own, recalculated as you type. Nothing is kept until you save."
+          detail="Every figure is the service’s, recalculated as the form is filled in. Nothing is recorded until the quotation is saved."
         />
 
         {request.data ? (
@@ -407,7 +390,7 @@ export function QuotationBuilder({
             <Field
               label="Valid until"
               optional
-              hint="After this date the quotation expires on its own."
+              hint="The quotation expires after this date."
               error={fieldError(save.error, 'valid_until')}
             >
               {(id) => (
@@ -466,12 +449,12 @@ export function QuotationBuilder({
         <Charges charges={charges} onChange={setCharges} />
 
         {/* -------------------------------------------------------------- terms */}
-        <Card title="Terms" subtitle="What the customer is told about validity and payment.">
+        <Card title="Terms" subtitle="Validity and payment, as stated to the customer.">
           <div className="form-grid">
             <Field
               label="Discount on the whole quotation"
               optional
-              hint="A percentage off every line, after each line’s own discount."
+              hint="A percentage off every line, applied after each line’s own discount."
             >
               {(id) => (
                 <TextInput
@@ -511,11 +494,11 @@ export function QuotationBuilder({
         <Card title="What the customer pays">
           {!ready ? (
             <EmptyState
-              title="Not enough to price yet"
-              detail="Choose a customer, then give a line a description, a quantity and a cost."
+              title="Not yet priceable"
+              detail="Select a customer, then give a line a description, a quantity and a cost."
             />
           ) : preview.isError ? (
-            <Alert tone="error" title="The quotation cannot be priced as it stands">
+            <Alert tone="error" title="The quotation cannot be priced as entered">
               {describe(preview.error).message}
             </Alert>
           ) : !priced ? (
@@ -545,7 +528,7 @@ export function QuotationBuilder({
                 </p>
               ) : null}
               {priced.requires_approval ? (
-                <Alert tone="warning" title="This quotation will need approval before it is issued">
+                <Alert tone="warning" title="Approval is required before this quotation may be issued">
                   {priced.approval_reason ?? 'The discount exceeds your limit.'}
                 </Alert>
               ) : null}
@@ -599,18 +582,6 @@ function LineEditor({
   onRemove: () => void;
 }) {
   const currency = useCurrency();
-  const [asking, setAsking] = useState('');
-
-  /* Setting an asking price sets the margin that reaches it; the engine confirms it. */
-  const askFor = (value: string) => {
-    setAsking(value);
-    if (!value.trim()) {
-      onChange({ marginRate: '' });
-      return;
-    }
-    const rate = rateForPrice(line.unitCost, value, line.marginMethod);
-    if (rate !== null) onChange({ marginRate: rate });
-  };
 
   return (
     <div className="builder-line">
@@ -638,14 +609,14 @@ function LineEditor({
           <Field
             label="Find a catalogue item"
             optional
-            hint="Or type the description below for something not in the catalogue."
+            hint="Leave blank and enter a description below for an item not in the catalogue."
           >
             {() => <ProductFinder onSelect={onTake} sellableOnly />}
           </Field>
         </div>
 
         <div className="form-grid__full">
-          <Field label="Description" required hint="What the customer will read on the quotation.">
+          <Field label="Description" required hint="As it will appear on the quotation.">
             {(id) => (
               <TextInput
                 id={id}
@@ -704,16 +675,20 @@ function LineEditor({
         <Field
           label="Price to charge"
           optional
-          hint="Per unit. Sets the margin needed to reach it."
+          hint={
+            line.askingPrice.trim() && priced
+              ? `Priced at ${money(priced.unit_net_price, currency)} a unit.`
+              : 'Per unit. The service finds the margin that reaches it.'
+          }
         >
           {(id, describedBy) => (
             <TextInput
               id={id}
               aria-describedby={describedBy}
               numeric
-              value={asking}
+              value={line.askingPrice}
               placeholder={priced ? priced.unit_net_price : '0.00'}
-              onChange={(event) => askFor(event.target.value)}
+              onChange={(event) => onChange({ askingPrice: event.target.value })}
             />
           )}
         </Field>
@@ -722,11 +697,13 @@ function LineEditor({
           label="Margin"
           optional
           hint={
-            line.marginRate
-              ? `${percent(Number(line.marginRate), 2)} ${
-                  line.marginMethod === 'markup_on_cost' ? 'on cost' : 'of the price'
-                }`
-              : 'Blank uses the pricing policy.'
+            line.askingPrice.trim()
+              ? 'A price to charge is set, so the service works the margin out.'
+              : line.marginRate
+                ? `${percent(Number(line.marginRate), 2)} ${
+                    line.marginMethod === 'markup_on_cost' ? 'on cost' : 'of the price'
+                  }`
+                : 'Blank uses the pricing policy.'
           }
         >
           {(id, describedBy) => (
@@ -736,10 +713,8 @@ function LineEditor({
               numeric
               value={line.marginRate}
               placeholder="policy"
-              onChange={(event) => {
-                setAsking('');
-                onChange({ marginRate: event.target.value });
-              }}
+              disabled={Boolean(line.askingPrice.trim())}
+              onChange={(event) => onChange({ marginRate: event.target.value })}
             />
           )}
         </Field>
@@ -749,14 +724,9 @@ function LineEditor({
             <Select
               id={id}
               value={line.marginMethod}
-              onChange={(event) => {
-                const method = event.target.value as LineForm['marginMethod'];
-                onChange({ marginMethod: method });
-                if (asking) {
-                  const rate = rateForPrice(line.unitCost, asking, method);
-                  if (rate !== null) onChange({ marginMethod: method, marginRate: rate });
-                }
-              }}
+              onChange={(event) =>
+                onChange({ marginMethod: event.target.value as LineForm['marginMethod'] })
+              }
             >
               <option value="markup_on_cost">Markup on cost</option>
               <option value="target_gross_margin">Target gross margin</option>
@@ -764,7 +734,7 @@ function LineEditor({
           )}
         </Field>
 
-        <Field label="Discount" optional hint="Off this line only.">
+        <Field label="Discount" optional hint="Applied to this line only.">
           {(id) => (
             <TextInput
               id={id}
@@ -864,8 +834,8 @@ function Charges({
     >
       {charges.length === 0 ? (
         <EmptyState
-          title="No charges"
-          detail="Add one where a cost of getting the goods here belongs in the price."
+          title="No charges recorded"
+          detail="Add a charge where a cost of delivery belongs in the price."
         />
       ) : (
         <div className="stack gap-4">

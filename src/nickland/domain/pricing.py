@@ -579,6 +579,43 @@ def apply_margin(cost_base: Decimal, method: MarginMethod, rate: Decimal) -> Dec
     return gross_up(money(cost_base), rate)
 
 
+def margin_rate_for_price(cost_base: Decimal, price: Decimal, method: MarginMethod) -> Decimal:
+    """The rate that takes a cost base to an asking price: the inverse of apply_margin.
+
+    A quotation is priced from cost and margin, but a seller often knows the price
+    they mean to charge and not the margin it implies. Solving for the rate here keeps
+    that arithmetic in the engine, so the price the customer is shown is still the one
+    apply_margin produces from the stored rate, and the margin reported against the
+    line is the margin actually earned.
+
+    A cost base of zero has no answer in either method: nothing marked up by any rate
+    is still nothing, and a gross-up of zero is zero. The caller is told so rather
+    than handed a rate that silently prices the line at nothing.
+    """
+    if cost_base <= ZERO:
+        raise ValidationError(
+            "A price cannot be worked back to a margin without a cost. Record what "
+            "the line costs first.",
+            field="target_unit_price",
+        )
+    if price <= ZERO:
+        raise ValidationError("An asking price is above zero.", field="target_unit_price")
+    if method is MarginMethod.MARKUP_ON_COST:
+        if price < cost_base:
+            raise ValidationError(
+                "That price is below cost, and a markup cannot be negative. Lower the "
+                "cost, or price the line by a target gross margin instead.",
+                field="target_unit_price",
+            )
+        return money(divide(money(price), money(cost_base)) - ONE)
+    if price <= cost_base:
+        raise ValidationError(
+            "That price is at or below cost, so there is no gross margin to target.",
+            field="target_unit_price",
+        )
+    return money(divide(money(price - cost_base), money(price)))
+
+
 def realised_margin_rate(cost_base: Decimal, price: Decimal) -> Decimal:
     """The gross margin a price actually achieves, as a fraction of the price.
 

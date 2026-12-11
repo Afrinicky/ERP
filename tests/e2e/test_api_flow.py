@@ -6,6 +6,7 @@ import base64
 import json
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 
 from fastapi.testclient import TestClient
 
@@ -1654,3 +1655,66 @@ class TestQuotationPreview:
         body = response.json()
         assert body["costing"] is None
         assert Decimal(body["quotation"]["net_total"]) == Decimal("1250")
+
+    def test_an_asking_price_is_solved_into_a_margin(self, admin_client: TestClient) -> None:
+        """PRD 6.3: the operator may state the price and let the engine find the margin.
+
+        Nothing is worked out in the interface, so the asking price travels to the
+        service and comes back as the price the customer is quoted.
+        """
+        world = self._world(admin_client)
+        draft = self._draft(world)
+        line = cast(list[dict[str, object]], draft["lines"])[0]
+        del line["margin_rate"]
+        line["target_unit_price"] = "55"
+
+        response = admin_client.post(f"{API}/quotations/preview", json=draft)
+        assert response.status_code == 200, response.text
+        body = response.json()
+
+        assert Decimal(body["quotation"]["lines"][0]["unit_net_price"]) == Decimal("55")
+        assert Decimal(body["quotation"]["net_total"]) == Decimal("1375")
+        # 25 units sold at 55 against a cost of 40: fifteen cedis a unit of contribution.
+        assert Decimal(body["costing"]["margin_total"]) == Decimal("375")
+
+    def test_an_asking_price_covers_an_apportioned_charge(self, admin_client: TestClient) -> None:
+        """A charge spread onto the line is part of what it costs, so the margin is
+        solved against the landed cost, not the supplier's invoice alone."""
+        world = self._world(admin_client)
+        draft = self._draft(world)
+        line = cast(list[dict[str, object]], draft["lines"])[0]
+        del line["margin_rate"]
+        line["target_unit_price"] = "55"
+        draft["expenses"] = [
+            {"category": "freight", "amount": "250", "reference": "FRT-1", "method": "by_value"}
+        ]
+
+        body = admin_client.post(f"{API}/quotations/preview", json=draft).json()
+
+        assert Decimal(body["quotation"]["lines"][0]["unit_net_price"]) == Decimal("55")
+        # Cost 1,000 plus 250 of freight landed on the only line: 125 is left over.
+        assert Decimal(body["costing"]["margin_total"]) == Decimal("125")
+
+    def test_an_asking_price_below_cost_is_refused(self, admin_client: TestClient) -> None:
+        """A markup cannot be negative, and the refusal says what to do instead."""
+        world = self._world(admin_client)
+        draft = self._draft(world)
+        line = cast(list[dict[str, object]], draft["lines"])[0]
+        del line["margin_rate"]
+        line["target_unit_price"] = "30"
+
+        response = admin_client.post(f"{API}/quotations/preview", json=draft)
+        assert response.status_code == 422, response.text
+        assert "below cost" in response.text
+
+    def test_a_saved_quotation_holds_the_asking_price(self, admin_client: TestClient) -> None:
+        """What the preview showed is what the saved quotation carries."""
+        world = self._world(admin_client)
+        draft = self._draft(world)
+        line = cast(list[dict[str, object]], draft["lines"])[0]
+        del line["margin_rate"]
+        line["target_unit_price"] = "55"
+
+        response = admin_client.post(f"{API}/quotations", json=draft)
+        assert response.status_code == 200, response.text
+        assert Decimal(response.json()["lines"][0]["unit_net_price"]) == Decimal("55")

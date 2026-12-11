@@ -667,6 +667,7 @@ def _draft(body: CreateQuotationContract) -> QuotationDraft:
                 line_volume=line.line_volume,
                 margin_method=line.margin_method,
                 margin_rate=line.margin_rate,
+                target_unit_price=line.target_unit_price,
                 commission_selected=line.commission_selected,
                 discount_method=line.discount_method,
                 discount_value=line.discount_value,

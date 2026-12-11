@@ -381,6 +381,7 @@ class QuotationLineContract(Contract):
     line_volume: Decimal = Decimal("0")
     margin_method: str | None = None
     margin_rate: Decimal | None = None
+    target_unit_price: Decimal | None = None
     commission_selected: bool = False
     discount_method: str = "percentage"
     discount_value: Decimal = Decimal("0")
@@ -395,6 +396,7 @@ class QuotationLineContract(Contract):
         "line_weight",
         "line_volume",
         "margin_rate",
+        "target_unit_price",
         "discount_value",
         mode="before",
     )(_refuse_float)
