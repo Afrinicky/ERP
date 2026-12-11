@@ -597,6 +597,17 @@ class CostingReply(Reply):
     allocations: list[AllocationReply] = Field(default_factory=list)
 
 
+class QuotationPreviewReply(Reply):
+    """A costed draft that was never kept.
+
+    The costing is absent for an actor without ``costing.view``: the preview tells a
+    sales person what the customer pays and nothing about what it cost.
+    """
+
+    quotation: QuotationReply
+    costing: CostingReply | None = None
+
+
 class InstalmentReply(Reply):
     id: uuid.UUID
     sequence: int

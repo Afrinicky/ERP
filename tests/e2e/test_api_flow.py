@@ -1543,3 +1543,108 @@ class TestRegisterOverHttp:
         closed = admin_client.post(f"{API}/pos/shifts/{shift_id}/approve").json()
         assert closed["shift"]["state"] == "closed"
         assert closed["shift"]["approved_by"] == "N. Nickland"
+
+
+class TestQuotationPreview:
+    """Pricing a quotation before it exists. PRD 6.3.
+
+    The builder shows the customer's figure as the form is filled in, and nothing may
+    be priced in the presentation layer, so the preview runs the real engine over a
+    draft and throws the draft away.
+    """
+
+    def _world(self, admin_client: TestClient) -> dict[str, str]:
+        customer = admin_client.post(
+            f"{API}/parties", json={"name": "Korle Bu Laboratory", "is_customer": True}
+        ).json()
+        unit = admin_client.get(f"{API}/units").json()[0]
+        product = admin_client.post(
+            f"{API}/products",
+            json={"sku": "GLV-010", "name": "Examination gloves", "stock_unit_id": unit["id"]},
+        ).json()
+        return {"customer": customer["id"], "product": product["id"]}
+
+    def _draft(self, world: dict[str, str]) -> dict[str, object]:
+        return {
+            "customer_id": world["customer"],
+            "lines": [
+                {
+                    "description": "Examination gloves, box of 100",
+                    "quantity": "25",
+                    "product_id": world["product"],
+                    "unit_cost": "40",
+                    "margin_method": "markup_on_cost",
+                    "margin_rate": "0.25",
+                }
+            ],
+        }
+
+    def test_the_preview_prices_the_draft(self, admin_client: TestClient) -> None:
+        world = self._world(admin_client)
+        response = admin_client.post(f"{API}/quotations/preview", json=self._draft(world))
+        assert response.status_code == 200, response.text
+        body = response.json()
+
+        quotation = body["quotation"]
+        assert quotation["state"] == "draft"
+        assert len(quotation["lines"]) == 1
+        # 25 units at a cost of 40 marked up a quarter: 50 each, 1,250 the line.
+        assert Decimal(quotation["lines"][0]["unit_net_price"]) == Decimal("50")
+        assert Decimal(quotation["net_total"]) == Decimal("1250")
+        assert quotation["customer_name"] == "Korle Bu Laboratory"
+
+        # The administrator holds costing.view, so the build-up comes back with it.
+        assert body["costing"] is not None
+        assert Decimal(body["costing"]["margin_total"]) == Decimal("250")
+
+    def test_the_preview_keeps_nothing(self, admin_client: TestClient) -> None:
+        world = self._world(admin_client)
+        before = admin_client.get(f"{API}/quotations").json()["total"]
+        assert admin_client.post(f"{API}/quotations/preview", json=self._draft(world)).status_code == 200
+        assert admin_client.post(f"{API}/quotations/preview", json=self._draft(world)).status_code == 200
+        assert admin_client.get(f"{API}/quotations").json()["total"] == before
+
+    def test_a_discarded_preview_leaves_no_gap_in_the_sequence(
+        self, admin_client: TestClient
+    ) -> None:
+        """A preview must not consume a quotation number: the numbering is auditable."""
+        world = self._world(admin_client)
+        previewed = admin_client.post(f"{API}/quotations/preview", json=self._draft(world))
+        assert previewed.status_code == 200, previewed.text
+        reserved = previewed.json()["quotation"]["number"]
+
+        created = admin_client.post(f"{API}/quotations", json=self._draft(world))
+        assert created.status_code == 200, created.text
+        assert created.json()["number"] == reserved
+
+    def test_the_preview_refuses_an_empty_draft(self, admin_client: TestClient) -> None:
+        world = self._world(admin_client)
+        response = admin_client.post(
+            f"{API}/quotations/preview", json={"customer_id": world["customer"], "lines": []}
+        )
+        assert response.status_code == 422, response.text
+
+    def test_a_sales_person_previews_the_price_but_not_the_margin(
+        self, admin_client: TestClient
+    ) -> None:
+        """PRD 14: the preview tells a sales person what the customer pays, no more."""
+        world = self._world(admin_client)
+        admin_client.post(
+            f"{API}/users",
+            json={
+                "username": "selina",
+                "full_name": "S. Adjei",
+                "password": STAFF_PASSWORD,
+                "role_codes": ["sales_person"],
+            },
+        )
+        token = sign_in(admin_client, "selina", STAFF_PASSWORD)
+        response = admin_client.post(
+            f"{API}/quotations/preview",
+            json=self._draft(world),
+            headers={SESSION_HEADER: token},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["costing"] is None
+        assert Decimal(body["quotation"]["net_total"]) == Decimal("1250")

@@ -1351,6 +1351,17 @@ export interface QuotationPage {
   limit: number;
 }
 
+/**
+ * A costed draft that was never kept, as the quotation builder previews it.
+ *
+ * `costing` is null for anyone without the costing permission: the preview says what
+ * the customer pays and nothing about the margin behind it.
+ */
+export interface QuotationPreview {
+  quotation: Quotation;
+  costing: Costing | null;
+}
+
 export interface BuildUpStep {
   step: string;
   label: string;
