@@ -3,11 +3,20 @@
  * items a storekeeper picks from.
  */
 
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
 import type { Product, StockStateName, StockWarehouse } from "@/api/types";
-import { Field, Select, StatusChip, type Tone } from "@/components/primitives";
+import {
+  Field,
+  PickerList,
+  PickerOption,
+  SearchField,
+  Select,
+  StatusChip,
+  type Tone,
+} from "@/components/primitives";
 
 export function useWarehouses() {
   return useQuery({
@@ -17,10 +26,32 @@ export function useWarehouses() {
   });
 }
 
+/** The service refuses a page larger than this, so a longer catalogue is paged. */
+const PAGE = 200;
+
+/**
+ * Every stocked item, in pages.
+ *
+ * Asking for five hundred in one request was refused outright, which left every
+ * dialogue that picks an item — opening stock, adjustments, transfers, counts — with
+ * an empty list and no way to record anything at all.
+ */
 export function useStockedProducts() {
   return useQuery({
     queryKey: ["inventory", "products"],
-    queryFn: async () => (await api.catalogue.search({ item_class: "stocked", limit: 500 })).items,
+    queryFn: async () => {
+      const collected: Product[] = [];
+      for (let offset = 0; ; offset += PAGE) {
+        const page = await api.catalogue.search({
+          item_class: "stocked",
+          limit: PAGE,
+          offset,
+        });
+        collected.push(...page.items);
+        if (collected.length >= page.total || page.items.length === 0) break;
+      }
+      return collected;
+    },
     staleTime: 60_000,
   });
 }
@@ -56,6 +87,16 @@ export function WarehouseSelect({
   );
 }
 
+/** How many matches to offer before asking the operator to narrow the search. */
+const SHOWN = 8;
+
+/**
+ * Pick a stocked item by typing part of its code or name.
+ *
+ * A list of every stocked item in a drop-down is unreadable past a page of them, and
+ * a storekeeper knows the code or the first word of the name. The chosen item stays
+ * on screen with its code, because picking the wrong reagent is not a small mistake.
+ */
 export function ProductSelect({
   value,
   onChange,
@@ -67,23 +108,83 @@ export function ProductSelect({
   products: Product[];
   label?: string;
 }) {
+  const [term, setTerm] = useState("");
+  const chosen = useMemo(
+    () => products.find((item) => item.id === value) ?? null,
+    [products, value],
+  );
+
+  const matches = useMemo(() => {
+    const needle = term.trim().toLowerCase();
+    const pool = needle
+      ? products.filter(
+          (item) =>
+            item.sku.toLowerCase().includes(needle) ||
+            item.name.toLowerCase().includes(needle) ||
+            (item.manufacturer ?? "").toLowerCase().includes(needle),
+        )
+      : products;
+    return { shown: pool.slice(0, SHOWN), total: pool.length };
+  }, [products, term]);
+
+  if (chosen) {
+    return (
+      <Field label={label} required>
+        {() => (
+          <div className="finder__chosen">
+            <span className="finder__chosen-name">
+              {chosen.sku} — {chosen.name}
+            </span>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                onChange(null);
+                setTerm("");
+              }}
+            >
+              Change
+            </button>
+          </div>
+        )}
+      </Field>
+    );
+  }
+
   return (
     <Field label={label} required>
-      {(id) => (
-        <Select
-          id={id}
-          value={value}
-          onChange={(event) =>
-            onChange(products.find((item) => item.id === event.target.value) ?? null)
-          }
-        >
-          <option value="">Select an item</option>
-          {products.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.sku} · {item.name}
-            </option>
-          ))}
-        </Select>
+      {() => (
+        <div className="finder">
+          <SearchField
+            label={label}
+            value={term}
+            placeholder="Type a code or name"
+            onChange={setTerm}
+          />
+          <PickerList
+            empty={
+              products.length === 0
+                ? "No stocked item has been recorded in the catalogue."
+                : matches.total === 0
+                  ? `No stocked item matches “${term}”.`
+                  : matches.total > SHOWN
+                    ? `Showing ${SHOWN} of ${matches.total}. Narrow the search to see the rest.`
+                    : undefined
+            }
+          >
+            {matches.shown.map((item) => (
+              <PickerOption
+                key={item.id}
+                label={`${item.sku} — ${item.name}`}
+                secondary={item.manufacturer ?? undefined}
+                onSelect={() => {
+                  onChange(item);
+                  setTerm("");
+                }}
+              />
+            ))}
+          </PickerList>
+        </div>
       )}
     </Field>
   );

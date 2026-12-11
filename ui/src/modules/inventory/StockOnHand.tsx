@@ -5,7 +5,7 @@
  * adjustments are recorded from here; each posts to the ledger as it is saved.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -45,16 +45,25 @@ export function StockOnHand({
   canAdjust,
   canTransfer,
   showCost,
+  recordFor,
+  onRecorded,
 }: {
   canAdjust: boolean;
   canTransfer: boolean;
   showCost: boolean;
+  /**
+   * A SKU sent from the product record, meaning "put some of this on a shelf".
+   * The catalogue entry and the balance are separate records, and this is the
+   * bridge between them.
+   */
+  recordFor?: string | null;
+  onRecorded?: () => void;
 }) {
   const currency = useCurrency();
   const warehouses = useWarehouses();
   const [warehouseId, setWarehouseId] = useState("");
-  const [term, setTerm] = useState("");
-  const [dialogue, setDialogue] = useState<Dialogue>(null);
+  const [term, setTerm] = useState(recordFor ?? "");
+  const [dialogue, setDialogue] = useState<Dialogue>(recordFor && canAdjust ? "opening" : null);
   const [relocating, setRelocating] = useState<StockPosition | null>(null);
 
   const positions = useQuery({
@@ -228,7 +237,15 @@ export function StockOnHand({
         )}
       </Card>
 
-      {dialogue === "opening" ? <OpeningDialog onClose={() => setDialogue(null)} /> : null}
+      {dialogue === "opening" ? (
+        <OpeningDialog
+          startWith={recordFor ?? null}
+          onClose={() => {
+            setDialogue(null);
+            onRecorded?.();
+          }}
+        />
+      ) : null}
       {dialogue === "adjustment" ? <AdjustmentDialog onClose={() => setDialogue(null)} /> : null}
       {relocating ? (
         <RelocateDialog position={relocating} onClose={() => setRelocating(null)} />
@@ -258,7 +275,14 @@ function blank(key: number): Entry {
   };
 }
 
-function OpeningDialog({ onClose }: { onClose: () => void }) {
+function OpeningDialog({
+  startWith,
+  onClose,
+}: {
+  /** A SKU to put on the first line, where the operator arrived from a product. */
+  startWith?: string | null;
+  onClose: () => void;
+}) {
   const client = useQueryClient();
   const toast = useToast();
   const warehouses = useWarehouses();
@@ -266,6 +290,23 @@ function OpeningDialog({ onClose }: { onClose: () => void }) {
   const [warehouseId, setWarehouseId] = useState("");
   const [reference, setReference] = useState("");
   const [entries, setEntries] = useState<Entry[]>([blank(1)]);
+
+  /* One warehouse is the common case; choosing it for them removes a required step. */
+  const only = warehouses.data?.length === 1 ? warehouses.data[0] : undefined;
+  useEffect(() => {
+    if (only && !warehouseId) setWarehouseId(only.id);
+  }, [only, warehouseId]);
+
+  useEffect(() => {
+    if (!startWith) return;
+    const found = (products.data ?? []).find((item) => item.sku === startWith);
+    if (!found) return;
+    setEntries((rows) =>
+      rows.length === 1 && rows[0]!.product_id === ""
+        ? [{ ...rows[0]!, product_id: found.id, product: found }]
+        : rows,
+    );
+  }, [startWith, products.data]);
 
   const amend = (key: number, patch: Partial<Entry>) =>
     setEntries((rows) => rows.map((row) => (row.key === key ? { ...row, ...patch } : row)));
