@@ -140,6 +140,7 @@ import type {
   PurchaseOrderInput,
   Quotation,
   QuotationPage,
+  QuotationPreview,
   QuotationRequest,
   QuotationSnapshot,
   ReceiptInput,
@@ -1918,6 +1919,13 @@ export const api = {
     read: (quotationId: string) => request<Quotation>('GET', `/quotations/${quotationId}`),
     create: (payload: Record<string, unknown>) =>
       request<Quotation>('POST', '/quotations', payload),
+    /**
+     * Price a draft without keeping it, so the builder can show the customer's
+     * figure as the form is filled in. Nothing is computed here: the service runs
+     * the same engine it will run when the quotation is created.
+     */
+    preview: (payload: Record<string, unknown>) =>
+      request<QuotationPreview>('POST', '/quotations/preview', payload),
     fromRequest: (requestId: string, payload?: Record<string, unknown>) =>
       request<Quotation>('POST', `/quotations/from-request/${requestId}`, payload),
     costing: (quotationId: string) => request<Costing>('GET', `/quotations/${quotationId}/costing`),

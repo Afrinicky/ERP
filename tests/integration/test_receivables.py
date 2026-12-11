@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from nickland.application.context import Actor
 from nickland.application.services.catalogue import CatalogueService, ProductDraft
+from nickland.application.services.document_sources import DocumentSourceService
 from nickland.application.services.inventory import (
     InventoryService,
     OpeningDraft,
@@ -45,6 +46,8 @@ from nickland.application.services.receivables import (
     ReceivablesService,
 )
 from nickland.application.services.units import UnitService
+from nickland.documents.service import DocumentRenderService
+from nickland.domain.documents import DocumentKind
 from nickland.domain.errors import ConflictError, PermissionDeniedError, ValidationError
 from nickland.domain.finance import InvoiceState
 from nickland.domain.money import money
@@ -436,3 +439,127 @@ class TestCollection:
         assert statement.opening == D("0")
         assert statement.entries[0].debit == invoice.total
         assert statement.closing == money(invoice.total - D("100"))
+
+
+class TestAnInvoiceOnPaper:
+    """PRD 6.6: an invoice is issued from the transaction, never typed afresh.
+
+    The customer's copy has to carry the figures that were posted to the ledger, so
+    these tests check the document against the invoice rather than against arithmetic
+    of their own.
+    """
+
+    def test_an_invoice_is_issued_as_a_document(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, world)
+        db.flush()
+
+        issued = DocumentRenderService(db, clock=clock).issue_from_invoice(admin, invoice.id)
+
+        assert issued.kind == DocumentKind.INVOICE.value
+        assert issued.source_type == "sales_invoice"
+        assert issued.source_id == invoice.id
+        assert issued.party_fk == world["customer"].id
+        assert issued.byte_count > 0
+        assert issued.content_hash
+
+    def test_the_document_carries_the_invoice_s_own_number(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        """An invoice is numbered when it is raised; the paper carries that number."""
+        invoice = bill_ordered(receivables, admin, world)
+        db.flush()
+
+        issued = DocumentRenderService(db, clock=clock).issue_from_invoice(admin, invoice.id)
+
+        assert issued.number == invoice.number
+        assert invoice.document_fk == issued.id
+
+    def test_asking_again_returns_the_copy_kept(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        """A reprint is the invoice the customer was given, not a fresh render."""
+        invoice = bill_ordered(receivables, admin, world)
+        db.flush()
+        documents = DocumentRenderService(db, clock=clock)
+
+        first = documents.issue_from_invoice(admin, invoice.id)
+        again = documents.issue_from_invoice(admin, invoice.id)
+
+        assert again.id == first.id
+        assert again.content_hash == first.content_hash
+
+    def test_the_document_carries_the_figures_that_were_posted(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, world)
+        db.flush()
+
+        context = DocumentSourceService(db, clock=clock).context_for_invoice(
+            admin, invoice.id, DocumentKind.INVOICE, number="INV-TEST-1"
+        )
+
+        assert context.totals.grand_total == invoice.total
+        assert context.totals.subtotal == invoice.net_total
+        assert context.totals.tax == invoice.tax_total
+        assert context.totals.balance_due == invoice.outstanding
+        assert context.due_on == invoice.due_on
+        assert len(context.lines) == len(invoice.lines)
+        assert context.our_reference == invoice.number
+
+    def test_a_part_paid_invoice_says_what_is_left(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, world)
+        receivables.receive(admin, ReceiptDraft(customer_id=world["customer"].id, amount=D("100")))
+        db.flush()
+
+        context = DocumentSourceService(db, clock=clock).context_for_invoice(
+            admin, invoice.id, DocumentKind.INVOICE, number="INV-TEST-2"
+        )
+
+        assert context.totals.paid == D("100")
+        assert context.totals.balance_due == invoice.outstanding
+        assert context.totals.balance_due < context.totals.grand_total
+
+    def test_a_sales_person_may_not_put_an_invoice_on_paper(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        """Issuing allocates a number and keeps the bytes, so it is a privileged act."""
+        invoice = bill_ordered(receivables, admin, world)
+        db.flush()
+        seller = make_actor(admin.business_id, permissions={"receivable.view"})
+
+        with pytest.raises(PermissionDeniedError):
+            DocumentRenderService(db, clock=clock).issue_from_invoice(seller, invoice.id)

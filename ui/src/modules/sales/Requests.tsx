@@ -53,9 +53,12 @@ interface LineForm {
 export function Requests({
   canManage,
   onSource,
+  onQuote,
 }: {
   canManage: boolean;
   onSource: (requestId: string) => void;
+  /** Quote on the request, carrying the customer's own lines into the builder. */
+  onQuote?: (requestId: string) => void;
 }) {
   const client = useQueryClient();
   const toast = useToast();
@@ -176,6 +179,15 @@ export function Requests({
                         >
                           Source
                         </Button>
+                        {onQuote && item.state !== "cancelled" ? (
+                          <Button
+                            tone="secondary"
+                            size="compact"
+                            onClick={() => onQuote(item.id)}
+                          >
+                            Quote
+                          </Button>
+                        ) : null}
                         {canManage && next ? (
                           <Button
                             tone="plain"

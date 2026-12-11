@@ -173,6 +173,54 @@ class DocumentRenderService:
             party_id=quotation.customer_fk,
         )
 
+    def issue_from_invoice(
+        self,
+        actor: AnyActor,
+        invoice_id: uuid.UUID,
+        *,
+        type_code: str = "invoice",
+        page: PageFormat | None = None,
+    ) -> IssuedDocument:
+        """Render a sales invoice as a document, at the figures posted. PRD §6.6.
+
+        Issued once: asking again returns the copy kept, so a reprint is the invoice
+        the customer was given. No number is allocated — the invoice was numbered from
+        the sales invoice sequence when it was raised, and the document has to carry
+        that number, not a second one.
+        """
+        from nickland.application.services.document_sources import DocumentSourceService
+
+        business_id = _business_of(actor)
+        document_type = self._records.type_by_code(business_id, type_code)
+        if document_type is None:
+            raise NotFoundError(f"No document type is registered under {type_code!r}.")
+
+        sources = DocumentSourceService(self._db, clock=self._clock)
+        invoice = sources.invoice_of(actor, invoice_id)
+        if invoice.document_fk is not None:
+            existing = self._db.get(IssuedDocument, invoice.document_fk)
+            if existing is not None:
+                return existing
+
+        context = sources.context_for_invoice(
+            actor,
+            invoice_id,
+            DocumentKind(document_type.kind),
+            number=invoice.number,
+        )
+        issued = self.issue(
+            actor,
+            type_code,
+            context,
+            page=page,
+            source_type="sales_invoice",
+            source_id=invoice_id,
+            party_id=invoice.customer_fk,
+        )
+        invoice.document_fk = issued.id
+        self._db.flush()
+        return issued
+
     def issue(
         self,
         actor: AnyActor,

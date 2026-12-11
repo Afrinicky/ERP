@@ -11,6 +11,7 @@ import { useState } from "react";
 import { Tabs } from "@/components/primitives";
 import { ContextBar, PageHeading, WorkSurface } from "@/components/shell";
 import { useSession } from "@/lib/session";
+import { useView } from "@/lib/view";
 
 import { Invoices } from "./Invoices";
 import { Payables } from "./Payables";
@@ -44,7 +45,10 @@ const VIEWS: { id: View; label: string; detail: string }[] = [
 
 export function Purchases() {
   const { can } = useSession();
-  const [view, setView] = useState<View>("orders");
+  const [view, setView] = useView<View>(
+    ["orders", "receipts", "invoices", "payables"],
+    "orders",
+  );
   const [focusedOrder, setFocusedOrder] = useState<string | null>(null);
   const current = VIEWS.find((item) => item.id === view) ?? VIEWS[0]!;
 

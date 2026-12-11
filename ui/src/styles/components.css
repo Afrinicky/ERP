@@ -3102,3 +3102,185 @@
     padding: 0;
   }
 }
+
+/* ------------------------------------------------------- Finders and builders */
+
+/*
+ * A finder: a search field with its results beneath it.
+ *
+ * The list is absolutely positioned so that opening it does not push the rest of the
+ * form down the page while the operator is reading it.
+ */
+.finder {
+  position: relative;
+}
+
+.finder .picker {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + var(--space-1));
+  right: 0;
+  left: 0;
+  max-height: 17rem;
+  overflow-y: auto;
+  background: var(--colour-surface-raised);
+  border: var(--border-hairline) solid var(--colour-border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--elevation-overlay);
+}
+
+.finder__chosen {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-height-md);
+  padding: 0 var(--space-3);
+  background: var(--colour-surface-sunken);
+  border: var(--border-hairline) solid var(--colour-border-default);
+  border-radius: var(--radius-md);
+}
+
+.finder__chosen-name {
+  font-weight: var(--weight-medium);
+}
+
+/* One line of a document being built: its own fields, then its priced figures. */
+.builder-line {
+  padding: var(--space-4);
+  background: var(--colour-surface-sunken);
+  border: var(--border-hairline) solid var(--colour-border-default);
+  border-radius: var(--radius-md);
+}
+
+.builder-line__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.builder-line__index {
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+  color: var(--colour-text-tertiary);
+}
+
+.builder-line__sku {
+  font-family: var(--font-mono);
+  font-size: var(--size-sm);
+  color: var(--colour-text-secondary);
+}
+
+.builder-line__total {
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-semibold);
+}
+
+.builder-line__figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-5);
+  margin: var(--space-4) 0 0;
+  padding-top: var(--space-3);
+  border-top: var(--border-hairline) solid var(--colour-border-default);
+}
+
+.builder-line__figures dt {
+  font-size: var(--size-xs);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  color: var(--colour-text-tertiary);
+}
+
+.builder-line__figures dd {
+  margin: var(--space-1) 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------------ Dashboard */
+
+.tasks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--space-3);
+}
+
+.task {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  border: 1px solid var(--colour-border-default);
+  border-radius: var(--radius-md);
+  background: var(--colour-surface-raised);
+  text-decoration: none;
+  color: inherit;
+  transition:
+    border-color var(--motion-fast) var(--easing-standard),
+    background var(--motion-fast) var(--easing-standard);
+}
+
+.task:hover {
+  border-color: var(--colour-accent-primary);
+  background: var(--colour-surface-sunken);
+}
+
+.task:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.task__label {
+  font-size: var(--size-md);
+  font-weight: var(--weight-semibold);
+  color: var(--colour-text-primary);
+}
+
+.task__detail {
+  font-size: var(--size-sm);
+  color: var(--colour-text-secondary);
+}
+
+.queues {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: var(--space-2);
+}
+
+.queue {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--colour-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--colour-surface-raised);
+  text-decoration: none;
+  color: inherit;
+}
+
+.queue:hover {
+  border-color: var(--colour-border-strong);
+}
+
+.queue:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.queue__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.queue__label {
+  font-size: var(--size-sm);
+  font-weight: var(--weight-medium);
+  color: var(--colour-text-primary);
+}
+
+.queue__detail {
+  font-size: var(--size-xs);
+  color: var(--colour-text-tertiary);
+}

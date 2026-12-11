@@ -6,7 +6,7 @@
  * the one large action.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -23,6 +23,7 @@ import {
 import { ContextBar, PageHeading, WorkSurface } from "@/components/shell";
 import { date as formatDate, quantity } from "@/lib/format";
 import { useSession } from "@/lib/session";
+import { useInstruction, useView } from "@/lib/view";
 
 import { PrepareDialog } from "./PrepareDialog";
 import { ShipmentDialog } from "./ShipmentDialog";
@@ -62,9 +63,17 @@ export const STATE_TONE: Record<ShipmentStateName, Tone> = {
 
 export function Dispatch() {
   const { can } = useSession();
-  const [view, setView] = useState<View>("preparing");
+  const [view, setView] = useView<View>(["preparing", "transit", "closed"], "preparing");
   const [preparing, setPreparing] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  /* ?order=<id> arrives from the order itself: prepare that order's shipment. */
+  const [forOrder, forget] = useInstruction("order");
+  const mayDispatch = can("dispatch.manage");
+  useEffect(() => {
+    if (!forOrder) return;
+    if (mayDispatch) setPreparing(true);
+    else forget();
+  }, [forOrder, forget, mayDispatch]);
   const current = VIEWS.find((item) => item.id === view) ?? VIEWS[0]!;
 
   const shipments = useQuery({
@@ -133,9 +142,14 @@ export function Dispatch() {
       </WorkSurface>
       {preparing ? (
         <PrepareDialog
-          onClose={() => setPreparing(false)}
+          orderId={forOrder ?? undefined}
+          onClose={() => {
+            setPreparing(false);
+            forget();
+          }}
           onPrepared={(id) => {
             setPreparing(false);
+            forget();
             setOpenId(id);
           }}
         />

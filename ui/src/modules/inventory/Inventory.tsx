@@ -5,11 +5,12 @@
  * awaiting inspection, transfers, counts, expiry, the ledger itself, and valuation.
  */
 
-import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { Tabs } from "@/components/primitives";
 import { ContextBar, PageHeading, WorkSurface } from "@/components/shell";
 import { useSession } from "@/lib/session";
+import { useView } from "@/lib/view";
 
 import { Assembly } from "./Assembly";
 import { Counts } from "./Counts";
@@ -29,6 +30,17 @@ type View =
   | "expiry"
   | "ledger"
   | "valuation";
+
+const NAMES = [
+  "stock",
+  "assembly",
+  "inspection",
+  "transfers",
+  "counts",
+  "expiry",
+  "ledger",
+  "valuation",
+] as const satisfies readonly View[];
 
 const VIEWS: { id: View; label: string; detail: string; permission?: string }[] = [
   { id: "stock", label: "Stock on hand", detail: "Quantities by state, warehouse and item." },
@@ -56,7 +68,10 @@ const VIEWS: { id: View; label: string; detail: string; permission?: string }[] 
 
 export function Inventory() {
   const { can } = useSession();
-  const [view, setView] = useState<View>("stock");
+  const [view, setView] = useView<View>(NAMES, "stock");
+  /* ?record=<sku> arrives from a product record: put some of that item on a shelf. */
+  const [parameters, setParameters] = useSearchParams();
+  const recordFor = parameters.get("record");
   const visible = VIEWS.filter((item) => !item.permission || can(item.permission));
   const current = visible.find((item) => item.id === view) ?? visible[0]!;
 
@@ -72,9 +87,15 @@ export function Inventory() {
         />
         {current.id === "stock" ? (
           <StockOnHand
+            key={recordFor ?? "stock"}
             canAdjust={can("stock.adjust")}
             canTransfer={can("stock.transfer")}
             showCost={can("costing.view")}
+            recordFor={recordFor}
+            onRecorded={() => {
+              parameters.delete("record");
+              setParameters(parameters, { replace: true });
+            }}
           />
         ) : null}
         {current.id === "assembly" ? <Assembly canAssemble={can("assembly.manage")} /> : null}

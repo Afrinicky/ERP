@@ -26,7 +26,13 @@ export const STATE_TONE: Record<string, Tone> = {
   superseded: "neutral",
 };
 
-export function SalesOverview({ onOpen }: { onOpen: (view: string) => void }) {
+export function SalesOverview({
+  onOpen,
+  onNewQuotation,
+}: {
+  onOpen: (view: string) => void;
+  onNewQuotation?: () => void;
+}) {
   const currency = useCurrency();
   const summary = useQuery({
     queryKey: ["sales", "summary"],
@@ -46,6 +52,14 @@ export function SalesOverview({ onOpen }: { onOpen: (view: string) => void }) {
 
   return (
     <div className="stack gap-6">
+      {onNewQuotation ? (
+        <div className="row row--end">
+          <Button tone="primary" size="transactional" onClick={onNewQuotation}>
+            New quotation
+          </Button>
+        </div>
+      ) : null}
+
       {figures.awaiting_approval > 0 ? (
         <Alert
           tone="warning"

@@ -75,6 +75,7 @@ from nickland.domain.pricing import (
     customer_facing,
     discount_needs_approval,
     instalment_schedule,
+    margin_rate_for_price,
     validate_quantity,
     validate_rate,
 )
@@ -147,6 +148,13 @@ class LineDraft:
 
     margin_method: MarginMethod | str | None = None
     margin_rate: Decimal | None = None
+    target_unit_price: Decimal | None = None
+    """Price the line at this, per unit, by solving for the margin it implies.
+
+    Resolved once, against the landed cost the engine arrives at, and stored as an
+    ordinary margin override: a quotation records the decision that was taken, and a
+    later recost must not quietly re-price an offer the customer has already seen.
+    """
     commission_selected: bool = False
     discount_method: DiscountMethod | str = DiscountMethod.PERCENTAGE
     discount_value: Decimal = ZERO
@@ -307,6 +315,11 @@ class QuotationService:
 
         self._write_expenses(actor, quotation, draft.expenses)
         self.recost(actor, quotation.id)
+        if self._resolve_target_prices(quotation, draft):
+            # The first costing established each line's landed cost, which is what an
+            # asking price has to be solved against: a charge apportioned onto a line
+            # is part of what that line costs. Costing again applies the rates found.
+            self.recost(actor, quotation.id)
 
         self._audit.record(
             actor,
@@ -1363,6 +1376,38 @@ class QuotationService:
             resolved.rate,
             resolved.scope.value if resolved.is_configured else "not configured",
         )
+
+    def _resolve_target_prices(self, quotation: Quotation, draft: QuotationDraft) -> bool:
+        """Turn each line's asking price into the margin override that reaches it.
+
+        Returns whether anything was set, so the caller only costs a second time when
+        it has to. The rate is stored with a source of ``line``, which is what an
+        override is: from here on the line is an ordinary priced line and nothing
+        re-derives it.
+        """
+        wanted = {
+            position: line.target_unit_price
+            for position, line in enumerate(draft.lines, start=1)
+            if line.target_unit_price is not None
+        }
+        if not wanted:
+            return False
+        for line in quotation.lines:
+            target = wanted.get(line.position)
+            if target is None:
+                continue
+            method = (
+                MarginMethod(str(line.margin_method))
+                if line.margin_method
+                else MarginMethod.MARKUP_ON_COST
+            )
+            line.margin_rate = margin_rate_for_price(
+                line.landed_cost, multiply(money(target), line.quantity), method
+            )
+            line.margin_method = method.value
+            line.margin_source = "line"
+        self._db.flush()
+        return True
 
     def _commission_arrangement(
         self, actor: AnyActor, quotation: Quotation

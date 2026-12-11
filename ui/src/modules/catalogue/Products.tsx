@@ -5,11 +5,12 @@
  * and only a stocked item may be tracked by batch or serial, per PRD 6.1.
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
-import type { Attribute, Category, Product, Unit } from '@/api/types';
+import type { Category, Product, Unit } from '@/api/types';
 import {
   Alert,
   Button,
@@ -18,7 +19,6 @@ import {
   Dialog,
   EmptyState,
   Field,
-  SectionHeader,
   SearchField,
   Select,
   Skeleton,
@@ -26,42 +26,25 @@ import {
   TextArea,
   TextInput,
   useToast,
-  type Tone,
 } from '@/components/primitives';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { describe, fieldError } from '@/lib/errors';
-import { money, quantity } from '@/lib/format';
+import { money } from '@/lib/format';
 import { useCurrency, useSession } from '@/lib/session';
+import { useInstruction } from '@/lib/view';
 
-const CLASS_LABEL: Record<Product['item_class'], string> = {
-  stocked: 'Stocked',
-  non_stock: 'Procured on demand',
-  service: 'Service',
-  bundle: 'Bundle',
-};
-
-const CLASS_TONE: Record<Product['item_class'], Tone> = {
-  stocked: 'ok',
-  non_stock: 'info',
-  service: 'neutral',
-  bundle: 'accent',
-};
-
-const CLASS_HINT: Record<Product['item_class'], string> = {
-  stocked: 'Held in inventory. Carries a stock balance and a valuation.',
-  non_stock: 'Bought against a customer order. Never carries a stock balance.',
-  service: 'Labour or another intangible. Never carries a stock balance.',
-  bundle: 'A kit. Its components carry the balances, not the kit itself.',
-};
-
-const TRACKING_LABEL: Record<string, string> = {
-  none: 'None',
-  batch: 'Batch or lot',
-  serial: 'Serial',
-};
+import { Classification } from './Classification';
+import {
+  CLASS_HINT,
+  CLASS_LABEL,
+  CLASS_TONE,
+  ProductRecord,
+  TRACKING_LABEL,
+} from './ProductRecord';
 
 export function Products() {
   const { can } = useSession();
+  const navigate = useNavigate();
   const currency = useCurrency();
 
   const [term, setTerm] = useState('');
@@ -70,7 +53,16 @@ export function Products() {
   const [includeInactive, setIncludeInactive] = useState(false);
   const [offset, setOffset] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [classifying, setClassifying] = useState(false);
   const [selected, setSelected] = useState<Product | null>(null);
+  /* ?new=product arrives from the workbench: open the form straight away. */
+  const [asked, forget] = useInstruction('new');
+  const mayManage = can('product.manage');
+  useEffect(() => {
+    if (asked !== 'product') return;
+    forget();
+    if (mayManage) setCreating(true);
+  }, [asked, forget, mayManage]);
   const limit = 50;
 
   const units = useQuery({ queryKey: ['units'], queryFn: () => api.catalogue.units() });
@@ -111,16 +103,21 @@ export function Products() {
         trail={['Products']}
         actions={
           can('product.manage') ? (
-            <Button tone="primary" size="compact" onClick={() => setCreating(true)}>
-              Add product
-            </Button>
+            <>
+              <Button tone="plain" size="compact" onClick={() => setClassifying(true)}>
+                Categories and units
+              </Button>
+              <Button tone="primary" size="compact" onClick={() => setCreating(true)}>
+                Add product
+              </Button>
+            </>
           ) : null
         }
       />
       <WorkSurface>
         <PageHeading
           title="Products"
-          detail="Products and services, their classification, units, barcodes and attributes."
+          detail="What the business sells and buys. A product recorded here is described only; quantities held are recorded against a warehouse under Inventory."
         />
 
         <Card>
@@ -299,12 +296,19 @@ export function Products() {
         ) : null}
 
         {selected ? (
-          <ProductDetail
+          <ProductRecord
             product={selected}
             units={units.data ?? []}
+            categories={categories.data ?? []}
             onClose={() => setSelected(null)}
+            onAddStock={(product) => {
+              setSelected(null);
+              navigate(`/inventory?record=${encodeURIComponent(product.sku)}`);
+            }}
           />
         ) : null}
+
+        {classifying ? <Classification onClose={() => setClassifying(false)} /> : null}
       </WorkSurface>
     </>
   );
@@ -599,175 +603,6 @@ function ProductDialog({
             {CLASS_HINT[itemClass]} Tracking and expiry do not apply.
           </Alert>
         )}
-      </div>
-    </Dialog>
-  );
-}
-
-function ProductDetail({
-  product,
-  units,
-  onClose,
-}: {
-  product: Product;
-  units: Unit[];
-  onClose: () => void;
-}) {
-  const currency = useCurrency();
-  const attributes = useQuery({
-    queryKey: ['attributes'],
-    queryFn: api.catalogue.attributes,
-  });
-  const suppliers = useQuery({
-    queryKey: ['product-suppliers', product.id],
-    queryFn: () => api.catalogue.suppliersOf(product.id),
-  });
-
-  const unitName = (id: string | null) =>
-    id ? (units.find((unit) => unit.id === id)?.name ?? '—') : '—';
-  const attributeName = (id: string) =>
-    (attributes.data ?? []).find((item: Attribute) => item.id === id)?.name ?? id;
-
-  return (
-    <Dialog title={`${product.sku} — ${product.name}`} size="lg" onClose={onClose}>
-      <div className="stack gap-5">
-        <div className="row gap-2 row--wrap">
-          <StatusChip tone={CLASS_TONE[product.item_class]}>
-            {CLASS_LABEL[product.item_class]}
-          </StatusChip>
-          {product.holds_stock ? (
-            <StatusChip tone="neutral">Carries a stock balance</StatusChip>
-          ) : (
-            <StatusChip tone="info">No stock balance</StatusChip>
-          )}
-          {product.is_variant_parent ? (
-            <StatusChip tone="accent">Variant parent</StatusChip>
-          ) : null}
-          {!product.is_active ? <StatusChip tone="neutral">Withdrawn</StatusChip> : null}
-        </div>
-
-        <dl className="details">
-          <dt>Description</dt>
-          <dd>{product.description ?? <span className="muted">Not recorded</span>}</dd>
-          <dt>Manufacturer</dt>
-          <dd>{product.manufacturer ?? <span className="muted">Not recorded</span>}</dd>
-          <dt>Model</dt>
-          <dd>{product.model_code ?? <span className="muted">Not recorded</span>}</dd>
-          <dt>Stock unit</dt>
-          <dd>{unitName(product.stock_unit_fk)}</dd>
-          <dt>Sales unit</dt>
-          <dd>{unitName(product.sales_unit_fk)}</dd>
-          <dt>Purchase unit</dt>
-          <dd>{unitName(product.purchase_unit_fk)}</dd>
-          <dt>Tracking</dt>
-          <dd>
-            {TRACKING_LABEL[product.tracking_policy]}
-            {product.requires_expiry ? ' · expiry date required' : ''}
-          </dd>
-          <dt>Indicative price</dt>
-          <dd className="numeric" style={{ textAlign: 'left' }}>
-            {money(product.list_price, currency)}
-          </dd>
-          <dt>Weight</dt>
-          <dd className="numeric" style={{ textAlign: 'left' }}>
-            {product.weight_kg ? `${quantity(product.weight_kg)} kg` : '—'}
-          </dd>
-        </dl>
-
-        {product.barcodes.length > 0 ? (
-          <div className="stack gap-2">
-            <SectionHeader title="Barcodes" />
-            <div className="table-frame" style={{ border: '1px solid var(--colour-border-default)' }}>
-              <table className="table table--compact">
-                <thead>
-                  <tr>
-                    <th>Value</th>
-                    <th style={{ width: '20%' }}>Symbology</th>
-                    <th style={{ width: '16%' }}>Standing</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {product.barcodes.map((code) => (
-                    <tr key={code.id}>
-                      <td className="numeric" style={{ textAlign: 'left' }}>
-                        {code.value}
-                      </td>
-                      <td className="muted">{code.kind.replace('_', '-').toUpperCase()}</td>
-                      <td>
-                        {code.is_primary ? (
-                          <StatusChip tone="accent">Primary</StatusChip>
-                        ) : (
-                          <span className="muted">Additional</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        ) : null}
-
-        {product.attribute_values.length > 0 ? (
-          <div className="stack gap-2">
-            <SectionHeader title="Attributes" />
-            <dl className="details">
-              {product.attribute_values.map((value) => (
-                <div key={value.attribute_fk} style={{ display: 'contents' }}>
-                  <dt>{attributeName(value.attribute_fk)}</dt>
-                  <dd>{value.value}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        ) : null}
-
-        <div className="stack gap-2">
-          <SectionHeader
-            title="Suppliers"
-            detail="What each supplier calls this product, and on what terms."
-          />
-          {suppliers.isLoading ? (
-            <Skeleton rows={2} height={16} />
-          ) : suppliers.data && suppliers.data.length > 0 ? (
-            <div className="table-frame" style={{ border: '1px solid var(--colour-border-default)' }}>
-              <table className="table table--compact">
-                <thead>
-                  <tr>
-                    <th>Supplier reference</th>
-                    <th style={{ width: '18%' }} className="numeric">
-                      Last price
-                    </th>
-                    <th style={{ width: '18%' }}>Recorded</th>
-                    <th style={{ width: '14%' }} className="numeric">
-                      Lead time
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {suppliers.data.map((link) => (
-                    <tr key={link.id}>
-                      <td>
-                        {link.supplier_sku ?? <span className="muted">Not recorded</span>}
-                        {link.is_preferred ? <span className="caption"> · preferred</span> : null}
-                      </td>
-                      <td className="numeric">{money(link.last_price, currency)}</td>
-                      <td className="muted">{link.price_recorded_on ?? '—'}</td>
-                      <td className="numeric">
-                        {link.lead_time_days !== null ? `${link.lead_time_days} days` : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <EmptyState
-              title="No supplier recorded"
-              detail="Link a supplier from the supplier's own record to compare sourcing."
-            />
-          )}
-        </div>
       </div>
     </Dialog>
   );

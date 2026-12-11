@@ -12,6 +12,7 @@ import { useState } from 'react';
 import { Button, Tabs } from '@/components/primitives';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { useSession } from '@/lib/session';
+import { useView } from '@/lib/view';
 
 import { ChartOfAccounts } from './ChartOfAccounts';
 import { CommandCentre } from './CommandCentre';
@@ -37,6 +38,20 @@ type View =
   | 'journal'
   | 'statements'
   | 'calendar';
+
+const NAMES = [
+  'command',
+  'overview',
+  'treasury',
+  'receivables',
+  'expenses',
+  'financing',
+  'reconciliation',
+  'accounts',
+  'journal',
+  'statements',
+  'calendar',
+] as const satisfies readonly View[];
 
 const VIEWS: { id: View; label: string; permission?: string }[] = [
   { id: 'command', label: 'Command centre', permission: 'report.view' },
@@ -69,7 +84,7 @@ const DETAIL: Record<View, string> = {
 
 export function Finance() {
   const { can } = useSession();
-  const [view, setView] = useState<View>(can('report.view') ? 'command' : 'overview');
+  const [view, setView] = useView<View>(NAMES, can('report.view') ? 'command' : 'overview');
   // The view's primary action lives in the context bar, where every other module
   // puts it, rather than inside the filter card where it competed with the filters
   // and never quite aligned with them. The request is passed down and consumed.

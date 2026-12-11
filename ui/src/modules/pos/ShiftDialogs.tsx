@@ -46,12 +46,19 @@ export function OpenShift({ onOpened }: { onOpened: () => void }) {
 
   return (
     <div className="register register--opening">
-      <Card title="Open a shift" subtitle="Count the float into the drawer before you begin.">
+      <Card
+        title="Open a shift"
+        subtitle="A counter sale is recorded against a shift, so the drawer can be reconciled at the end of it."
+      >
         {can("pos.shift_manage") ? (
           <div className="tender">
             <div className="tender__figures">
               {open.isError ? <Alert tone="error" title={describe(open.error).message} /> : null}
-              <Field label="Opening float" required hint="The cash in the drawer now.">
+              <Field
+                label="Opening float"
+                optional
+                hint="The cash in the drawer now. Leave blank for none."
+              >
                 {(id) => (
                   <TextInput
                     id={id}
@@ -97,8 +104,8 @@ export function OpenShift({ onOpened }: { onOpened: () => void }) {
           </div>
         ) : (
           <EmptyState
-            title="You may not open a shift."
-            detail="Ask the proprietor to grant shift management to your account."
+            title="You are not permitted to open a shift."
+            detail="Shift management must be granted to your account under Settings."
           />
         )}
       </Card>

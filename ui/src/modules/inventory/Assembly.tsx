@@ -28,6 +28,7 @@ import {
 import { describe } from "@/lib/errors";
 import { quantity } from "@/lib/format";
 import { useSession } from "@/lib/session";
+import { useInstruction } from "@/lib/view";
 
 import { PrepareDialog } from "@/modules/dispatch/PrepareDialog";
 import { ShipmentDialog } from "@/modules/dispatch/ShipmentDialog";
@@ -44,7 +45,9 @@ const STEP: Record<Step, { title: string; action: string; limit: (line: Assembly
   };
 
 export function Assembly({ canAssemble }: { canAssemble: boolean }) {
-  const [orderId, setOrderId] = useState("");
+  /* ?order=<id> arrives from dispatch, which found nothing staged to ship. */
+  const [asked] = useInstruction("order");
+  const [orderId, setOrderId] = useState(asked ?? "");
   const orders = useQuery({
     queryKey: ["sales", "orders", "open"],
     queryFn: async () => {

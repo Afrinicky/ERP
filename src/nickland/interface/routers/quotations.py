@@ -12,6 +12,7 @@ import uuid
 from fastapi import APIRouter
 
 from nickland.application.services.quotations import (
+    CostingView,
     ExpenseDraft,
     LineDraft,
     QuotationDraft,
@@ -24,6 +25,7 @@ from nickland.interface.dependencies import (
     PartyDependency,
     PricingPolicyDependency,
     QuotationDependency,
+    SessionDependency,
 )
 from nickland.interface.pricing_schemas import (
     ActualCostContract,
@@ -41,6 +43,7 @@ from nickland.interface.pricing_schemas import (
     LineCostingReply,
     MarginPolicyReply,
     QuotationPageReply,
+    QuotationPreviewReply,
     QuotationReply,
     RescheduleContract,
     ReviseContract,
@@ -117,6 +120,46 @@ def from_request(
     return _quotation(actor, parties, quotation)
 
 
+@router.post(
+    "/preview",
+    response_model=QuotationPreviewReply,
+    summary="Price a quotation without keeping it",
+)
+def preview(
+    actor: ActorDependency,
+    quotations: QuotationDependency,
+    parties: PartyDependency,
+    session: SessionDependency,
+    body: CreateQuotationContract,
+) -> QuotationPreviewReply:
+    """Cost a draft and discard it, so a quotation can be priced before it exists.
+
+    A quotation cannot be deleted once created, and nothing may be priced in the
+    presentation layer, so a form that shows the customer's figure as it is filled in
+    needs somewhere to ask. The draft is created, read and rolled back to a savepoint:
+    the same code path that a real quotation takes, including the margin policy, the
+    expense allocation and the tax engine, so the figure previewed is the figure that
+    will be issued. Numbering allocates inside the caller's transaction, so the
+    discarded draft leaves no gap in the quotation sequence.
+    """
+    savepoint = session.begin_nested()
+    try:
+        quotation = quotations.create(actor, _draft(body))
+        reply = QuotationPreviewReply(
+            quotation=_quotation(actor, parties, quotation),
+            # Costing is the confidentiality boundary of PRD 14: a sales person
+            # previews the price and never the margin behind it.
+            costing=(
+                _costing(quotations.costing(actor, quotation.id))
+                if actor.has("costing.view")
+                else None
+            ),
+        )
+    finally:
+        savepoint.rollback()
+    return reply
+
+
 @router.get("/{quotation_id}", response_model=QuotationReply, summary="Read a quotation")
 def read(
     actor: ActorDependency,
@@ -136,7 +179,11 @@ def read(
 def costing(
     actor: ActorDependency, quotations: QuotationDependency, quotation_id: uuid.UUID
 ) -> CostingReply:
-    view = quotations.costing(actor, quotation_id)
+    return _costing(quotations.costing(actor, quotation_id))
+
+
+def _costing(view: CostingView) -> CostingReply:
+    """Project a cost build-up. Shared by the costing endpoint and the preview."""
     quotation = view.quotation
     precision = quotation.precision
     by_position = {line.position: line for line in quotation.lines}
@@ -620,6 +667,7 @@ def _draft(body: CreateQuotationContract) -> QuotationDraft:
                 line_volume=line.line_volume,
                 margin_method=line.margin_method,
                 margin_rate=line.margin_rate,
+                target_unit_price=line.target_unit_price,
                 commission_selected=line.commission_selected,
                 discount_method=line.discount_method,
                 discount_value=line.discount_value,

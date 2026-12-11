@@ -191,18 +191,23 @@ def issue(
     The number is allocated inside this request, so a render that fails leaves no gap
     in the sequence. A reprint afterwards serves these bytes and never re-renders.
     """
-    if payload.source_type != "quotation":
+    page = PageFormat(payload.page) if payload.page else None
+    if payload.source_type == "quotation":
+        issued = documents.issue_from_quotation(
+            actor, payload.type_code, payload.source_id, page=page
+        )
+    elif payload.source_type == "sales_invoice":
+        issued = documents.issue_from_invoice(
+            actor, payload.source_id, type_code=payload.type_code, page=page
+        )
+    else:
         raise ValidationError(
             f"A document cannot yet be issued against a {payload.source_type}. "
-            "Quotations are the source this release issues from.",
+            "A quotation and a sales invoice are the sources this release issues from; "
+            "a shipment's waybill is issued from the shipment itself, and a counter "
+            "sale's receipt when the sale completes.",
             field="source_type",
         )
-    issued = documents.issue_from_quotation(
-        actor,
-        payload.type_code,
-        payload.source_id,
-        page=PageFormat(payload.page) if payload.page else None,
-    )
     return IssuedDocumentReply.model_validate(issued)
 
 

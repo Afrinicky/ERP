@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 
 import { api } from "@/api/client";
 import {
@@ -205,10 +206,11 @@ export function PrepareDialog({
           );
         })}
         {stockLines.length > 0 && stockLines.every((line) => Number(line.shippable) === 0) ? (
-          <Alert
-            tone="info"
-            title="Nothing on this order is reserved and free to ship. Reserve stock in Order assembly first."
-          />
+          <Alert tone="info" title="Nothing on this order is reserved and free to ship.">
+            <Link to={`/inventory?tab=assembly&order=${orderId}`} className="text-button">
+              Reserve stock in Order assembly
+            </Link>
+          </Alert>
         ) : null}
       </div>
     </Dialog>

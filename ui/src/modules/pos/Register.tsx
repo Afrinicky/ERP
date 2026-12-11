@@ -52,7 +52,10 @@ export function Register() {
       <>
         <ContextBar trail={["Point of Sale", "Open a shift"]} />
         <WorkSurface>
-          <PageHeading title="Point of Sale" detail="Open a shift to begin selling." />
+          <PageHeading
+            title="Point of Sale"
+            detail="Direct sales taken at the counter. Open a shift to begin."
+          />
           <OpenShift onOpened={refresh} />
         </WorkSurface>
       </>
