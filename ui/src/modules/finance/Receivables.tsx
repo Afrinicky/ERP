@@ -850,6 +850,24 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
       toast.show("success", `Credit note ${made.number} issued.`);
     },
   });
+  /* Rendered by the service from the invoice, then opened. */
+  const onPaper = useMutation({
+    mutationFn: async () => {
+      const issued = await api.documents.issue({
+        type_code: "invoice",
+        source_type: "sales_invoice",
+        source_id: invoiceId,
+      });
+      const url = await api.documents.file(issued.id);
+      window.open(url, "_blank", "noreferrer");
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      return issued;
+    },
+    onSuccess: (issued) => {
+      void queries.invalidateQueries({ queryKey: ["documents"] });
+      toast.show("success", `Invoice ${issued.number} rendered. A copy is kept under Documents.`);
+    },
+  });
   const writeOff = useMutation({
     mutationFn: () => api.receivables.writeOff(invoiceId, text),
     onSuccess: () => {
@@ -857,7 +875,7 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
       toast.show("success", "Written off.");
     },
   });
-  const failure = note.error ?? credit.error ?? writeOff.error;
+  const failure = note.error ?? credit.error ?? writeOff.error ?? onPaper.error;
   const data = invoice.data;
 
   return (
@@ -922,6 +940,20 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
               ))}
             </tbody>
           </table>
+
+          {action === "none" ? (
+            <div className="row gap-2 wrap">
+              {can("document.issue") ? (
+                <Button
+                  tone="primary"
+                  busy={onPaper.isPending}
+                  onClick={() => onPaper.mutate()}
+                >
+                  Invoice PDF
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
 
           {action === "none" && !isZero(data.outstanding) ? (
             <div className="row gap-2 wrap">

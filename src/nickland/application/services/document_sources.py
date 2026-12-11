@@ -24,18 +24,21 @@ from sqlalchemy.orm import Session as DbSession
 from nickland.application.context import AnyActor
 from nickland.application.services.documents import DocumentRecordService
 from nickland.application.services.quotations import QuotationService
+from nickland.application.services.receivables import ReceivablesService
 from nickland.domain.documents import (
     DocumentContext,
     DocumentKind,
     Line,
     Party,
+    TaxComponent,
     Totals,
     amount_in_words,
 )
 from nickland.domain.errors import ConflictError, NotFoundError
-from nickland.domain.money import money
+from nickland.domain.money import ZERO, money
 from nickland.domain.pricing import InstalmentFrequency, QuotationState
 from nickland.persistence.catalogue_models import Product
+from nickland.persistence.finance_models import SalesInvoice
 from nickland.persistence.models import Address, Business, Contact
 from nickland.persistence.models import Party as PartyRow
 from nickland.persistence.pricing_models import Quotation
@@ -74,6 +77,7 @@ class DocumentSourceService:
         self._clock = clock or SystemClock()
         self._records = DocumentRecordService(session, clock=self._clock)
         self._quotations = QuotationService(session, clock=self._clock)
+        self._receivables = ReceivablesService(session, clock=self._clock)
 
     def quotation_of(self, actor: AnyActor, quotation_id: uuid.UUID) -> Quotation:
         """The quotation itself, for a caller that needs its customer or its state."""
@@ -147,7 +151,98 @@ class DocumentSourceService:
             notes=[part for part in (quotation.notes,) if part],
         )
 
+    def invoice_of(self, actor: AnyActor, invoice_id: uuid.UUID) -> SalesInvoice:
+        """The invoice itself, for a caller that needs its customer."""
+        return self._receivables.require_invoice(actor, invoice_id)
+
+    def context_for_invoice(
+        self,
+        actor: AnyActor,
+        invoice_id: uuid.UUID,
+        kind: DocumentKind,
+        *,
+        number: str,
+    ) -> DocumentContext:
+        """A sales invoice as a document, at the figures that were posted.
+
+        Every figure is read off the invoice. It was computed by the tax engine when
+        the invoice was raised and posted to the ledger at those amounts, so a page
+        that recomputed anything could disagree with the accounts. Amounts received
+        and outstanding are shown: the customer's copy is the record they pay against.
+        """
+        invoice = self._receivables.require_invoice(actor, invoice_id)
+        business = self._db.get(Business, invoice.business_id)
+        customer = self._party(invoice.customer_fk, None)
+        catalogue = self._invoice_skus(invoice)
+        lines = [
+            Line(
+                sku=catalogue.get(row.product_fk, "") if row.product_fk else "",
+                name=row.description,
+                quantity=money(row.quantity),
+                unit_price=money(row.unit_price),
+                line_total=money(row.net),
+            )
+            for row in invoice.lines
+        ]
+        units = sum((line.quantity for line in lines), Decimal("0"))
+        grand = money(invoice.total)
+
+        return DocumentContext(
+            kind=kind,
+            number=number,
+            issued_on=invoice.issued_on,
+            issuer=self._records.issuer_for(invoice.business_id),
+            currency_code=invoice.currency_code,
+            currency_symbol=business.currency_symbol if business else "GH₵",
+            currency_precision=business.currency_precision if business else 2,
+            bill_to=customer,
+            ship_to=customer,
+            due_on=invoice.due_on,
+            customer_reference=invoice.customer_reference,
+            our_reference=invoice.number,
+            prepared_by=actor.full_name,
+            lines=lines,
+            totals=Totals(
+                total_units=units,
+                subtotal=money(invoice.net_total),
+                tax=money(invoice.tax_total),
+                grand_total=grand,
+                paid=money(invoice.amount_received),
+                balance_due=money(invoice.outstanding),
+                amount_in_words=amount_in_words(grand),
+                components=self._tax_components(invoice),
+            ),
+            terms=[("Payment due", _on(invoice.due_on))],
+            notes=[part for part in (invoice.notes,) if part],
+        )
+
     # -- pieces -----------------------------------------------------------------------
+
+    def _invoice_skus(self, invoice: SalesInvoice) -> dict[uuid.UUID, str]:
+        """The catalogue code for each invoiced product that has one."""
+        product_ids = {row.product_fk for row in invoice.lines if row.product_fk is not None}
+        if not product_ids:
+            return {}
+        rows = self._db.scalars(select(Product).where(Product.id.in_(product_ids))).all()
+        return {row.id: row.sku for row in rows}
+
+    def _tax_components(self, invoice: SalesInvoice) -> tuple[TaxComponent, ...]:
+        """The tax summary, assembled from what each line recorded.
+
+        The engine kept each component by name against each line, so the summary is a
+        sum of amounts under one name and never a rate recovered by division: a rate
+        divided back out of a mixed total is a rate nobody was charged. A component
+        whose name the line did not record is left out rather than guessed at.
+        """
+        gathered: dict[str, tuple[Decimal, Decimal]] = {}
+        for row in invoice.lines:
+            for name, amount in (row.tax_breakdown or {}).items():
+                basis, total = gathered.get(name, (ZERO, ZERO))
+                gathered[name] = (basis + money(row.net), total + money(amount))
+        return tuple(
+            TaxComponent(name=name, rate=ZERO, basis=basis, amount=amount)
+            for name, (basis, amount) in sorted(gathered.items())
+        )
 
     def _skus(self, quotation: Quotation) -> dict[int, str]:
         """The catalogue reference for each line that has one, by position.
