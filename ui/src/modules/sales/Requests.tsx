@@ -9,7 +9,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
-import type { QuotationRequest } from "@/api/types";
+import type { Party, Product, QuotationRequest } from "@/api/types";
+import { PartyFinder, ProductFinder } from "@/components/finders";
 import {
   Alert,
   Button,
@@ -48,7 +49,20 @@ interface LineForm {
   description: string;
   quantity: string;
   specification: string;
+  /** Set where the line was taken from the catalogue rather than typed. */
+  productId: string | null;
+  sku: string | null;
+  unitId: string | null;
 }
+
+const blankLine = (): LineForm => ({
+  description: "",
+  quantity: "1",
+  specification: "",
+  productId: null,
+  sku: null,
+  unitId: null,
+});
 
 export function Requests({
   canManage,
@@ -272,21 +286,14 @@ function CaptureRequest({
   onSaved: () => void;
 }) {
   const toast = useToast();
-  const customers = useQuery({
-    queryKey: ["parties", "customers"],
-    queryFn: () => api.parties.search({ kind: "customer", limit: 200 }),
-  });
-  const options = customers.data?.items ?? [];
 
-  const [customerId, setCustomerId] = useState("");
+  const [customer, setCustomer] = useState<Party | null>(null);
   const [reference, setReference] = useState("");
   const [requiredBy, setRequiredBy] = useState("");
   const [notes, setNotes] = useState("");
-  const [lines, setLines] = useState<LineForm[]>([
-    { description: "", quantity: "1", specification: "" },
-  ]);
+  const [lines, setLines] = useState<LineForm[]>([blankLine()]);
 
-  const chosen = customerId || options[0]?.id || "";
+  const chosen = customer?.id ?? "";
 
   const create = useMutation({
     mutationFn: () =>
@@ -301,6 +308,8 @@ function CaptureRequest({
             description: line.description.trim(),
             quantity: line.quantity,
             specification: line.specification || null,
+            product_id: line.productId,
+            unit_id: line.unitId,
           })),
       }),
     onSuccess: (created) => {
@@ -341,25 +350,14 @@ function CaptureRequest({
           <Alert tone="error" title={describe(create.error).message} />
         ) : null}
         <div className="form-grid">
-          <Field
+          <PartyFinder
             label="Customer"
-            required
+            kind="customer"
+            selected={customer}
+            onSelect={setCustomer}
+            autoFocus
             error={fieldError(create.error, "customer_id")}
-          >
-            {(id) => (
-              <Select
-                id={id}
-                value={chosen}
-                onChange={(event) => setCustomerId(event.target.value)}
-              >
-                {options.map((party) => (
-                  <option key={party.id} value={party.id}>
-                    {party.name}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </Field>
+          />
           <Field
             label="Their reference"
             optional
@@ -390,13 +388,43 @@ function CaptureRequest({
           <span className="column-header">Requested items</span>
           {lines.map((line, index) => (
             <div key={index} className="form-grid">
-              <Field label={`Item ${index + 1}`}>
-                {(id) => (
+              <div className="form-grid__full">
+                <Field
+                  label={`Find a catalogue item for line ${index + 1}`}
+                  optional
+                  hint="Start typing to filter the catalogue, or describe an item you do not stock."
+                >
+                  {() => (
+                    <ProductFinder
+                      onSelect={(product: Product) =>
+                        amend(index, {
+                          productId: product.id,
+                          sku: product.sku,
+                          description: product.name,
+                          unitId: product.sales_unit_fk ?? product.stock_unit_fk,
+                        })
+                      }
+                      sellableOnly
+                    />
+                  )}
+                </Field>
+              </div>
+              <Field
+                label={`Item ${index + 1}`}
+                required
+                hint={line.sku ? `Catalogue item ${line.sku}` : undefined}
+              >
+                {(id, describedBy) => (
                   <TextInput
                     id={id}
+                    aria-describedby={describedBy}
                     value={line.description}
                     onChange={(event) =>
-                      amend(index, { description: event.target.value })
+                      amend(index, {
+                        description: event.target.value,
+                        productId: null,
+                        sku: null,
+                      })
                     }
                     placeholder="Haematology analyser"
                   />
@@ -432,10 +460,7 @@ function CaptureRequest({
               tone="plain"
               size="compact"
               onClick={() =>
-                setLines((rows) => [
-                  ...rows,
-                  { description: "", quantity: "1", specification: "" },
-                ])
+                setLines((rows) => [...rows, blankLine()])
               }
             >
               Add a line
