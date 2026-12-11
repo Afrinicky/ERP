@@ -14,6 +14,7 @@ import { ContextBar, PageHeading, WorkSurface } from "@/components/shell";
 import { useSession } from "@/lib/session";
 
 import { PricingPolicy } from "./PricingPolicy";
+import { QuotationBuilder } from "./QuotationBuilder";
 import { Orders } from "./Orders";
 import { Quotations } from "./Quotations";
 import { Requests } from "./Requests";
@@ -21,6 +22,9 @@ import { SalesOverview } from "./SalesOverview";
 import { Sourcing } from "./Sourcing";
 
 type View = "overview" | "requests" | "sourcing" | "quotations" | "orders" | "policy";
+
+/** Building a quotation takes the whole surface, so it is a state and not a tab. */
+type Building = { on: true; requestId: string | null } | { on: false };
 
 const VIEWS: { id: View; label: string; detail: string }[] = [
   {
@@ -64,12 +68,27 @@ export function Sales() {
   const { can } = useSession();
   const [view, setView] = useState<View>("overview");
   const [focused, setFocused] = useState<string | null>(null);
+  const [building, setBuilding] = useState<Building>({ on: false });
   const current = VIEWS.find((item) => item.id === view) ?? VIEWS[0]!;
 
   const open = (next: View, requestId?: string) => {
     setFocused(requestId ?? null);
     setView(next);
   };
+
+  if (building.on) {
+    return (
+      <QuotationBuilder
+        requestId={building.requestId}
+        onCancel={() => setBuilding({ on: false })}
+        onSaved={(quotation) => {
+          setBuilding({ on: false });
+          setFocused(quotation.id);
+          setView("quotations");
+        }}
+      />
+    );
+  }
 
   return (
     <>
@@ -82,12 +101,24 @@ export function Sales() {
           onChange={(next) => open(next)}
         />
         {view === "overview" ? (
-          <SalesOverview onOpen={(next) => open(next as View)} />
+          <SalesOverview
+            onOpen={(next) => open(next as View)}
+            onNewQuotation={
+              can("quotation.manage")
+                ? () => setBuilding({ on: true, requestId: null })
+                : undefined
+            }
+          />
         ) : null}
         {view === "requests" ? (
           <Requests
             canManage={can("rfq.manage")}
             onSource={(requestId) => open("sourcing", requestId)}
+            onQuote={
+              can("quotation.manage")
+                ? (requestId) => setBuilding({ on: true, requestId })
+                : undefined
+            }
           />
         ) : null}
         {view === "sourcing" ? (
@@ -105,7 +136,13 @@ export function Sales() {
             canApprove={can("quotation.approve")}
             canIssueDocument={can("document.issue")}
             canOrder={can("sales_order.manage")}
+            focusId={focused}
             onConverted={(order) => open("orders", order.id)}
+            onNew={
+              can("quotation.manage")
+                ? () => setBuilding({ on: true, requestId: null })
+                : undefined
+            }
           />
         ) : null}
         {view === "orders" ? (

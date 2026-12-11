@@ -6,7 +6,7 @@
  * different rights.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -43,7 +43,9 @@ export function Quotations({
   canApprove,
   canIssueDocument,
   canOrder,
+  focusId,
   onConverted,
+  onNew,
 }: {
   canSeeCosting: boolean;
   canManage: boolean;
@@ -51,7 +53,10 @@ export function Quotations({
   canApprove: boolean;
   canIssueDocument: boolean;
   canOrder: boolean;
+  /** A quotation just saved, so the list opens on it rather than leaving it to be found. */
+  focusId?: string | null;
   onConverted: (order: SalesOrder) => void;
+  onNew?: () => void;
 }) {
   const currency = useCurrency();
   const client = useQueryClient();
@@ -72,10 +77,23 @@ export function Quotations({
     onError: (error) => toast.show("error", describe(error).message),
   });
 
-  const proForma = useMutation({
-    mutationFn: async (quotation: Quotation) => {
+  /**
+   * Put a quotation on paper.
+   *
+   * Two documents come off the same record: the quotation the customer was offered,
+   * and the pro forma invoice they pay against. Both render through the published
+   * template and both are kept as the bytes that were sent.
+   */
+  const onPaper = useMutation({
+    mutationFn: async ({
+      quotation,
+      typeCode,
+    }: {
+      quotation: Quotation;
+      typeCode: "quotation" | "pro_forma";
+    }) => {
       const issued = await api.documents.issue({
-        type_code: "pro_forma",
+        type_code: typeCode,
         source_type: "quotation",
         source_id: quotation.id,
       });
@@ -96,6 +114,21 @@ export function Quotations({
     queryFn: () =>
       api.quotations.list({ state: state || undefined, limit: 50 }),
   });
+
+  /*
+   * A quotation that has just been saved opens on its own. Leaving the operator to
+   * find their own work in a list of fifty is how a saved draft comes to be saved
+   * twice.
+   */
+  const [opened, setOpened] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focusId || opened === focusId) return;
+    const found = quotations.data?.items.find((item) => item.id === focusId);
+    if (found) {
+      setOpened(focusId);
+      setOpen(found);
+    }
+  }, [focusId, opened, quotations.data]);
 
   const act = useMutation({
     mutationFn: ({
@@ -126,7 +159,13 @@ export function Quotations({
         title={`${quotations.data?.total ?? 0} quotations`}
         subtitle="Newest first. A revision carries the same number with the next index."
         actions={
-          <Select
+          <>
+            {onNew ? (
+              <Button tone="primary" size="compact" onClick={onNew}>
+                New quotation
+              </Button>
+            ) : null}
+            <Select
             aria-label="Filter by state"
             value={state}
             onChange={(event) => setState(event.target.value)}
@@ -139,7 +178,8 @@ export function Quotations({
             <option value="rejected">Rejected</option>
             <option value="expired">Expired</option>
             <option value="superseded">Superseded</option>
-          </Select>
+            </Select>
+          </>
         }
         flush
       >
@@ -149,8 +189,19 @@ export function Quotations({
           </div>
         ) : (quotations.data?.items ?? []).length === 0 ? (
           <EmptyState
-            title="No quotation has been raised."
-            detail="Open a request, compare the supplier offers, and quote from the comparison."
+            title={state ? `No quotation is ${humanise(state).toLowerCase()}.` : "No quotation has been raised."}
+            detail={
+              state
+                ? "Clear the filter to see every quotation."
+                : "Quote a customer directly, or record their request first and quote from the supplier comparison."
+            }
+            action={
+              onNew && !state ? (
+                <Button tone="primary" onClick={onNew}>
+                  New quotation
+                </Button>
+              ) : undefined
+            }
           />
         ) : (
           <div className="table-frame">
@@ -247,17 +298,36 @@ export function Quotations({
                         </Button>
                       ) : null}
                       {canIssueDocument && ON_PAPER.includes(item.state) ? (
-                        <Button
-                          tone="plain"
-                          size="compact"
-                          busy={
-                            proForma.isPending &&
-                            proForma.variables?.id === item.id
-                          }
-                          onClick={() => proForma.mutate(item)}
-                        >
-                          Pro forma
-                        </Button>
+                        <>
+                          <Button
+                            tone="plain"
+                            size="compact"
+                            busy={
+                              onPaper.isPending &&
+                              onPaper.variables?.quotation.id === item.id &&
+                              onPaper.variables?.typeCode === "quotation"
+                            }
+                            onClick={() =>
+                              onPaper.mutate({ quotation: item, typeCode: "quotation" })
+                            }
+                          >
+                            Quotation PDF
+                          </Button>
+                          <Button
+                            tone="plain"
+                            size="compact"
+                            busy={
+                              onPaper.isPending &&
+                              onPaper.variables?.quotation.id === item.id &&
+                              onPaper.variables?.typeCode === "pro_forma"
+                            }
+                            onClick={() =>
+                              onPaper.mutate({ quotation: item, typeCode: "pro_forma" })
+                            }
+                          >
+                            Pro forma
+                          </Button>
+                        </>
                       ) : null}
                       {canOrder && item.state === "issued" ? (
                         <Button

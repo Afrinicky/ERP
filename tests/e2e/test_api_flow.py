@@ -1600,8 +1600,14 @@ class TestQuotationPreview:
     def test_the_preview_keeps_nothing(self, admin_client: TestClient) -> None:
         world = self._world(admin_client)
         before = admin_client.get(f"{API}/quotations").json()["total"]
-        assert admin_client.post(f"{API}/quotations/preview", json=self._draft(world)).status_code == 200
-        assert admin_client.post(f"{API}/quotations/preview", json=self._draft(world)).status_code == 200
+        assert (
+            admin_client.post(f"{API}/quotations/preview", json=self._draft(world)).status_code
+            == 200
+        )
+        assert (
+            admin_client.post(f"{API}/quotations/preview", json=self._draft(world)).status_code
+            == 200
+        )
         assert admin_client.get(f"{API}/quotations").json()["total"] == before
 
     def test_a_discarded_preview_leaves_no_gap_in_the_sequence(
