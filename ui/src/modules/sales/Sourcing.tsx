@@ -11,6 +11,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
 import {
+  Button,
   Card,
   EmptyState,
   Select,
@@ -20,14 +21,23 @@ import {
 import { date as formatDate, money, quantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
 
+import { AskSupplierDialog, RecordOfferDialog } from "./SourcingDialogs";
+
 export function Sourcing({
   requestId,
   canManage,
+  canAsk,
   onSelect,
+  onQuote,
 }: {
   requestId: string | null;
+  /** May record what a supplier answered. */
   canManage: boolean;
+  /** May put the request to a supplier. */
+  canAsk: boolean;
   onSelect: (requestId: string) => void;
+  /** Open the quotation builder on this request, priced from the best offers. */
+  onQuote?: (requestId: string) => void;
 }) {
   const currency = useCurrency();
   const requests = useQuery({
@@ -36,6 +46,8 @@ export function Sourcing({
   });
 
   const [selected, setSelected] = useState(requestId ?? "");
+  const [asking, setAsking] = useState(false);
+  const [recording, setRecording] = useState(false);
   useEffect(() => {
     if (!selected && (requests.data?.items ?? []).length > 0) {
       setSelected(requests.data!.items[0]!.id);
@@ -56,6 +68,15 @@ export function Sourcing({
     enabled: Boolean(selected),
   });
 
+  const asked = useQuery({
+    queryKey: ["sourcing", "supplier-requests", selected],
+    queryFn: () => api.sourcing.supplierRequests(selected),
+    enabled: Boolean(selected),
+  });
+
+  const request = (requests.data?.items ?? []).find((item) => item.id === selected) ?? null;
+  const answered = (comparison.data ?? []).some((line) => line.offers.length > 0);
+
   const options = (requests.data?.items ?? []).map((item) => ({
     value: item.id,
     label: `${item.number} — ${item.customer_name ?? "Customer"}`,
@@ -68,17 +89,39 @@ export function Sourcing({
         subtitle="Offers converted to base currency, with each supplier’s own freight apportioned over their lines."
         actions={
           options.length > 0 ? (
-            <Select
-              aria-label="Request to source against"
-              value={selected}
-              onChange={(event) => setSelected(event.target.value)}
-            >
-              {options.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </Select>
+            <>
+              <Select
+                aria-label="Request to source against"
+                value={selected}
+                onChange={(event) => setSelected(event.target.value)}
+              >
+                {options.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </Select>
+              {canAsk && request ? (
+                <Button tone="secondary" size="compact" onClick={() => setAsking(true)}>
+                  Ask a supplier
+                </Button>
+              ) : null}
+              {canManage && request ? (
+                <Button tone="secondary" size="compact" onClick={() => setRecording(true)}>
+                  Record an offer
+                </Button>
+              ) : null}
+              {onQuote && request ? (
+                <Button
+                  tone="primary"
+                  size="compact"
+                  disabled={!answered}
+                  onClick={() => onQuote(request.id)}
+                >
+                  Quote from these offers
+                </Button>
+              ) : null}
+            </>
           ) : null
         }
       >
@@ -95,8 +138,8 @@ export function Sourcing({
           <EmptyState
             title="No supplier has answered yet."
             detail={
-              canManage
-                ? "Record a supplier quotation against this request and the comparison will build itself."
+              canAsk || canManage
+                ? "Put the request to a supplier, then record what they answer; the comparison builds itself."
                 : "Supplier offers appear here once they are recorded."
             }
           />
@@ -205,6 +248,57 @@ export function Sourcing({
         )}
       </Card>
 
+      {(asked.data ?? []).length > 0 ? (
+        <Card title="Suppliers asked" subtitle="Requests put out against this enquiry." flush>
+          <div className="table-frame">
+            <table className="table table--compact">
+              <thead>
+                <tr>
+                  <th>Supplier</th>
+                  <th style={{ width: "18%" }}>Our reference</th>
+                  <th style={{ width: "14%" }}>Issued</th>
+                  <th style={{ width: "14%" }}>Answer by</th>
+                  <th style={{ width: "14%" }}>Standing</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(asked.data ?? []).map((item) => (
+                  <tr key={item.id}>
+                    <td className="table__cell--wrap">{item.supplier_name ?? "—"}</td>
+                    <td>{item.number}</td>
+                    <td>{item.issued_on ? formatDate(item.issued_on) : "—"}</td>
+                    <td>{item.respond_by ? formatDate(item.respond_by) : "—"}</td>
+                    <td>
+                      <StatusChip
+                        tone={
+                          item.state === "answered"
+                            ? "ok"
+                            : item.state === "cancelled"
+                              ? "error"
+                              : item.state === "sent"
+                                ? "info"
+                                : "neutral"
+                        }
+                      >
+                        {item.state === "sent"
+                          ? "Awaiting an answer"
+                          : item.state === "answered"
+                            ? "Answered"
+                            : item.state === "closed"
+                              ? "Closed"
+                              : item.state === "cancelled"
+                                ? "Cancelled"
+                                : "Draft"}
+                      </StatusChip>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      ) : null}
+
       <Card
         title="Offers on file"
         subtitle="Each supplier’s quotation as they sent it."
@@ -256,6 +350,13 @@ export function Sourcing({
           </div>
         )}
       </Card>
+
+      {asking && request ? (
+        <AskSupplierDialog request={request} onClose={() => setAsking(false)} />
+      ) : null}
+      {recording && request ? (
+        <RecordOfferDialog request={request} onClose={() => setRecording(false)} />
+      ) : null}
     </div>
   );
 }
