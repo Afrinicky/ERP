@@ -146,6 +146,21 @@ function SalePanel({
     if (!locked) scanField.current?.focus();
   }, [locked, sale.id]);
 
+  /*
+   * Suggest items as the operator types. A barcode is digits and a scanner ends with
+   * Enter, so only text holding a letter is searched, and only once the typing stops:
+   * a scan should reach the service as a scan, not as six half-typed searches.
+   */
+  useEffect(() => {
+    const typed = code.trim();
+    if (typed.length < 2 || !/[a-z]/i.test(typed)) {
+      setSearch("");
+      return;
+    }
+    const timer = window.setTimeout(() => setSearch(typed), 200);
+    return () => window.clearTimeout(timer);
+  }, [code]);
+
   const scan = useMutation({
     mutationFn: (value: string) => api.pos.scan(sale.id, value),
     onSuccess: (next) => {
@@ -204,10 +219,7 @@ function SalePanel({
               autoComplete="off"
               spellCheck={false}
               placeholder="Barcode, code or name"
-              onChange={(event) => {
-                setCode(event.target.value);
-                if (!event.target.value) setSearch("");
-              }}
+              onChange={(event) => setCode(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && code.trim()) {
                   event.preventDefault();

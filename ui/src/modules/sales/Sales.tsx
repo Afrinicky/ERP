@@ -144,7 +144,13 @@ export function Sales() {
           <Sourcing
             requestId={focused}
             canManage={can("supplier_quotation.manage")}
+            canAsk={can("supplier_rfq.manage")}
             onSelect={setFocused}
+            onQuote={
+              can("quotation.manage")
+                ? (requestId) => setBuilding({ on: true, requestId })
+                : undefined
+            }
           />
         ) : null}
         {view === "quotations" ? (

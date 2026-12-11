@@ -14,11 +14,19 @@
  * engine's, so a rate that cannot land exactly on the stated price remains visible.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
-import type { Party, Product, Quotation, QuotationPreview, Unit } from '@/api/types';
+import type {
+  Party,
+  Product,
+  Quotation,
+  QuotationPreview,
+  StockPosition,
+  StockWarehouse,
+  Unit,
+} from '@/api/types';
 import { ProductFinder, PartyFinder } from '@/components/finders';
 import {
   Alert,
@@ -35,7 +43,7 @@ import {
   useToast,
 } from '@/components/primitives';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
-import { isZero } from '@/lib/decimal';
+import { difference, isNegative, isZero } from '@/lib/decimal';
 import { describe, fieldError } from '@/lib/errors';
 import { money, percent, quantity as showQuantity } from '@/lib/format';
 import { useCurrency, useSession } from '@/lib/session';
@@ -60,6 +68,25 @@ interface LineForm {
   discountValue: string;
   discountMethod: 'percentage' | 'amount';
   lineWeight: string;
+  /**
+   * Where the line is to be supplied from.
+   *
+   * It decides what happens when the quotation becomes an order: a stock part is
+   * reserved against a warehouse, a supplier part goes to procurement. The customer's
+   * document does not show it.
+   */
+  supply: 'stock' | 'supplier' | 'both';
+  /** How much of the line comes off the shelf, when the line is split. */
+  stockQuantity: string;
+  warehouseId: string | null;
+  /** What that warehouse holds free, for the operator to see before committing. */
+  held: string | null;
+  supplier: Party | null;
+  /** The recorded supplier offer this line is priced from, where there is one. */
+  offerLineId: string | null;
+  leadTimeDays: string;
+  /** The customer request line this line answers, where the quotation is on a request. */
+  requestLineId: string | null;
 }
 
 interface ChargeForm {
@@ -108,6 +135,14 @@ function blankLine(): LineForm {
     discountValue: '0',
     discountMethod: 'percentage',
     lineWeight: '0',
+    supply: 'supplier',
+    stockQuantity: '0',
+    warehouseId: null,
+    held: null,
+    supplier: null,
+    offerLineId: null,
+    leadTimeDays: '',
+    requestLineId: null,
   };
 }
 
@@ -151,6 +186,12 @@ export function QuotationBuilder({
     staleTime: 300_000,
   });
 
+  const warehouses = useQuery({
+    queryKey: ['inventory', 'warehouses'],
+    queryFn: () => api.inventory.warehouses(),
+    staleTime: 300_000,
+  });
+
   /* The request being quoted on, so its lines start the form off. */
   const request = useQuery({
     queryKey: ['sourcing', 'request', requestId],
@@ -176,6 +217,7 @@ export function QuotationBuilder({
             specification: line.specification ?? '',
             unitId: line.unit_fk,
             quantity: line.quantity,
+            requestLineId: line.id,
           }))
         : [blankLine()],
     );
@@ -185,50 +227,190 @@ export function QuotationBuilder({
     if (requestCustomer.data) setCustomer(requestCustomer.data);
   }, [requestCustomer.data]);
 
+  /* The offers already recorded against the request, ranked by the service. */
+  const comparison = useQuery({
+    queryKey: ['sourcing', 'comparison', requestId],
+    queryFn: () => api.sourcing.comparison(requestId!),
+    enabled: Boolean(requestId),
+  });
+
+  /*
+   * Price each line from the best offer on it.
+   *
+   * The ranking is the service's: it converts every offer to base currency and
+   * apportions each supplier's own freight, so the cheapest headline is not always the
+   * one taken. Only the lines a supplier answered are touched, and the operator can
+   * change any of it afterwards.
+   */
+  const prefilled = useRef(false);
+  useEffect(() => {
+    if (prefilled.current) return;
+    if (!request.data || !comparison.data) return;
+    const best = new Map(
+      comparison.data
+        .map((line) => {
+          const offer = line.offers.find(
+            (item) => item.supplier_quotation_line_id === line.best_offer_id,
+          );
+          return offer ? ([line.request_line_id, offer] as const) : null;
+        })
+        .filter((entry): entry is readonly [string, (typeof comparison.data)[number]['offers'][number]] =>
+          entry !== null,
+        ),
+    );
+    if (best.size === 0) return;
+    prefilled.current = true;
+
+    void (async () => {
+      const parties = new Map<string, Party | null>();
+      for (const offer of best.values()) {
+        if (parties.has(offer.supplier_id)) continue;
+        parties.set(offer.supplier_id, await api.parties.read(offer.supplier_id).catch(() => null));
+      }
+      setLines((rows) =>
+        rows.map((row) => {
+          const offer = row.requestLineId ? best.get(row.requestLineId) : undefined;
+          if (!offer) return row;
+          return {
+            ...row,
+            supply: 'supplier',
+            unitCost: offer.comparable_unit_cost,
+            costSource: `${offer.supplier_name}, offer ${offer.reference}`,
+            supplier: parties.get(offer.supplier_id) ?? null,
+            offerLineId: offer.supplier_quotation_line_id,
+            leadTimeDays: offer.lead_time_days === null ? '' : String(offer.lead_time_days),
+          };
+        }),
+      );
+    })();
+  }, [request.data, comparison.data]);
+
   const amend = (key: string, patch: Partial<LineForm>) =>
     setLines((rows) => rows.map((row) => (row.key === key ? { ...row, ...patch } : row)));
 
   /**
-   * Put a catalogue item on a line, with what is known about its cost.
+   * Put a catalogue item on a line, with where it will come from and what it costs.
    *
-   * The preferred supplier's last price is the cost this business would actually pay,
-   * so it is offered ahead of the stock valuation; both are labelled with where they
-   * came from and when, because a price recorded a year ago is not a price.
+   * Stock is preferred where enough of the item is free, because selling what is
+   * already held costs nothing to procure and delivers at once; otherwise the line is
+   * to be ordered, from the preferred supplier where one is recorded. Either way the
+   * operator can change it, and the customer's document does not show which it is.
    */
   const take = async (key: string, product: Product) => {
+    const wanted = lines.find((row) => row.key === key)?.quantity ?? '1';
     amend(key, {
       productId: product.id,
       sku: product.sku,
       description: product.name,
       unitId: product.sales_unit_fk ?? product.stock_unit_fk,
       lineWeight: product.weight_kg ?? '0',
+      offerLineId: null,
+    });
+
+    let position: StockPosition | undefined;
+    try {
+      const positions = await api.inventory.positions({ q: product.sku });
+      position = positions
+        .filter((item) => item.product_id === product.id)
+        .sort((first, second) => Number(second.available) - Number(first.available))[0];
+    } catch {
+      // Without the stock permission nothing is known of what is held, which is correct.
+    }
+
+    const enough = position !== undefined && Number(position.available) >= Number(wanted || '0');
+    if (enough && position) {
+      amend(key, {
+        supply: 'stock',
+        warehouseId: position.warehouse_id,
+        held: position.available,
+        stockQuantity: wanted,
+        ...(position.unit_cost
+          ? { unitCost: position.unit_cost, costSource: `Stock at ${position.warehouse}` }
+          : {}),
+      });
+      return;
+    }
+
+    amend(key, {
+      supply: 'supplier',
+      warehouseId: position?.warehouse_id ?? null,
+      held: position?.available ?? null,
+      stockQuantity: position?.available ?? '0',
     });
     try {
       const suppliers = await api.catalogue.suppliersOf(product.id);
       const preferred =
         suppliers.find((item) => item.is_preferred && item.last_price) ??
-        suppliers.find((item) => item.last_price);
-      if (preferred?.last_price) {
+        suppliers.find((item) => item.last_price) ??
+        suppliers[0];
+      if (preferred) {
+        const party = await api.parties.read(preferred.supplier_fk).catch(() => null);
         amend(key, {
-          unitCost: preferred.last_price,
-          costSource: `${preferred.supplier_name ?? 'Supplier'}, ${
-            preferred.price_recorded_on ?? 'date not recorded'
-          }`,
+          supplier: party,
+          leadTimeDays: preferred.lead_time_days === null ? '' : String(preferred.lead_time_days),
+          ...(preferred.last_price
+            ? {
+                unitCost: preferred.last_price,
+                costSource: `${preferred.supplier_name ?? 'Supplier'}, ${
+                  preferred.price_recorded_on ?? 'date not recorded'
+                }`,
+              }
+            : {}),
         });
         return;
       }
     } catch {
-      // No supplier link is an ordinary state, not a failure; fall through to stock.
+      // No supplier link is an ordinary state, not a failure.
     }
-    try {
-      const positions = await api.inventory.positions({ q: product.sku });
-      const held = positions.find((item) => item.product_id === product.id && item.unit_cost);
-      if (held?.unit_cost) {
-        amend(key, { unitCost: held.unit_cost, costSource: `Stock at ${held.warehouse}` });
-      }
-    } catch {
-      // Without the costing permission the stock cost is withheld, which is correct.
+    if (position?.unit_cost) {
+      amend(key, { unitCost: position.unit_cost, costSource: `Stock at ${position.warehouse}` });
     }
+  };
+
+  /**
+   * The line's supply, as the service records it.
+   *
+   * A split line sends two sources whose quantities add up to the line's, which the
+   * service requires: a line whose sources do not add up is an offer that cannot be
+   * fulfilled as written. Where the supply is not yet fully stated — an ordered part
+   * with no supplier named, or a stock part with no warehouse — nothing is sent and
+   * the service applies its own default, so the line still prices while it is typed.
+   */
+  const sourcesOf = (line: LineForm): Record<string, unknown>[] => {
+    if (line.supply !== 'supplier' && !line.warehouseId) return [];
+    if (line.supply !== 'stock' && !line.supplier) return [];
+    const fromStock =
+      line.supply === 'stock'
+        ? line.quantity
+        : line.supply === 'both'
+          ? line.stockQuantity
+          : '0';
+    const stockPart =
+      line.warehouseId && !isZero(fromStock)
+        ? [
+            {
+              kind: 'stock',
+              quantity: fromStock,
+              unit_cost: line.unitCost,
+              warehouse_id: line.warehouseId,
+            },
+          ]
+        : [];
+    const remainder = difference(line.quantity, fromStock);
+    const supplierPart =
+      line.supply !== 'stock' && !isZero(remainder) && !isNegative(remainder)
+        ? [
+            {
+              kind: 'supplier',
+              quantity: remainder,
+              unit_cost: line.unitCost,
+              supplier_id: line.supplier?.id ?? null,
+              supplier_quotation_line_id: line.offerLineId,
+              lead_time_days: line.leadTimeDays ? Number(line.leadTimeDays) : null,
+            },
+          ]
+        : [];
+    return [...stockPart, ...supplierPart];
   };
 
   /* ---------------------------------------------------------------- the draft */
@@ -254,6 +436,7 @@ export function QuotationBuilder({
         unit_id: line.unitId,
         unit_cost: line.unitCost,
         line_weight: line.lineWeight || '0',
+        ...(sourcesOf(line).length > 0 ? { sources: sourcesOf(line) } : {}),
         ...(line.askingPrice.trim()
           ? { margin_method: line.marginMethod, target_unit_price: line.askingPrice }
           : line.marginRate.trim()
@@ -360,8 +543,9 @@ export function QuotationBuilder({
 
         {request.data ? (
           <Alert tone="info" title={`Quoting on request ${request.data.number}`}>
-            The customer’s own words and quantities are carried across. The quotation will
-            be linked to the request.
+            The customer’s own words and quantities are carried across, and any line a
+            supplier has quoted on is costed from the best offer on file. The quotation
+            will be linked to the request.
           </Alert>
         ) : null}
 
@@ -432,6 +616,7 @@ export function QuotationBuilder({
                 line={line}
                 index={index}
                 units={units.data ?? []}
+                warehouses={warehouses.data ?? []}
                 priced={pricedAt(sendable.indexOf(line))}
                 pricing={preview.isFetching}
                 removable={lines.length > 1}
@@ -564,6 +749,7 @@ function LineEditor({
   line,
   index,
   units,
+  warehouses,
   priced,
   pricing,
   removable,
@@ -574,6 +760,7 @@ function LineEditor({
   line: LineForm;
   index: number;
   units: Unit[];
+  warehouses: StockWarehouse[];
   priced: Quotation['lines'][number] | null;
   pricing: boolean;
   removable: boolean;
@@ -654,6 +841,95 @@ function LineEditor({
             </Select>
           )}
         </Field>
+
+        <Field
+          label="Supplied from"
+          hint={
+            line.held === null
+              ? 'Stock is reserved on conversion; an ordered line goes to procurement.'
+              : `${showQuantity(line.held)} free at ${
+                  warehouses.find((item) => item.id === line.warehouseId)?.name ?? 'the warehouse'
+                }.`
+          }
+        >
+          {(id, describedBy) => (
+            <Select
+              id={id}
+              aria-describedby={describedBy}
+              value={line.supply}
+              onChange={(event) =>
+                onChange({ supply: event.target.value as LineForm['supply'] })
+              }
+            >
+              <option value="stock">Stock held</option>
+              <option value="supplier">Ordered from a supplier</option>
+              <option value="both">Part stock, rest ordered</option>
+            </Select>
+          )}
+        </Field>
+
+        {line.supply === 'stock' || line.supply === 'both' ? (
+          <Field label="Warehouse" required>
+            {(id) => (
+              <Select
+                id={id}
+                value={line.warehouseId ?? ''}
+                onChange={(event) => onChange({ warehouseId: event.target.value || null })}
+              >
+                <option value="">Choose a warehouse</option>
+                {warehouses.map((warehouse) => (
+                  <option key={warehouse.id} value={warehouse.id}>
+                    {warehouse.name}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+        ) : null}
+
+        {line.supply === 'both' ? (
+          <Field label="From stock" required hint="The remainder is ordered.">
+            {(id) => (
+              <TextInput
+                id={id}
+                numeric
+                value={line.stockQuantity}
+                onChange={(event) => onChange({ stockQuantity: event.target.value })}
+              />
+            )}
+          </Field>
+        ) : null}
+
+        {line.supply !== 'stock' ? (
+          <>
+            <div className="form-grid__full">
+              <PartyFinder
+                label="Supplier"
+                kind="supplier"
+                required={false}
+                selected={line.supplier}
+                hint={
+                  line.offerLineId
+                    ? 'Priced from a recorded offer against this request.'
+                    : 'Name them to have the order routed to procurement on conversion.'
+                }
+                onSelect={(party) => onChange({ supplier: party, offerLineId: null })}
+              />
+            </div>
+
+            <Field label="Lead time (days)" optional hint="What the supplier quoted.">
+              {(id) => (
+                <TextInput
+                  id={id}
+                  numeric
+                  value={line.leadTimeDays}
+                  placeholder="—"
+                  onChange={(event) => onChange({ leadTimeDays: event.target.value })}
+                />
+              )}
+            </Field>
+          </>
+        ) : null}
 
         <Field
           label="Unit cost"
