@@ -6,7 +6,7 @@
  * different rights.
  */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -53,7 +53,7 @@ export function Quotations({
   canApprove: boolean;
   canIssueDocument: boolean;
   canOrder: boolean;
-  /** A quotation just saved, so the list opens on it rather than leaving it to be found. */
+  /** A quotation just saved, so the list marks it rather than leaving it to be found. */
   focusId?: string | null;
   onConverted: (order: SalesOrder) => void;
   onNew?: () => void;
@@ -115,20 +115,23 @@ export function Quotations({
       api.quotations.list({ state: state || undefined, limit: 50 }),
   });
 
+  /* An accepted quotation converts once. Where an order already serves it, the row
+     opens that order rather than offering a conversion the service will refuse. */
+  const orders = useQuery({
+    queryKey: ["sales", "orders", "by-quotation"],
+    queryFn: () => api.orders.list(undefined, 100),
+    enabled: canOrder,
+  });
+  const orderFor = new Map((orders.data ?? []).map((order) => [order.quotation_fk, order]));
+
   /*
-   * A quotation that has just been saved opens on its own. Leaving the operator to
-   * find their own work in a list of fifty is how a saved draft comes to be saved
-   * twice.
+   * A quotation just saved is named above the list with the action that follows it.
+   * Leaving the operator to find their own work in a list of fifty is how a saved
+   * draft comes to be saved twice; opening it in a dialog would cover the actions.
    */
-  const [opened, setOpened] = useState<string | null>(null);
-  useEffect(() => {
-    if (!focusId || opened === focusId) return;
-    const found = quotations.data?.items.find((item) => item.id === focusId);
-    if (found) {
-      setOpened(focusId);
-      setOpen(found);
-    }
-  }, [focusId, opened, quotations.data]);
+  const focused = focusId
+    ? (quotations.data?.items.find((item) => item.id === focusId) ?? null)
+    : null;
 
   const act = useMutation({
     mutationFn: ({
@@ -153,8 +156,30 @@ export function Quotations({
     onError: (error) => toast.show("error", describe(error).message),
   });
 
+  /** The action that follows, for a quotation just saved. */
+  const nextFor = (quotation: Quotation): string =>
+    quotation.state === "draft"
+      ? quotation.requires_approval
+        ? "Approval is required before it may be issued."
+        : "Issue it to send it to the customer."
+      : quotation.state === "pending_approval"
+        ? "Awaiting approval."
+        : quotation.state === "issued"
+          ? "Render it as a quotation or pro forma, or record the customer's decision."
+          : quotation.state === "accepted"
+            ? "Convert it to a sales order."
+            : "";
+
   return (
     <div className="stack gap-5">
+      {focused ? (
+        <Alert
+          tone="info"
+          title={`${focused.number} saved as ${humanise(focused.state).toLowerCase()}.`}
+        >
+          {nextFor(focused)}
+        </Alert>
+      ) : null}
       <Card
         title={`${quotations.data?.total ?? 0} quotations`}
         subtitle="Newest first. A revision carries the same number with the next index."
@@ -221,7 +246,10 @@ export function Quotations({
               </thead>
               <tbody>
                 {(quotations.data?.items ?? []).map((item) => (
-                  <tr key={item.id}>
+                  <tr
+                    key={item.id}
+                    className={item.id === focusId ? "table__row--on" : undefined}
+                  >
                     <td>
                       {item.number}
                       {item.revision > 1 ? (
@@ -339,14 +367,24 @@ export function Quotations({
                         </Button>
                       ) : null}
                       {canOrder && item.state === "accepted" ? (
-                        <Button
-                          tone="plain"
-                          size="compact"
-                          busy={convert.isPending && convert.variables?.id === item.id}
-                          onClick={() => convert.mutate(item)}
-                        >
-                          Convert
-                        </Button>
+                        orderFor.has(item.id) ? (
+                          <Button
+                            tone="plain"
+                            size="compact"
+                            onClick={() => onConverted(orderFor.get(item.id)!)}
+                          >
+                            {orderFor.get(item.id)!.number}
+                          </Button>
+                        ) : (
+                          <Button
+                            tone="plain"
+                            size="compact"
+                            busy={convert.isPending && convert.variables?.id === item.id}
+                            onClick={() => convert.mutate(item)}
+                          >
+                            Convert
+                          </Button>
+                        )
                       ) : null}
                       {canManage && item.state === "issued" ? (
                         <Button

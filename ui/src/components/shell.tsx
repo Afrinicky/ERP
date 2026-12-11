@@ -25,19 +25,19 @@ interface Destination {
 /** The top-level destinations of PRD 7.3 and PRD 23. */
 const DESTINATIONS: Destination[] = [
   { to: '/', label: 'Dashboard', icon: 'dashboard', group: 'Overview' },
-  { to: '/sales', label: 'Sales', icon: 'sales', permission: 'quotation.view', group: 'Commerce' },
-  { to: '/register', label: 'Point of Sale', icon: 'register', permission: 'pos.operate', group: 'Commerce' },
-  { to: '/purchases', label: 'Purchases', icon: 'purchases', permission: 'purchase_order.manage', group: 'Commerce' },
+  { to: '/sales', label: 'Sales', icon: 'sales', permission: 'quotation.view', group: 'Sales' },
+  { to: '/register', label: 'Point of Sale', icon: 'register', permission: 'pos.operate', group: 'Sales' },
+  { to: '/parties', label: 'Customers and suppliers', icon: 'parties', permission: 'customer.view', group: 'Sales' },
   { to: '/products', label: 'Products', icon: 'products', permission: 'product.view', group: 'Operations' },
   { to: '/inventory', label: 'Inventory', icon: 'inventory', permission: 'stock.view', group: 'Operations' },
   { to: '/dispatch', label: 'Dispatch', icon: 'dispatch', permission: 'dispatch.view', group: 'Operations' },
-  { to: '/parties', label: 'Customers and Suppliers', icon: 'parties', permission: 'customer.view', group: 'Operations' },
-  { to: '/affiliates', label: 'Affiliates', icon: 'affiliates', permission: 'affiliate.view', group: 'Operations' },
-  { to: '/taxation', label: 'Taxation', icon: 'taxation', permission: 'tax.view', group: 'Financial' },
-  { to: '/finance', label: 'Financial Management', icon: 'finance', permission: 'account.view', group: 'Financial' },
-  { to: '/planning', label: 'Planning and Analysis', icon: 'planning', permission: 'report.view', group: 'Financial' },
+  { to: '/purchases', label: 'Procurement', icon: 'purchases', permission: 'purchase_order.manage', group: 'Operations' },
+  { to: '/finance', label: 'Finance', icon: 'finance', permission: 'account.view', group: 'Finance' },
+  { to: '/taxation', label: 'Taxation', icon: 'taxation', permission: 'tax.view', group: 'Finance' },
+  { to: '/affiliates', label: 'Affiliates', icon: 'affiliates', permission: 'affiliate.view', group: 'Finance' },
   { to: '/documents', label: 'Documents', icon: 'documents', permission: 'document.view', group: 'Records' },
   { to: '/reports', label: 'Reports', icon: 'reports', permission: 'report.view', group: 'Records' },
+  { to: '/planning', label: 'Planning and analysis', icon: 'planning', permission: 'report.view', group: 'Records' },
   { to: '/settings', label: 'Settings', icon: 'settings', permission: 'business.view', group: 'Administration' },
 ];
 

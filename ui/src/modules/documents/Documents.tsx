@@ -36,6 +36,7 @@ import { bytes, dateTime } from '@/lib/format';
 import { Designer } from '@/modules/designer/Designer';
 import { ReceiptDialog } from './ReceiptDialog';
 import { useSession } from '@/lib/session';
+import { useView } from '@/lib/view';
 
 type View = 'templates' | 'designer' | 'issued';
 
@@ -113,7 +114,10 @@ export function Documents() {
     ...(can('template.manage') ? [{ id: 'designer' as View, label: 'Designer' }] : []),
     ...(can('document.view') ? [{ id: 'issued' as View, label: 'Issued' }] : []),
   ];
-  const [view, setView] = useState<View>(tabs[0]?.id ?? 'issued');
+  const [view, setView] = useView<View>(
+    ['templates', 'designer', 'issued'],
+    tabs[0]?.id ?? 'issued',
+  );
 
   return (
     <>

@@ -8,6 +8,7 @@
  */
 
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -28,7 +29,7 @@ import {
 } from "@/components/primitives";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
-import { useCurrency } from "@/lib/session";
+import { useCurrency, useSession } from "@/lib/session";
 
 type Tone = "neutral" | "info" | "ok" | "warning" | "error";
 
@@ -198,6 +199,7 @@ function OrderDetail({
   const live = order.state !== "cancelled" && order.state !== "fulfilled";
   return (
     <div className="stack gap-5">
+      <NextStep order={order} />
       <Card
         title={order.number}
         subtitle={`${order.customer_name ?? "Customer"} · ${humanise(order.payment_plan)} · ${
@@ -284,6 +286,91 @@ function OrderDetail({
 
       {canSeeCosting ? <CostVariance orderId={order.id} /> : null}
     </div>
+  );
+}
+
+/**
+ * The order's position in the fulfilment sequence, and the next action available.
+ *
+ * Each stage is marked complete from the records dispatch and receivables return,
+ * never from a field held on the order.
+ */
+function NextStep({ order }: { order: SalesOrder }) {
+  const { can } = useSession();
+
+  const shipments = useQuery({
+    queryKey: ["dispatch", "shipments", order.id],
+    queryFn: () => api.dispatch.shipments({ order_id: order.id }),
+    enabled: can("dispatch.view"),
+  });
+  const invoices = useQuery({
+    queryKey: ["receivables", "invoices", order.id],
+    queryFn: () => api.receivables.invoices({ order_id: order.id }),
+    enabled: can("receivable.view"),
+  });
+
+  const consignments = shipments.data ?? [];
+  const bills = invoices.data ?? [];
+  const dispatched = consignments.some((item) => item.waybill !== null);
+  const delivered = consignments.some((item) => item.state === "delivered");
+  const invoiced = bills.length > 0;
+  const settled = invoiced && bills.every((bill) => bill.state === "settled");
+
+  const stages: { label: string; done: boolean }[] = [
+    { label: "Agreed", done: true },
+    { label: "Dispatched", done: dispatched },
+    { label: "Delivered", done: delivered },
+    { label: "Invoiced", done: invoiced },
+  ];
+
+  const next = !dispatched
+    ? can("dispatch.manage")
+      ? { label: "Prepare shipment and issue waybill", to: `/dispatch?order=${order.id}` }
+      : null
+    : !invoiced
+      ? can("sales_invoice.issue")
+        ? { label: "Raise invoice", to: "/finance?tab=receivables" }
+        : null
+      : !settled
+        ? can("receipt.manage")
+          ? { label: "Record receipt", to: "/finance?tab=receivables" }
+          : null
+        : null;
+
+  return (
+    <Card
+      title="Fulfilment"
+      subtitle={
+        settled ? "Delivered, invoiced and settled." : "Read from dispatch and receivables."
+      }
+      actions={
+        next ? (
+          <Link to={next.to} className="button button--primary button--compact">
+            {next.label}
+          </Link>
+        ) : undefined
+      }
+    >
+      <ol className="journey">
+        {stages.map((stage) => (
+          <li
+            key={stage.label}
+            className={`journey__stage${stage.done ? " journey__stage--done" : ""}`}
+          >
+            {stage.label}
+          </li>
+        ))}
+      </ol>
+      {dispatched ? (
+        <p className="caption" style={{ marginTop: "var(--space-3)" }}>
+          {consignments
+            .filter((item) => item.waybill)
+            .map((item) => `Waybill ${item.waybill!.number}`)
+            .join(" · ")}
+          {" · available for reprint under Documents."}
+        </p>
+      ) : null}
+    </Card>
   );
 }
 

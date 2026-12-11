@@ -7,11 +7,12 @@
  * on are the same screen, read with different rights.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Tabs } from "@/components/primitives";
 import { ContextBar, PageHeading, WorkSurface } from "@/components/shell";
 import { useSession } from "@/lib/session";
+import { useInstruction, useView } from "@/lib/view";
 
 import { PricingPolicy } from "./PricingPolicy";
 import { QuotationBuilder } from "./QuotationBuilder";
@@ -22,6 +23,15 @@ import { SalesOverview } from "./SalesOverview";
 import { Sourcing } from "./Sourcing";
 
 type View = "overview" | "requests" | "sourcing" | "quotations" | "orders" | "policy";
+
+const NAMES = [
+  "overview",
+  "requests",
+  "sourcing",
+  "quotations",
+  "orders",
+  "policy",
+] as const satisfies readonly View[];
 
 /** Building a quotation takes the whole surface, so it is a state and not a tab. */
 type Building = { on: true; requestId: string | null } | { on: false };
@@ -66,15 +76,24 @@ const VIEWS: { id: View; label: string; detail: string }[] = [
 
 export function Sales() {
   const { can } = useSession();
-  const [view, setView] = useState<View>("overview");
+  const [view, setView] = useView<View>(NAMES, "overview");
   const [focused, setFocused] = useState<string | null>(null);
   const [building, setBuilding] = useState<Building>({ on: false });
+  const [asked, forget] = useInstruction("new");
   const current = VIEWS.find((item) => item.id === view) ?? VIEWS[0]!;
 
   const open = (next: View, requestId?: string) => {
     setFocused(requestId ?? null);
     setView(next);
   };
+
+  /* Another screen may send the operator straight into the builder. */
+  const mayQuote = can("quotation.manage");
+  useEffect(() => {
+    if (asked !== "quotation") return;
+    forget();
+    if (mayQuote) setBuilding({ on: true, requestId: null });
+  }, [asked, forget, mayQuote]);
 
   if (building.on) {
     return (
