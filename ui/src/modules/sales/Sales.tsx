@@ -34,7 +34,9 @@ const NAMES = [
 ] as const satisfies readonly View[];
 
 /** Building a quotation takes the whole surface, so it is a state and not a tab. */
-type Building = { on: true; requestId: string | null } | { on: false };
+type Building =
+  | { on: true; requestId: string | null; quotationId?: string | null }
+  | { on: false };
 
 const VIEWS: { id: View; label: string; detail: string }[] = [
   {
@@ -99,6 +101,7 @@ export function Sales() {
     return (
       <QuotationBuilder
         requestId={building.requestId}
+        quotationId={building.quotationId ?? null}
         onCancel={() => setBuilding({ on: false })}
         onSaved={(quotation) => {
           setBuilding({ on: false });
@@ -166,6 +169,11 @@ export function Sales() {
             onNew={
               can("quotation.manage")
                 ? () => setBuilding({ on: true, requestId: null })
+                : undefined
+            }
+            onEdit={
+              can("quotation.manage")
+                ? (quotationId) => setBuilding({ on: true, requestId: null, quotationId })
                 : undefined
             }
           />

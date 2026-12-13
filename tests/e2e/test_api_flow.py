@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import uuid
 from decimal import Decimal
 from pathlib import Path
 from typing import cast
@@ -1718,3 +1719,208 @@ class TestQuotationPreview:
         response = admin_client.post(f"{API}/quotations", json=draft)
         assert response.status_code == 200, response.text
         assert Decimal(response.json()["lines"][0]["unit_net_price"]) == Decimal("55")
+
+
+class TestAmendingAQuotation:
+    """Editing a quotation that the customer has not yet seen. PRD 6.3.
+
+    A draft is a working document: a quantity mistyped on it is corrected on it. An
+    issued quotation is not, and the two rules are enforced together — the issued one
+    is revised, and the revision, being a draft again, may then be corrected.
+    """
+
+    def _world(self, admin_client: TestClient) -> dict[str, str]:
+        customer = admin_client.post(
+            f"{API}/parties", json={"name": "Ridge Hospital", "is_customer": True}
+        ).json()
+        unit = admin_client.get(f"{API}/units").json()[0]
+        product = admin_client.post(
+            f"{API}/products",
+            json={"sku": "RGT-002", "name": "Haematology reagent", "stock_unit_id": unit["id"]},
+        ).json()
+        supplier = admin_client.post(
+            f"{API}/parties", json={"name": "Alpha Diagnostics", "is_supplier": True}
+        ).json()
+        return {
+            "customer": customer["id"],
+            "product": product["id"],
+            "unit": unit["id"],
+            "supplier": supplier["id"],
+        }
+
+    def _draft(self, world: dict[str, str], quantity: str = "10") -> dict[str, object]:
+        return {
+            "customer_id": world["customer"],
+            "lines": [
+                {
+                    "description": "Haematology reagent pack",
+                    "quantity": quantity,
+                    "product_id": world["product"],
+                    "unit_id": world["unit"],
+                    "unit_cost": "100",
+                    "margin_method": "markup_on_cost",
+                    "margin_rate": "0.2",
+                }
+            ],
+        }
+
+    def test_a_draft_is_amended_in_place(self, admin_client: TestClient) -> None:
+        world = self._world(admin_client)
+        created = admin_client.post(f"{API}/quotations", json=self._draft(world)).json()
+
+        amended = admin_client.put(
+            f"{API}/quotations/{created['id']}", json=self._draft(world, quantity="30")
+        )
+        assert amended.status_code == 200, amended.text
+        body = amended.json()
+
+        # The same document, not a second one: same identity, same number, no revision.
+        assert body["id"] == created["id"]
+        assert body["number"] == created["number"]
+        assert body["revision"] == 1
+        assert len(body["lines"]) == 1
+        assert Decimal(body["lines"][0]["quantity"]) == Decimal("30")
+        assert Decimal(body["net_total"]) == Decimal("3600")
+        assert admin_client.get(f"{API}/quotations").json()["total"] == 1
+
+    def test_an_amendment_replaces_the_lines_and_charges(self, admin_client: TestClient) -> None:
+        world = self._world(admin_client)
+        first = self._draft(world)
+        first["expenses"] = [
+            {"category": "freight", "amount": "200", "reference": "FRT-1", "method": "by_value"}
+        ]
+        created = admin_client.post(f"{API}/quotations", json=first).json()
+
+        second = self._draft(world)
+        cast(list[dict[str, object]], second["lines"]).append(
+            {
+                "description": "Delivery to the laboratory",
+                "quantity": "1",
+                "unit_cost": "150",
+                "margin_method": "markup_on_cost",
+                "margin_rate": "0",
+            }
+        )
+        amended = admin_client.put(f"{API}/quotations/{created['id']}", json=second).json()
+
+        assert len(amended["lines"]) == 2
+        costing = admin_client.get(f"{API}/quotations/{created['id']}/costing").json()
+        # The freight went with the old version of the document.
+        assert Decimal(costing["landed_cost_total"]) == Decimal("1150")
+
+    def test_an_issued_quotation_is_not_amended(self, admin_client: TestClient) -> None:
+        world = self._world(admin_client)
+        created = admin_client.post(f"{API}/quotations", json=self._draft(world)).json()
+        issued = admin_client.post(f"{API}/quotations/{created['id']}/issue", json={})
+        assert issued.status_code == 200, issued.text
+
+        refused = admin_client.put(
+            f"{API}/quotations/{created['id']}", json=self._draft(world, quantity="30")
+        )
+        assert refused.status_code == 409, refused.text
+
+    def test_a_revision_may_be_amended(self, admin_client: TestClient) -> None:
+        """The way to change an issued offer: revise it, then correct the revision."""
+        world = self._world(admin_client)
+        created = admin_client.post(f"{API}/quotations", json=self._draft(world)).json()
+        admin_client.post(f"{API}/quotations/{created['id']}/issue", json={})
+        revision = admin_client.post(
+            f"{API}/quotations/{created['id']}/revise",
+            json={"reason": "The customer asked for a larger quantity."},
+        ).json()
+        assert revision["revision"] == 2
+
+        amended = admin_client.put(
+            f"{API}/quotations/{revision['id']}", json=self._draft(world, quantity="30")
+        )
+        assert amended.status_code == 200, amended.text
+        assert Decimal(amended.json()["lines"][0]["quantity"]) == Decimal("30")
+        # The original stands as the customer received it.
+        original = admin_client.get(f"{API}/quotations/{created['id']}").json()
+        assert Decimal(original["lines"][0]["quantity"]) == Decimal("10")
+        assert original["state"] == "superseded"
+
+    def test_the_form_reads_back_what_was_entered(self, admin_client: TestClient) -> None:
+        """Editing needs the inputs, which the customer-facing reply does not carry."""
+        world = self._world(admin_client)
+        draft = self._draft(world)
+        cast(list[dict[str, object]], draft["lines"])[0]["sources"] = [
+            {
+                "kind": "supplier",
+                "quantity": "10",
+                "unit_cost": "100",
+                "supplier_id": world["supplier"],
+            }
+        ]
+        posted = admin_client.post(f"{API}/quotations", json=draft)
+        assert posted.status_code == 200, posted.text
+        created = posted.json()
+
+        response = admin_client.get(f"{API}/quotations/{created['id']}/draft")
+        assert response.status_code == 200, response.text
+        body = response.json()
+
+        assert body["number"] == created["number"]
+        assert body["customer_id"] == world["customer"]
+        line = body["lines"][0]
+        assert Decimal(line["unit_cost"]) == Decimal("100")
+        assert Decimal(line["margin_rate"]) == Decimal("0.2")
+        assert line["product_id"] == world["product"]
+        assert line["sources"][0]["kind"] == "supplier"
+        assert Decimal(line["sources"][0]["quantity"]) == Decimal("10")
+
+
+class TestReadingADraftOnPaper:
+    """Seeing a quotation as it will print, before it is issued. PRD 6.6.
+
+    Issuing spends a document number and ends the draft, so an operator who only
+    wants to check the layout and the wording must be able to look without issuing.
+    The preview goes through the same engine, watermarked, and leaves no record.
+    """
+
+    def test_a_draft_quotation_previews_against_its_own_figures(
+        self, admin_client: TestClient
+    ) -> None:
+        customer = admin_client.post(
+            f"{API}/parties", json={"name": "Tema General Hospital", "is_customer": True}
+        ).json()
+        quotation = admin_client.post(
+            f"{API}/quotations",
+            json={
+                "customer_id": customer["id"],
+                "lines": [
+                    {
+                        "description": "Autoclave, 50 litre",
+                        "quantity": "1",
+                        "unit_cost": "9000",
+                        "margin_method": "markup_on_cost",
+                        "margin_rate": "0.2",
+                    }
+                ],
+            },
+        ).json()
+        assert quotation["state"] == "draft"
+
+        types = admin_client.get(f"{API}/documents/types").json()
+        quotation_type = next(item for item in types if item["code"] == "quotation")
+
+        response = admin_client.get(
+            f"{API}/documents/types/{quotation_type['id']}/preview",
+            params={"source_type": "quotation", "source_id": quotation["id"]},
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"].startswith("application/pdf")
+        assert response.content.startswith(b"%PDF")
+
+        # Nothing was issued and the quotation is still a draft.
+        assert admin_client.get(f"{API}/documents/issued").json() == []
+        assert admin_client.get(f"{API}/quotations/{quotation['id']}").json()["state"] == "draft"
+
+    def test_a_preview_refuses_a_source_it_cannot_draw_from(self, admin_client: TestClient) -> None:
+        types = admin_client.get(f"{API}/documents/types").json()
+        quotation_type = next(item for item in types if item["code"] == "quotation")
+        response = admin_client.get(
+            f"{API}/documents/types/{quotation_type['id']}/preview",
+            params={"source_type": "waybill", "source_id": str(uuid.uuid4())},
+        )
+        assert response.status_code == 422, response.text
