@@ -1308,6 +1308,61 @@ export interface QuotationLine {
   total_payable: string;
 }
 
+/** A quotation read back as its own form: the inputs, not the figures. */
+export interface EditableQuotation {
+  id: string;
+  number: string;
+  revision: number;
+  state: QuotationState;
+  customer_id: string;
+  request_id: string | null;
+  customer_reference: string | null;
+  quoted_on: string;
+  valid_until: string | null;
+  currency_code: string;
+  document_discount_method: string;
+  document_discount_value: string;
+  terms: string | null;
+  notes: string | null;
+  lines: EditableQuotationLine[];
+  expenses: EditableQuotationExpense[];
+}
+
+export interface EditableQuotationLine {
+  position: number;
+  description: string;
+  specification: string | null;
+  quantity: string;
+  product_id: string | null;
+  unit_id: string | null;
+  unit_cost: string;
+  line_weight: string;
+  margin_method: "markup_on_cost" | "target_gross_margin";
+  margin_rate: string | null;
+  margin_source: string;
+  discount_method: string;
+  discount_value: string;
+  sources: EditableQuotationSource[];
+}
+
+export interface EditableQuotationExpense {
+  category: string;
+  amount: string;
+  reference: string;
+  description: string | null;
+  method: string;
+}
+
+export interface EditableQuotationSource {
+  kind: "stock" | "supplier";
+  quantity: string;
+  unit_cost: string | null;
+  supplier_id: string | null;
+  supplier_quotation_line_id: string | null;
+  warehouse_id: string | null;
+  lead_time_days: number | null;
+}
+
 export interface Quotation {
   id: string;
   number: string;

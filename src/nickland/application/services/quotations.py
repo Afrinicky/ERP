@@ -332,6 +332,99 @@ class QuotationService:
         )
         return quotation
 
+    def amend(self, actor: AnyActor, quotation_id: uuid.UUID, draft: QuotationDraft) -> Quotation:
+        """Rewrite a quotation that has not yet been issued, and cost it again.
+
+        A quotation the customer has seen is never edited: it is revised, and the
+        revision is a new document that supersedes it. What this amends is a draft —
+        one still being written, or the draft a revision opens — so the operator can
+        correct a quantity or a price without starting the document again.
+
+        The lines and charges are replaced wholesale rather than matched up, because
+        the form sends what the quotation should now say, not a list of changes.
+        """
+        actor.require("quotation.manage")
+        quotation = self.require(actor, quotation_id)
+        assert_amendable(QuotationState(quotation.state))
+        before = as_dict(quotation)
+
+        if not draft.lines:
+            raise ValidationError("A quotation needs at least one line.", field="lines")
+        customer = self._require_party(actor, draft.customer_id, "customer")
+        if not customer.is_customer:
+            raise ValidationError(
+                f"{customer.name} is not recorded as a customer.", field="customer_id"
+            )
+        if draft.contact_id is not None:
+            self._require_contact(actor, draft.contact_id, draft.customer_id)
+        if not 0 <= draft.precision <= 6:
+            raise ValidationError("Presentation precision is between 0 and 6.", field="precision")
+
+        quoted_on = draft.quoted_on or quotation.quoted_on
+        if draft.valid_until is not None and draft.valid_until < quoted_on:
+            raise ValidationError(
+                "A quotation cannot expire before it was quoted.", field="valid_until"
+            )
+
+        plan_fields = self._instalment_fields(actor, draft)
+
+        quotation.customer_fk = draft.customer_id
+        quotation.contact_fk = draft.contact_id
+        quotation.customer_reference = draft.customer_reference or None
+        quotation.quoted_on = quoted_on
+        quotation.valid_until = draft.valid_until
+        quotation.currency_code = draft.currency_code.upper()
+        quotation.exchange_rate = money(draft.exchange_rate)
+        quotation.precision = draft.precision
+        quotation.document_discount_method = DiscountMethod(
+            str(draft.document_discount_method)
+        ).value
+        quotation.document_discount_value = money(draft.document_discount_value)
+        quotation.affiliate_fk = draft.affiliate_id
+        quotation.commission_scope = (
+            CommissionScope(str(draft.commission_scope)).value
+            if draft.commission_scope is not None
+            else None
+        )
+        quotation.terms = draft.terms or None
+        quotation.notes = draft.notes or None
+        quotation.internal_notes = draft.internal_notes or None
+        for name, value in plan_fields.items():
+            setattr(quotation, name, value)
+
+        # The old lines go before the new ones arrive: a line's position is unique on
+        # the quotation, and an insert on a position still held would be refused.
+        self._db.execute(
+            delete(QuotationLineCost).where(QuotationLineCost.quotation_fk == quotation.id)
+        )
+        for line in list(quotation.lines):
+            self._db.delete(line)
+        for expense in list(quotation.expenses):
+            self._db.delete(expense)
+        self._db.flush()
+        self._db.expire(quotation, ["lines", "expenses"])
+
+        for position, fresh in enumerate(draft.lines, start=1):
+            self._db.add(self._build_line(actor, quotation, position, fresh))
+        self._db.flush()
+        self._db.expire(quotation, ["lines"])
+
+        self._write_expenses(actor, quotation, draft.expenses)
+        self.recost(actor, quotation.id)
+        if self._resolve_target_prices(quotation, draft):
+            self.recost(actor, quotation.id)
+
+        self._audit.record(
+            actor,
+            "quotation_amended",
+            entity_type="quotation",
+            entity_id=quotation.id,
+            entity_label=quotation.number,
+            before=before,
+            after=as_dict(quotation),
+        )
+        return quotation
+
     def from_request(
         self, actor: AnyActor, request_id: uuid.UUID, *, draft: QuotationDraft | None = None
     ) -> Quotation:

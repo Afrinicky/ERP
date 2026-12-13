@@ -442,7 +442,7 @@ export function Dialog({
   children: ReactNode;
   footer?: ReactNode;
   onClose: () => void;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'sm' | 'md' | 'lg' | 'xl';
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const invoker = useRef<Element | null>(null);

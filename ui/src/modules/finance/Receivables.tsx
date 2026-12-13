@@ -30,6 +30,7 @@ import {
   type Tone,
 } from "@/components/primitives";
 import { isZero } from "@/lib/decimal";
+import { usePaper } from "@/components/paper";
 import { describe } from "@/lib/errors";
 import { date as formatDate, money, quantity } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
@@ -808,6 +809,7 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
   const { can } = useSession();
   const currency = useCurrency();
   const toast = useToast();
+  const paper = usePaper();
   const queries = useQueryClient();
   const invoice = useQuery({
     queryKey: ["receivables", "invoice", invoiceId],
@@ -859,11 +861,10 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
         source_id: invoiceId,
       });
       const url = await api.documents.file(issued.id);
-      window.open(url, "_blank", "noreferrer");
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      return issued;
+      return { issued, url };
     },
-    onSuccess: (issued) => {
+    onSuccess: ({ issued, url }) => {
+      paper({ url, name: issued.number });
       void queries.invalidateQueries({ queryKey: ["documents"] });
       toast.show("success", `Invoice ${issued.number} rendered. A copy is kept under Documents.`);
     },

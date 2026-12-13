@@ -349,6 +349,7 @@ export const PRIMITIVES = {
   "layout-dialog-sm": "480px",
   "layout-dialog-md": "640px",
   "layout-dialog-lg": "880px",
+  "layout-dialog-xl": "1180px",
   "elevation-none": "none",
   "elevation-raised": "0 1px 2px rgba(16, 18, 20, 0.06), 0 1px 3px rgba(16, 18, 20, 0.04)",
   "elevation-overlay": "0 4px 12px rgba(16, 18, 20, 0.10), 0 1px 3px rgba(16, 18, 20, 0.06)",

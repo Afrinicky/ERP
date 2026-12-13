@@ -45,7 +45,7 @@ import {
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { difference, isNegative, isZero } from '@/lib/decimal';
 import { describe, fieldError } from '@/lib/errors';
-import { money, percent, quantity as showQuantity } from '@/lib/format';
+import { editable, money, percent, quantity as showQuantity } from '@/lib/format';
 import { useCurrency, useSession } from '@/lib/session';
 
 /** A line as the form holds it: text, because every amount crosses as a string. */
@@ -158,11 +158,14 @@ function priceable(line: LineForm): boolean {
 
 export function QuotationBuilder({
   requestId,
+  quotationId,
   onCancel,
   onSaved,
 }: {
   /** Quote on a customer's request, carrying its lines across. */
   requestId?: string | null;
+  /** Edit a quotation that has not been issued: its own draft, or a revision's. */
+  quotationId?: string | null;
   onCancel: () => void;
   onSaved: (quotation: Quotation) => void;
 }) {
@@ -285,8 +288,105 @@ export function QuotationBuilder({
     })();
   }, [request.data, comparison.data]);
 
+  /* ------------------------------------------------------------ editing one */
+
+  const existing = useQuery({
+    queryKey: ['quotations', 'draft', quotationId],
+    queryFn: () => api.quotations.draft(quotationId!),
+    enabled: Boolean(quotationId),
+    staleTime: 0,
+  });
+
+  const existingCustomer = useQuery({
+    queryKey: ['parties', 'one', existing.data?.customer_id],
+    queryFn: () => api.parties.read(existing.data!.customer_id),
+    enabled: Boolean(existing.data?.customer_id),
+  });
+
+  const loaded = useRef(false);
+  useEffect(() => {
+    const quotation = existing.data;
+    if (!quotation || loaded.current) return;
+    loaded.current = true;
+    setReference(quotation.customer_reference ?? '');
+    setValidUntil(quotation.valid_until ?? '');
+    setDocumentDiscount(editable(quotation.document_discount_value));
+    setTerms(quotation.terms ?? '');
+    setNotes(quotation.notes ?? '');
+    setCharges(
+      quotation.expenses.map((expense) => ({
+        key: nextKey(),
+        category: expense.category,
+        amount: editable(expense.amount),
+        method: expense.method,
+        reference: expense.reference,
+      })),
+    );
+
+    void (async () => {
+      const parties = new Map<string, Party | null>();
+      for (const line of quotation.lines) {
+        for (const source of line.sources) {
+          if (!source.supplier_id || parties.has(source.supplier_id)) continue;
+          parties.set(
+            source.supplier_id,
+            await api.parties.read(source.supplier_id).catch(() => null),
+          );
+        }
+      }
+      setLines(
+        quotation.lines.map((line) => {
+          const held = line.sources.find((source) => source.kind === 'stock');
+          const ordered = line.sources.find((source) => source.kind === 'supplier');
+          return {
+            ...blankLine(),
+            productId: line.product_id,
+            description: line.description,
+            specification: line.specification ?? '',
+            unitId: line.unit_id,
+            quantity: editable(line.quantity),
+            unitCost: editable(line.unit_cost),
+            lineWeight: editable(line.line_weight),
+            marginMethod: line.margin_method,
+            /* A policy margin is left blank, so the policy keeps deciding it. */
+            marginRate: line.margin_source === 'line' ? editable(line.margin_rate) : '',
+            discountMethod: line.discount_method === 'amount' ? 'amount' : 'percentage',
+            discountValue: editable(line.discount_value),
+            supply: held && ordered ? 'both' : held ? 'stock' : 'supplier',
+            stockQuantity: held ? editable(held.quantity) : '0',
+            warehouseId: held?.warehouse_id ?? null,
+            supplier: ordered?.supplier_id ? (parties.get(ordered.supplier_id) ?? null) : null,
+            offerLineId: ordered?.supplier_quotation_line_id ?? null,
+            leadTimeDays:
+              ordered?.lead_time_days === null || ordered?.lead_time_days === undefined
+                ? ''
+                : String(ordered.lead_time_days),
+          };
+        }),
+      );
+    })();
+  }, [existing.data]);
+
+  useEffect(() => {
+    if (existingCustomer.data) setCustomer(existingCustomer.data);
+  }, [existingCustomer.data]);
+
   const amend = (key: string, patch: Partial<LineForm>) =>
-    setLines((rows) => rows.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+    setLines((rows) =>
+      rows.map((row) => {
+        if (row.key !== key) return row;
+        const next = { ...row, ...patch };
+        /*
+         * Never hold back more off the shelf than the line now asks for. Lowering a
+         * split line's quantity below the part coming from stock would send sources
+         * that do not add up, and the service would rightly refuse the quotation.
+         */
+        if (isNegative(difference(next.quantity, next.stockQuantity))) {
+          next.stockQuantity = next.quantity;
+        }
+        return next;
+      }),
+    );
 
   /**
    * Put a catalogue item on a line, with where it will come from and what it costs.
@@ -420,7 +520,7 @@ export function QuotationBuilder({
   const draft = useMemo(
     () => ({
       customer_id: customer?.id ?? '',
-      request_id: requestId ?? null,
+      request_id: requestId ?? existing.data?.request_id ?? null,
       customer_reference: reference || null,
       valid_until: validUntil || null,
       currency_code: currency.code,
@@ -457,6 +557,7 @@ export function QuotationBuilder({
     [
       customer,
       requestId,
+      existing.data?.request_id,
       reference,
       validUntil,
       currency.code,
@@ -496,18 +597,31 @@ export function QuotationBuilder({
 
   const save = useMutation({
     mutationFn: () =>
-      requestId
-        ? api.quotations.fromRequest(requestId, draft)
-        : api.quotations.create(draft),
+      quotationId
+        ? api.quotations.amend(quotationId, draft)
+        : requestId
+          ? api.quotations.fromRequest(requestId, draft)
+          : api.quotations.create(draft),
     onSuccess: (quotation) => {
       void client.invalidateQueries({ queryKey: ['sales'] });
       void client.invalidateQueries({ queryKey: ['sourcing'] });
-      toast.show('success', `${quotation.number} saved as a draft.`);
+      void client.invalidateQueries({ queryKey: ['quotations'] });
+      toast.show(
+        'success',
+        quotationId
+          ? `${quotation.number} revision ${quotation.revision} amended.`
+          : `${quotation.number} saved as a draft.`,
+      );
       onSaved(quotation);
     },
     onError: (error) => toast.show('error', describe(error).message),
   });
 
+  const heading = quotationId
+    ? `Edit ${existing.data ? `${existing.data.number} revision ${existing.data.revision}` : 'a quotation'}`
+    : requestId
+      ? 'Quote a request'
+      : 'New quotation';
   const priced = preview.data?.quotation;
   const pricedLines = priced?.lines ?? [];
   /* The preview's lines come back in the order they were sent, so position maps across. */
@@ -517,7 +631,7 @@ export function QuotationBuilder({
   return (
     <>
       <ContextBar
-        trail={['Sales', requestId ? 'Quote a request' : 'New quotation']}
+        trail={['Sales', heading]}
         actions={
           <>
             <Button tone="plain" size="compact" onClick={onCancel}>
@@ -530,15 +644,19 @@ export function QuotationBuilder({
               disabled={!ready}
               onClick={() => save.mutate()}
             >
-              Save as draft
+              {quotationId ? 'Save changes' : 'Save as draft'}
             </Button>
           </>
         }
       />
       <WorkSurface>
         <PageHeading
-          title={requestId ? 'Quote a request' : 'New quotation'}
-          detail="Every figure is the service’s, recalculated as the form is filled in. Nothing is recorded until the quotation is saved."
+          title={heading}
+          detail={
+            quotationId
+              ? 'Every figure is the service’s, recalculated as the form is changed. The quotation keeps its number; the amendment replaces what it says.'
+              : 'Every figure is the service’s, recalculated as the form is filled in. Nothing is recorded until the quotation is saved.'
+          }
         />
 
         {request.data ? (
@@ -735,7 +853,7 @@ export function QuotationBuilder({
             disabled={!ready}
             onClick={() => save.mutate()}
           >
-            Save as draft
+            {quotationId ? 'Save changes' : 'Save as draft'}
           </Button>
         </div>
       </WorkSurface>

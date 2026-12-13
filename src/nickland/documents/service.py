@@ -51,19 +51,46 @@ class DocumentRenderService:
     # ------------------------------------------------------------------- previews
 
     def preview(
-        self, actor: AnyActor, type_id: uuid.UUID, *, page: PageFormat | None = None
+        self,
+        actor: AnyActor,
+        type_id: uuid.UUID,
+        *,
+        page: PageFormat | None = None,
+        source_type: str | None = None,
+        source_id: uuid.UUID | None = None,
     ) -> RenderedDocument:
-        """Render the type against representative data, watermarked.
+        """Render the type, watermarked: against representative data, or a real record.
 
         A preview goes through the same engine as final output, per PRD §6.6, so what
         the administrator approves is what a customer will receive. It is watermarked
-        and is never issuable.
+        and is never issuable, which is what lets a quotation still in draft be read
+        as it will print without a document number being spent on it.
         """
+        from nickland.application.services.document_sources import DocumentSourceService
+
         document_type = self._records.require_type(actor, type_id)
         options = self._records.options_for(document_type)
-        context = self._records.sample_context(
-            _business_of(actor), DocumentKind(document_type.kind), watermark="Preview"
-        )
+        if source_id is not None:
+            if source_type != "quotation":
+                raise ValidationError(
+                    f"A preview cannot be drawn from a {source_type!r}; quotations are the "
+                    "source this release previews from.",
+                    field="source_type",
+                )
+            context = replace(
+                DocumentSourceService(self._db, clock=self._clock).context_for_quotation(
+                    actor,
+                    source_id,
+                    DocumentKind(document_type.kind),
+                    number="PREVIEW",
+                    issuable_only=False,
+                ),
+                watermark="Preview",
+            )
+        else:
+            context = self._records.sample_context(
+                _business_of(actor), DocumentKind(document_type.kind), watermark="Preview"
+            )
         return render_pdf(context, page=page or options.page, options=options)
 
     def preview_version(
