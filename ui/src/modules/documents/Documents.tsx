@@ -31,6 +31,7 @@ import {
   useToast,
 } from '@/components/primitives';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
+import { usePaper } from '@/components/paper';
 import { describe } from '@/lib/errors';
 import { bytes, dateTime } from '@/lib/format';
 import { Designer } from '@/modules/designer/Designer';
@@ -41,25 +42,25 @@ import { useView } from '@/lib/view';
 type View = 'templates' | 'designer' | 'issued';
 
 /**
- * Opens a PDF in a new tab, fetched with the session header rather than linked.
+ * Fetches a PDF with the session header and shows it in the viewer.
  *
- * A link cannot carry the header, and the token has no business in a URL. The blob
- * is revoked afterwards: one left behind keeps the whole document in memory for as
- * long as the tab lives.
+ * A link cannot carry the header, and the token has no business in a URL, so the
+ * bytes are fetched like any other request. The viewer holds them and lets them go
+ * when it closes: one left behind keeps the whole document in memory for as long as
+ * the page lives.
  */
-function useOpenDocument(): (fetcher: () => Promise<string>) => Promise<void> {
+function useOpenDocument(): (fetcher: () => Promise<string>, name: string) => Promise<void> {
   const toast = useToast();
+  const paper = usePaper();
   return useCallback(
-    async (fetcher: () => Promise<string>) => {
+    async (fetcher: () => Promise<string>, name: string) => {
       try {
-        const url = await fetcher();
-        window.open(url, '_blank', 'noreferrer');
-        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        paper({ url: await fetcher(), name });
       } catch (error) {
         toast.show('error', describe(error).message);
       }
     },
-    [toast],
+    [paper, toast],
   );
 }
 
@@ -194,7 +195,12 @@ function Templates() {
                       <Button
                         tone="plain"
                         size="compact"
-                        onClick={() => void openDocument(() => api.documents.preview(item.id))}
+                        onClick={() =>
+                          void openDocument(
+                            () => api.documents.preview(item.id),
+                            `${item.name} (specimen)`,
+                          )
+                        }
                       >
                         Preview
                       </Button>
@@ -277,7 +283,12 @@ function LayoutPanel({ type, onClose }: { type: DocumentType; onClose: () => voi
           <Button
             tone="secondary"
             size="compact"
-            onClick={() => void openDocument(() => api.documents.preview(type.id))}
+            onClick={() =>
+              void openDocument(
+                () => api.documents.preview(type.id),
+                `${type.name} (specimen)`,
+              )
+            }
           >
             Preview
           </Button>
@@ -446,7 +457,12 @@ function ThermalPreview({ type }: { type: DocumentType }) {
               key={roll}
               tone="plain"
               size="compact"
-              onClick={() => void openDocument(() => api.documents.preview(type.id, roll))}
+              onClick={() =>
+                void openDocument(
+                  () => api.documents.preview(type.id, roll),
+                  `${type.name} (${stockLabel(roll)} specimen)`,
+                )
+              }
             >
               {stockLabel(roll)} PDF
             </Button>
@@ -523,7 +539,9 @@ function Issued() {
                     <Button
                       tone="plain"
                       size="compact"
-                      onClick={() => void openDocument(() => api.documents.file(item.id))}
+                      onClick={() =>
+                        void openDocument(() => api.documents.file(item.id), item.number)
+                      }
                     >
                       Reprint
                     </Button>

@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api, ServiceError, ServiceUnreachableError } from '@/api/client';
 import { Alert, Button, Card, Skeleton, ToastProvider } from '@/components/primitives';
+import { PaperProvider } from '@/components/paper';
 import { Shell } from '@/components/shell';
 import { Products } from '@/modules/catalogue/Products';
 import { Documents } from '@/modules/documents/Documents';
@@ -31,9 +32,11 @@ import { SessionProvider, useSession } from '@/lib/session';
 export function App() {
   return (
     <ToastProvider>
-      <SessionProvider>
-        <Entry />
-      </SessionProvider>
+      <PaperProvider>
+        <SessionProvider>
+          <Entry />
+        </SessionProvider>
+      </PaperProvider>
     </ToastProvider>
   );
 }

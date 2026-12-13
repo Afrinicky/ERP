@@ -140,6 +140,7 @@ import type {
   PurchaseOrderInput,
   Quotation,
   QuotationPage,
+  EditableQuotation,
   QuotationPreview,
   QuotationRequest,
   QuotationSnapshot,
@@ -286,7 +287,11 @@ const DESKTOP_SHELL_KEY = 'nickland.desktopShell';
 const LOCAL_TOKEN_WAIT_MS = 15000;
 
 interface DesktopBridge {
-  api?: { local_token?: () => Promise<string> };
+  api?: {
+    local_token?: () => Promise<string>;
+    /** Write a document the window produced and open it in the system's viewer. */
+    open_document?: (filename: string, content_base64: string) => Promise<string>;
+  };
 }
 
 declare global {
@@ -344,9 +349,40 @@ function askDesktopForToken(): Promise<string | null> {
   });
 }
 
-const localToken: Promise<string | null> = inDesktopShell()
+const desktopShell = inDesktopShell();
+
+const localToken: Promise<string | null> = desktopShell
   ? askDesktopForToken()
   : Promise.resolve(null);
+
+/** Whether the interface is running inside the application window rather than a browser. */
+export function inApplicationWindow(): boolean {
+  return desktopShell;
+}
+
+/**
+ * Hand a document to the computer: write it beside the data and open it in whatever
+ * the operating system uses for a PDF, from where it can be printed or kept.
+ *
+ * Only the application window can do this, and only through its own bridge. A browser
+ * has no such route and says so by answering null, which leaves the caller to offer
+ * the in-window viewer and an ordinary download instead.
+ */
+export async function openOutsideTheWindow(url: string, filename: string): Promise<string | null> {
+  const bridge = window.pywebview?.api?.open_document;
+  if (!bridge) return null;
+  const blob = await (await fetch(url)).blob();
+  const encoded = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => {
+      const result = String(reader.result);
+      resolve(result.slice(result.indexOf(',') + 1));
+    };
+    reader.readAsDataURL(blob);
+  });
+  return bridge(filename, encoded);
+}
 
 async function withLocalToken(headers: Record<string, string>): Promise<void> {
   const token = await localToken;
@@ -883,9 +919,22 @@ export const api = {
       request<DocumentTemplate>('GET', `/documents/types/${typeId}/template`),
     amendTemplate: (typeId: string, changes: Partial<TemplateDefinition>) =>
       request<DocumentTemplate>('PATCH', `/documents/types/${typeId}/template`, changes),
-    /** Fetched with the session header, then opened from memory. */
-    preview: (typeId: string, page?: PageFormatCode) =>
-      requestFile(`/documents/types/${typeId}/preview`, { page }),
+    /**
+     * Fetched with the session header, then opened from memory.
+     *
+     * Against sample data, or against a quotation named by `source`: a draft is read
+     * as it will print, watermarked, without a document number being spent on it.
+     */
+    preview: (
+      typeId: string,
+      page?: PageFormatCode,
+      source?: { type: 'quotation'; id: string },
+    ) =>
+      requestFile(`/documents/types/${typeId}/preview`, {
+        page,
+        source_type: source?.type,
+        source_id: source?.id,
+      }),
     previewThermal: (typeId: string, width = 42) =>
       request<ThermalPreview>('GET', `/documents/types/${typeId}/preview/thermal`, undefined, {
         width,
@@ -1917,8 +1966,14 @@ export const api = {
     ) => request<QuotationPage>('GET', '/quotations', undefined, params),
     summary: () => request<SalesSummary>('GET', '/quotations/summary'),
     read: (quotationId: string) => request<Quotation>('GET', `/quotations/${quotationId}`),
+    /** The quotation as its own form: the inputs, so it can be edited as it was left. */
+    draft: (quotationId: string) =>
+      request<EditableQuotation>('GET', `/quotations/${quotationId}/draft`),
     create: (payload: Record<string, unknown>) =>
       request<Quotation>('POST', '/quotations', payload),
+    /** Rewrite a quotation that has not been issued. */
+    amend: (quotationId: string, payload: Record<string, unknown>) =>
+      request<Quotation>('PUT', `/quotations/${quotationId}`, payload),
     /**
      * Price a draft without keeping it, so the builder can show the customer's
      * figure as the form is filled in. Nothing is computed here: the service runs

@@ -111,9 +111,17 @@ def preview(
     actor: ActorDependency,
     documents: DocumentDependency,
     page: PageFormat | None = Query(default=None),
+    source_type: str | None = Query(default=None),
+    source_id: uuid.UUID | None = Query(default=None),
 ) -> Response:
-    """A watermarked PDF, rendered through the same engine as final output."""
-    rendered = documents.preview(actor, type_id, page=page)
+    """A watermarked PDF, rendered through the same engine as final output.
+
+    Against representative data, or against a named quotation: a quotation still in
+    draft is read here as it will print, without being issued to do so.
+    """
+    rendered = documents.preview(
+        actor, type_id, page=page, source_type=source_type, source_id=source_id
+    )
     return Response(
         content=rendered.content,
         media_type=rendered.media_type,

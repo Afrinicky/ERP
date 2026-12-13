@@ -20,6 +20,7 @@ import {
   TextInput,
   useToast,
 } from "@/components/primitives";
+import { usePaper } from "@/components/paper";
 import { describe } from "@/lib/errors";
 import { date as formatDate, dateTime, quantity } from "@/lib/format";
 import { useSession } from "@/lib/session";
@@ -69,6 +70,7 @@ export function ShipmentDialog({
   const { can } = useSession();
   const client = useQueryClient();
   const toast = useToast();
+  const paper = usePaper();
   const [packages, setPackages] = useState("1");
   const [step, setStep] = useState<"dispatch" | "deliver" | null>(null);
   const [returning, setReturning] = useState<string | null>(null);
@@ -104,12 +106,12 @@ export function ShipmentDialog({
   const issue = useMutation({
     mutationFn: async (kind: DocumentKindName) => {
       const issued = await api.dispatch.issueDocument(shipmentId, kind);
-      const url = await api.documents.file(issued.id);
-      window.open(url, "_blank", "noreferrer");
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      return issued;
+      return { issued, url: await api.documents.file(issued.id) };
     },
-    onSuccess: () => void shipment.refetch(),
+    onSuccess: ({ issued, url }) => {
+      paper({ url, name: issued.number });
+      void shipment.refetch();
+    },
     onError: (error) => toast.show("error", describe(error).message),
   });
 

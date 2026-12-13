@@ -762,6 +762,7 @@
 
 .dialog--sm { max-width: var(--layout-dialog-sm); }
 .dialog--lg { max-width: var(--layout-dialog-lg); }
+.dialog--xl { max-width: var(--layout-dialog-xl); }
 
 .dialog__header {
   display: flex;
@@ -3283,4 +3284,26 @@
 .queue__detail {
   font-size: var(--size-xs);
   color: var(--colour-text-tertiary);
+}
+
+
+/* ------------------------------------------------------------------ documents */
+
+.paper {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.paper__frame {
+  width: 100%;
+  height: min(70vh, 860px);
+  border: 1px solid var(--colour-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--colour-surface-sunken);
+}
+
+.paper__note {
+  color: var(--colour-text-secondary);
+  font-size: var(--size-sm);
 }

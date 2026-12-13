@@ -30,6 +30,7 @@ import {
   type Tone,
 } from "@/components/primitives";
 import { isZero } from "@/lib/decimal";
+import { usePaper } from "@/components/paper";
 import { describe } from "@/lib/errors";
 import { editable, money, quantity } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
@@ -977,12 +978,12 @@ function ParkDialog({
 function CompletedPanel({ sale, onNext }: { sale: PosSale; onNext: () => void }) {
   const currency = useCurrency();
   const toast = useToast();
+  const paper = usePaper();
   const print = useMutation({
     mutationFn: async () => {
       if (!sale.receipt_id) throw new Error("No receipt was issued for this sale.");
       const url = await api.documents.file(sale.receipt_id);
-      window.open(url, "_blank", "noreferrer");
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      paper({ url, name: sale.number ?? "Receipt" });
     },
     onError: (error) => toast.show("error", describe(error).message),
   });

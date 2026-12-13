@@ -15,6 +15,7 @@ import {
   StatusChip,
   useToast,
 } from "@/components/primitives";
+import { usePaper } from "@/components/paper";
 import { describe } from "@/lib/errors";
 import { dateTime } from "@/lib/format";
 import { useSession } from "@/lib/session";
@@ -80,6 +81,7 @@ export function RunList({
 
 export function SavedRun({ runId, onBack }: { runId: string; onBack: () => void }) {
   const toast = useToast();
+  const paper = usePaper();
   const queryClient = useQueryClient();
   const { can } = useSession();
   const run = useQuery({
@@ -124,10 +126,15 @@ export function SavedRun({ runId, onBack }: { runId: string; onBack: () => void 
                   onClick={async () => {
                     setExporting(format.id);
                     try {
-                      saveFile(
-                        await api.reports.exportRun(runId, format.id),
-                        fileName(data.report, format.id),
-                      );
+                      const url = await api.reports.exportRun(runId, format.id);
+                      if (format.id === "pdf") {
+                        paper({
+                          url,
+                          name: `${data.report.title} — ${data.report.header.period}`,
+                        });
+                      } else {
+                        saveFile(url, fileName(data.report, format.id));
+                      }
                     } catch (error) {
                       toast.show("error", describe(error).message);
                     } finally {

@@ -21,6 +21,7 @@ import {
   TextInput,
   useToast,
 } from "@/components/primitives";
+import { usePaper } from "@/components/paper";
 import { describe } from "@/lib/errors";
 import { editable, quantity } from "@/lib/format";
 import { useSession } from "@/lib/session";
@@ -45,6 +46,7 @@ export function DispatchDetailsDialog({
   onDone: (next: Shipment) => void;
 }) {
   const toast = useToast();
+  const paper = usePaper();
   const { can } = useSession();
   const [mode, setMode] = useState<DispatchModeName>("own_vehicle");
   const [carrier, setCarrier] = useState("");
@@ -68,17 +70,19 @@ export function DispatchDetailsDialog({
         tracking_reference: tracking || null,
         override_reason: override || null,
       });
-      // The waybill leaves with the goods.
-      await api.dispatch.issueDocument(shipment.id, "waybill");
-      return api.dispatch.shipment(next.id);
+      // The waybill leaves with the goods, so it is put in front of the operator.
+      const waybill = await api.dispatch.issueDocument(shipment.id, "waybill");
+      const url = await api.documents.file(waybill.id);
+      return {
+        shipment: await api.dispatch.shipment(next.id),
+        waybill: { url, name: waybill.number },
+      };
     },
-    onSuccess: (next) => {
+    onSuccess: ({ shipment: next, waybill }) => {
       onDone(next);
-      toast.show(
-        "success",
-        `${next.number} dispatched. Waybill ${next.waybill?.number ?? ""} issued.`,
-      );
+      toast.show("success", `${next.number} dispatched. Waybill ${waybill.name} issued.`);
       onClose();
+      paper(waybill);
     },
     onError: (error) => {
       if (describe(error).message.toLowerCase().includes("expired")) setExpired(true);
