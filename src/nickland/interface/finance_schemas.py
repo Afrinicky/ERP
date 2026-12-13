@@ -174,6 +174,9 @@ class InvoiceReply(Reply):
     disputed: bool
     days_overdue: int
     credit_override_reason: str | None
+    document_id: uuid.UUID | None = None
+    """The invoice as a document, where one has been rendered."""
+    document_revision: int | None = None
     lines: list[InvoiceLineReply]
 
 

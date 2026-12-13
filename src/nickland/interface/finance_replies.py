@@ -35,6 +35,7 @@ from nickland.interface.finance_schemas import (
     StatementEntryReply,
 )
 from nickland.persistence.catalogue_models import Party
+from nickland.persistence.document_models import IssuedDocument
 from nickland.persistence.finance_models import (
     CustomerDeposit,
     CustomerReceipt,
@@ -77,6 +78,13 @@ class Names:
 
     def order(self, identifier: uuid.UUID | None) -> str | None:
         return self._get("order", SalesOrder, identifier, "number")
+
+    def document_revision(self, identifier: uuid.UUID | None) -> int | None:
+        """Which revision of a rendered document the record points at."""
+        if identifier is None:
+            return None
+        row = self._db.get(IssuedDocument, identifier)
+        return row.revision if row is not None else None
 
     def ledger(self, code: str, business_id: uuid.UUID) -> str | None:
         from sqlalchemy import select
@@ -144,6 +152,8 @@ def invoice(names: Names, item: SalesInvoice, today: date) -> InvoiceReply:
         disputed=item.disputed,
         days_overdue=max(0, (today - item.due_on).days) if outstanding > 0 else 0,
         credit_override_reason=item.credit_override_reason,
+        document_id=item.document_fk,
+        document_revision=names.document_revision(item.document_fk),
         lines=[
             InvoiceLineReply(
                 id=line.id,

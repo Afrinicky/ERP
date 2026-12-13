@@ -887,17 +887,31 @@ export interface DocumentTemplate {
 export interface IssuedDocument {
   id: string;
   number: string;
+  /** Which issue of this number it is, counting from one. */
+  revision: number;
+  /** The revision it replaces, where it replaces one. */
+  supersedes_fk: string | null;
   kind: string;
   issued_on: string;
   issued_at: string;
   issued_by_id: string | null;
+  /** The record it was issued from, and so the record it is read again from. */
+  source_type: string | null;
+  source_id: string | null;
   template_version: number | null;
   page_format: PageFormatCode;
   media_type: string;
   content_hash: string;
   byte_count: number;
   cancelled_at: string | null;
+  cancellation_reason: string | null;
 }
+
+/** The records a document can be previewed from, or read again to be revised. */
+export type DocumentSource = {
+  type: 'quotation' | 'sales_invoice' | 'shipment' | 'pos_sale';
+  id: string;
+};
 
 export interface Acknowledgement {
   id: string;
@@ -1306,6 +1320,61 @@ export interface QuotationLine {
   payable_before_tax: string;
   tax_amount: string;
   total_payable: string;
+}
+
+/** A quotation read back as its own form: the inputs, not the figures. */
+export interface EditableQuotation {
+  id: string;
+  number: string;
+  revision: number;
+  state: QuotationState;
+  customer_id: string;
+  request_id: string | null;
+  customer_reference: string | null;
+  quoted_on: string;
+  valid_until: string | null;
+  currency_code: string;
+  document_discount_method: string;
+  document_discount_value: string;
+  terms: string | null;
+  notes: string | null;
+  lines: EditableQuotationLine[];
+  expenses: EditableQuotationExpense[];
+}
+
+export interface EditableQuotationLine {
+  position: number;
+  description: string;
+  specification: string | null;
+  quantity: string;
+  product_id: string | null;
+  unit_id: string | null;
+  unit_cost: string;
+  line_weight: string;
+  margin_method: "markup_on_cost" | "target_gross_margin";
+  margin_rate: string | null;
+  margin_source: string;
+  discount_method: string;
+  discount_value: string;
+  sources: EditableQuotationSource[];
+}
+
+export interface EditableQuotationExpense {
+  category: string;
+  amount: string;
+  reference: string;
+  description: string | null;
+  method: string;
+}
+
+export interface EditableQuotationSource {
+  kind: "stock" | "supplier";
+  quantity: string;
+  unit_cost: string | null;
+  supplier_id: string | null;
+  supplier_quotation_line_id: string | null;
+  warehouse_id: string | null;
+  lead_time_days: number | null;
 }
 
 export interface Quotation {
@@ -2377,6 +2446,8 @@ export interface DocumentLink {
   id: string;
   number: string;
   kind: string;
+  /** Which issue of the number the shipment currently holds. */
+  revision: number;
 }
 
 export interface ShipmentLineRow {
@@ -2452,6 +2523,17 @@ export interface DispatchInput {
   destination?: string | null;
   tracking_reference?: string | null;
   override_reason?: string | null;
+}
+
+/** The details of the journey, corrected after the fact so a document can be revised. */
+export interface CarriageInput {
+  mode: DispatchModeName;
+  package_count: number;
+  carrier?: string | null;
+  driver?: string | null;
+  vehicle?: string | null;
+  destination?: string | null;
+  tracking_reference?: string | null;
 }
 
 export interface DeliveryOutcomeInput {
@@ -2734,6 +2816,9 @@ export interface SalesInvoice {
   disputed: boolean;
   days_overdue: number;
   credit_override_reason: string | null;
+  /** The invoice as a document, where one has been rendered. */
+  document_id: string | null;
+  document_revision: number | null;
   lines: SalesInvoiceLine[];
 }
 

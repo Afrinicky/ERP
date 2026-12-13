@@ -169,6 +169,10 @@ def _references(context: DocumentContext, options: TemplateOptions) -> str:
         ("Document no.", context.number),
         ("Issue date", _day(context.issued_on)),
     ]
+    if context.revision > 1:
+        # The number alone: this column is narrow, and what the revision replaces is
+        # said in full in the note above the terms, where there is room for a sentence.
+        rows.append(("Revision", str(context.revision)))
     # A validity date belongs on an offer, not on a note that travels with goods, and
     # a tax number belongs where money is stated. Printing either elsewhere invites
     # the reader to think the document means something it does not.
@@ -767,6 +771,8 @@ def _render_roll_html(context: DocumentContext, page: PageFormat, options: Templ
             context.issued_on.strftime("%d/%m/%y %H:%M") if False else _day(context.issued_on),
         ),
     ]
+    if context.revision > 1:
+        meta.append(("Revision", str(context.revision)))
     if context.bill_to:
         meta.append(("Customer", context.bill_to.name))
     if context.prepared_by:
@@ -883,6 +889,8 @@ def render_thermal_text(context: DocumentContext, *, width: int = 42) -> str:
 
     pair("No.", context.number)
     pair("Date", _day(context.issued_on))
+    if context.revision > 1:
+        pair("Revision", str(context.revision))
     if context.bill_to:
         pair("Customer", context.bill_to.name[: width - 10])
     if context.prepared_by:

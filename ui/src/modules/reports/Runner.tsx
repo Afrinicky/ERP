@@ -21,6 +21,7 @@ import {
   TextInput,
   useToast,
 } from "@/components/primitives";
+import { usePaper } from "@/components/paper";
 import { describe } from "@/lib/errors";
 
 import { PostingsDialog } from "../planning/shared";
@@ -127,12 +128,14 @@ export function Runner() {
     onSuccess: (run) => toast.show("success", `${run.title} for ${run.period_label} saved.`),
     onError: (error) => toast.show("error", describe(error).message),
   });
+  const paper = usePaper();
   const [exporting, setExporting] = useState<string | null>(null);
   const exportAs = async (format: string, result: ReportResult) => {
     setExporting(format);
     try {
       const url = await api.reports.exportFile(chosen, format, params!);
-      saveFile(url, fileName(result, format));
+      if (format === "pdf") paper({ url, name: `${result.title} — ${result.header.period}` });
+      else saveFile(url, fileName(result, format));
     } catch (error) {
       toast.show("error", describe(error).message);
     } finally {

@@ -1,0 +1,60 @@
+"""Phase 16: a document is corrected by issuing it again, at the next revision.
+
+An issued document is immutable, so a correction cannot rewrite one. It issues the
+same number again at the next revision and cancels the one it replaces, which leaves
+both on the record: the customer who holds revision 1 and the one who holds revision 2
+can tell that they hold the same document at two moments.
+
+That makes the number alone no longer unique, so the uniqueness moves to the number
+and its revision together.
+
+Revision: b14d7c9a52e1
+Previous: 3d034cf54ce5
+Created:  2026-12-13 08:10:00.000000+00:00
+"""
+
+from __future__ import annotations
+
+from alembic import op
+import sqlalchemy as sa
+
+import nickland.persistence.types
+
+
+revision: str = "b14d7c9a52e1"
+down_revision: str | None = "3d034cf54ce5"
+branch_labels: str | None = None
+depends_on: str | None = None
+
+
+def upgrade() -> None:
+    with op.batch_alter_table("issued_documents", schema=None) as batch_op:
+        batch_op.add_column(sa.Column("revision", sa.Integer(), nullable=False, server_default="1"))
+        batch_op.add_column(
+            sa.Column("supersedes_fk", nickland.persistence.types.Uuid(), nullable=True)
+        )
+        batch_op.drop_constraint("uq_issued_documents_business_id_number", type_="unique")
+        batch_op.create_unique_constraint(
+            "uq_issued_documents_business_id_number_revision",
+            ["business_id", "number", "revision"],
+        )
+        batch_op.create_foreign_key(
+            "fk_issued_documents_supersedes_fk_issued_documents",
+            "issued_documents",
+            ["supersedes_fk"],
+            ["id"],
+            ondelete="RESTRICT",
+        )
+
+
+def downgrade() -> None:
+    with op.batch_alter_table("issued_documents", schema=None) as batch_op:
+        batch_op.drop_constraint(
+            "fk_issued_documents_supersedes_fk_issued_documents", type_="foreignkey"
+        )
+        batch_op.drop_constraint("uq_issued_documents_business_id_number_revision", type_="unique")
+        batch_op.create_unique_constraint(
+            "uq_issued_documents_business_id_number", ["business_id", "number"]
+        )
+        batch_op.drop_column("supersedes_fk")
+        batch_op.drop_column("revision")

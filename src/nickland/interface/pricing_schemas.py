@@ -449,6 +449,71 @@ class CreateQuotationContract(Contract):
     )(_refuse_float)
 
 
+class EditableSourceReply(Reply):
+    """Where a line is to be supplied from, as the form collected it."""
+
+    kind: str
+    quantity: Decimal
+    unit_cost: Decimal | None
+    supplier_id: uuid.UUID | None
+    supplier_quotation_line_id: uuid.UUID | None
+    warehouse_id: uuid.UUID | None
+    lead_time_days: int | None
+
+
+class EditableLineReply(Reply):
+    """One line's own inputs, so the form can be filled in as it was left."""
+
+    position: int
+    description: str
+    specification: str | None
+    quantity: Decimal
+    product_id: uuid.UUID | None
+    unit_id: uuid.UUID | None
+    unit_cost: Decimal
+    line_weight: Decimal
+    margin_method: str
+    margin_rate: Decimal | None
+    margin_source: str
+    discount_method: str
+    discount_value: Decimal
+    sources: list[EditableSourceReply] = Field(default_factory=list)
+
+
+class EditableExpenseReply(Reply):
+    category: str
+    amount: Decimal
+    reference: str
+    description: str | None
+    method: str
+
+
+class EditableQuotationReply(Reply):
+    """A quotation as its own form: what was entered, not what was computed.
+
+    The reply the customer's documents are built from carries prices, not the inputs
+    that produced them. Editing needs the inputs, so they are read back here, behind
+    the permission that allows a quotation to be written in the first place.
+    """
+
+    id: uuid.UUID
+    number: str
+    revision: int
+    state: str
+    customer_id: uuid.UUID
+    request_id: uuid.UUID | None
+    customer_reference: str | None
+    quoted_on: date
+    valid_until: date | None
+    currency_code: str
+    document_discount_method: str
+    document_discount_value: Decimal
+    terms: str | None
+    notes: str | None
+    lines: list[EditableLineReply] = Field(default_factory=list)
+    expenses: list[EditableExpenseReply] = Field(default_factory=list)
+
+
 class QuotationLineReply(Reply):
     """A line as the customer may see it. Nothing here is confidential."""
 

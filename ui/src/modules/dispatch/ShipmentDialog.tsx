@@ -20,12 +20,15 @@ import {
   TextInput,
   useToast,
 } from "@/components/primitives";
+import { usePaper } from "@/components/paper";
 import { describe } from "@/lib/errors";
 import { date as formatDate, dateTime, quantity } from "@/lib/format";
 import { useSession } from "@/lib/session";
 
+import { ReviseDocumentDialog } from "@/components/revise";
+
 import { STATE_TONE } from "./Dispatch";
-import { DeliveryDialog, DispatchDetailsDialog, ReturnDialog } from "./Steps";
+import { CarriageDialog, DeliveryDialog, DispatchDetailsDialog, ReturnDialog } from "./Steps";
 
 type DocumentKindName = "pick_list" | "packing_list" | "waybill" | "delivery_note";
 
@@ -69,8 +72,10 @@ export function ShipmentDialog({
   const { can } = useSession();
   const client = useQueryClient();
   const toast = useToast();
+  const paper = usePaper();
   const [packages, setPackages] = useState("1");
-  const [step, setStep] = useState<"dispatch" | "deliver" | null>(null);
+  const [step, setStep] = useState<"dispatch" | "deliver" | "carriage" | null>(null);
+  const [revising, setRevising] = useState<DocumentLink | null>(null);
   const [returning, setReturning] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [reason, setReason] = useState("");
@@ -104,12 +109,12 @@ export function ShipmentDialog({
   const issue = useMutation({
     mutationFn: async (kind: DocumentKindName) => {
       const issued = await api.dispatch.issueDocument(shipmentId, kind);
-      const url = await api.documents.file(issued.id);
-      window.open(url, "_blank", "noreferrer");
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      return issued;
+      return { issued, url: await api.documents.file(issued.id) };
     },
-    onSuccess: () => void shipment.refetch(),
+    onSuccess: ({ issued, url }) => {
+      paper({ url, name: issued.number });
+      void shipment.refetch();
+    },
     onError: (error) => toast.show("error", describe(error).message),
   });
 
@@ -122,6 +127,21 @@ export function ShipmentDialog({
   }
   if (data && step === "deliver") {
     return <DeliveryDialog shipment={data} onClose={() => setStep(null)} onDone={refresh} />;
+  }
+  if (data && step === "carriage") {
+    return <CarriageDialog shipment={data} onClose={() => setStep(null)} onDone={refresh} />;
+  }
+  if (data && revising) {
+    return (
+      <ReviseDocumentDialog
+        documentId={revising.id}
+        number={revising.number}
+        revision={revising.revision}
+        label={DOCUMENTS.find((entry) => entry.kind === revising.kind)?.label ?? "document"}
+        onClose={() => setRevising(null)}
+        onRevised={() => void shipment.refetch()}
+      />
+    );
   }
   if (data && returning) {
     return (
@@ -168,8 +188,10 @@ export function ShipmentDialog({
               rows={[
                 ["Deliver to", data.destination ? data.destination.split("\n").join(", ") : null],
                 [
+                  // Shown before dispatch as well, since these are the details a pick
+                  // list and a packing list carry and the operator may correct them.
                   "Carriage",
-                  data.dispatched_on
+                  [data.carrier, data.driver, data.vehicle].some(Boolean) || data.dispatched_on
                     ? [data.mode_label, data.carrier, data.driver, data.vehicle]
                         .filter(Boolean)
                         .join(" · ")
@@ -180,6 +202,13 @@ export function ShipmentDialog({
                 ["Dispatched", data.dispatched_on ? formatDate(data.dispatched_on) : null],
               ]}
             />
+            {can("dispatch.manage") && data.state !== "cancelled" ? (
+              <div className="row gap-2">
+                <Button tone="plain" size="compact" onClick={() => setStep("carriage")}>
+                  Correct the carriage details
+                </Button>
+              </div>
+            ) : null}
 
             <div className="table-frame">
               <table className="table table--compact">
@@ -259,22 +288,34 @@ export function ShipmentDialog({
                 {DOCUMENTS.map((entry) => {
                   const issued = data[entry.kind] as DocumentLink | null;
                   const available = entry.after.includes(data.state) || issued !== null;
+                  const label = issued
+                    ? `${entry.label} ${issued.number}${issued.revision > 1 ? ` rev. ${issued.revision}` : ""}`
+                    : `Issue ${entry.label.toLowerCase()}`;
                   return (
-                    <Button
-                      key={entry.kind}
-                      tone="secondary"
-                      size="touch"
-                      disabled={!available || !can("waybill.issue")}
-                      busy={issue.isPending && issue.variables === entry.kind}
-                      onClick={() => issue.mutate(entry.kind)}
-                    >
-                      {issued
-                        ? `${entry.label} ${issued.number}`
-                        : `Issue ${entry.label.toLowerCase()}`}
-                    </Button>
+                    <div className="row gap-1" key={entry.kind}>
+                      <Button
+                        tone="secondary"
+                        size="touch"
+                        disabled={!available || !can("waybill.issue")}
+                        busy={issue.isPending && issue.variables === entry.kind}
+                        onClick={() => issue.mutate(entry.kind)}
+                      >
+                        {label}
+                      </Button>
+                      {issued && can("document.issue") ? (
+                        <Button tone="plain" size="compact" onClick={() => setRevising(issued)}>
+                          Revise
+                        </Button>
+                      ) : null}
+                    </div>
                   );
                 })}
               </div>
+              <p className="caption">
+                Each is issued once. Correct the carriage details or the order, then revise the
+                document: it carries the same number at the next revision, and the one it
+                replaces stays on file.
+              </p>
             </section>
 
             {data.proof ? (

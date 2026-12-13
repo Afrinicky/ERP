@@ -35,7 +35,8 @@
     "header": "56px", "context-bar": "44px", "status-bar": "28px",
     "gutter": "24px", "gutter-compact": "16px",
     "content-max": "1600px",
-    "dialog-sm": "480px", "dialog-md": "640px", "dialog-lg": "880px"
+    "dialog-sm": "480px", "dialog-md": "640px", "dialog-lg": "880px",
+    "dialog-xl": "1180px"
   },
   "elevation": {
     "none": "none",

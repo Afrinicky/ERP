@@ -77,16 +77,21 @@ class AmendTemplateContract(Contract):
 class IssuedDocumentReply(Reply):
     id: uuid.UUID
     number: str
+    revision: int
+    supersedes_fk: uuid.UUID | None = None
     kind: str
     issued_on: date
     issued_at: datetime
     issued_by_id: uuid.UUID | None
+    source_type: str | None = None
+    source_id: uuid.UUID | None = None
     template_version: int | None
     page_format: str
     media_type: str
     content_hash: str
     byte_count: int
     cancelled_at: datetime | None
+    cancellation_reason: str | None = None
 
 
 class ThermalPreviewReply(Reply):
@@ -264,6 +269,12 @@ class IssueContract(Contract):
     source_type: str = Field(default="quotation", max_length=32)
     source_id: uuid.UUID
     page: str | None = Field(default=None, max_length=12)
+
+
+class ReviseDocumentContract(Contract):
+    """Issue a document again, corrected, at the next revision. PRD §6.6."""
+
+    reason: str = Field(min_length=1, max_length=300)
 
 
 class AcknowledgeContract(Contract):

@@ -452,25 +452,35 @@ class DocumentRecordService:
         source_type: str | None = None,
         source_id: uuid.UUID | None = None,
         party_id: uuid.UUID | None = None,
+        revision: int = 1,
+        supersedes_id: uuid.UUID | None = None,
     ) -> IssuedDocument:
         """Keep the bytes that were produced, with their hash.
 
         The snapshot is what a reprint serves. Re-rendering later could differ — a
         price list moved, a template was amended, an address was corrected — and a
         reprint that differs from the customer's copy is worse than no reprint.
+
+        A correction comes through here too, as the same number at the next revision.
+        A number is never reused at the same revision, so the copy a customer already
+        holds keeps a record of its own either way.
         """
         actor.require("document.issue")
         business_id = _business_of(actor)
         number = validate_document_number(context.number)
         duplicate = self._db.scalar(
             select(IssuedDocument.id).where(
-                IssuedDocument.business_id == business_id, IssuedDocument.number == number
+                IssuedDocument.business_id == business_id,
+                IssuedDocument.number == number,
+                IssuedDocument.revision == revision,
             )
         )
         if duplicate is not None:
             raise ConflictError(
-                f"Document {number} has already been issued. A number is never reused.",
+                f"Document {number} has already been issued at revision {revision}. "
+                "A number is never reused at the same revision.",
                 number=number,
+                revision=revision,
             )
 
         issued = IssuedDocument(
@@ -480,6 +490,8 @@ class DocumentRecordService:
             template_fk=template.id,
             template_version=template.version,
             number=number,
+            revision=revision,
+            supersedes_fk=supersedes_id,
             kind=document_type.kind,
             issued_on=context.issued_on,
             issued_at=self._clock.now(),
@@ -501,9 +513,14 @@ class DocumentRecordService:
             "document_issued",
             entity_type="issued_document",
             entity_id=issued.id,
-            entity_label=f"{document_type.name} {number}",
+            entity_label=(
+                f"{document_type.name} {number}"
+                if revision == 1
+                else f"{document_type.name} {number} revision {revision}"
+            ),
             after={
                 "number": number,
+                "revision": revision,
                 "kind": document_type.kind,
                 "template_version": template.version,
                 "content_hash": issued.content_hash,

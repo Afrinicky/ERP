@@ -401,6 +401,78 @@ class DispatchService:
         )
         return shipment
 
+    def amend_carriage(
+        self, actor: AnyActor, shipment_id: uuid.UUID, draft: DispatchDraft
+    ) -> Shipment:
+        """Correct the carriage details a shipment's documents carry.
+
+        The carrier, the driver, the vehicle, the destination, the package count and
+        the tracking reference describe how the goods travel. They are not stock and
+        they are not money: nothing is posted from them, and no reservation or layer
+        depends on them. A driver recorded under the wrong name, or a destination with
+        the wrong street, is a mistake in the record of the journey, and correcting it
+        is the only way a waybill already issued can be revised into a right one.
+
+        What moved is untouched. The quantities, the layers and the ledger come from
+        dispatch and delivery, and this cannot reach them.
+        """
+        actor.require("dispatch.manage")
+        shipment = self.require(actor, shipment_id)
+        state = ShipmentState(shipment.state)
+        if state is ShipmentState.CANCELLED:
+            raise ConflictError("A cancelled shipment carries no carriage details.")
+        before = {
+            "mode": shipment.mode,
+            "carrier": shipment.carrier,
+            "driver": shipment.driver,
+            "vehicle": shipment.vehicle,
+            "destination": shipment.destination,
+            "packages": shipment.package_count,
+            "tracking_reference": shipment.tracking_reference,
+        }
+        detail = DispatchDetail(
+            mode=DispatchMode(draft.mode),
+            carrier=_clean(draft.carrier),
+            driver=_clean(draft.driver),
+            vehicle=_clean(draft.vehicle),
+            destination=_clean(draft.destination),
+            package_count=draft.package_count,
+            tracking_reference=_clean(draft.tracking_reference),
+        )
+        # The details are validated as a dispatch only once the goods have left: a
+        # shipment still being picked may name no driver yet.
+        if shipment.dispatched_on is not None:
+            detail.validate()
+        elif detail.package_count < 0:
+            raise ValidationError("A package count is never negative.", field="package_count")
+
+        shipment.mode = detail.mode.value
+        shipment.carrier = detail.carrier
+        shipment.driver = detail.driver
+        shipment.vehicle = detail.vehicle
+        shipment.destination = detail.destination
+        shipment.package_count = detail.package_count
+        shipment.tracking_reference = detail.tracking_reference
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "shipment_carriage_amended",
+            entity_type="shipment",
+            entity_id=shipment.id,
+            entity_label=shipment.number,
+            before=before,
+            after={
+                "mode": detail.mode.value,
+                "carrier": detail.carrier,
+                "driver": detail.driver,
+                "vehicle": detail.vehicle,
+                "destination": detail.destination,
+                "packages": detail.package_count,
+                "tracking_reference": detail.tracking_reference,
+            },
+        )
+        return shipment
+
     def _consume_reservation(
         self,
         operation: Operation,

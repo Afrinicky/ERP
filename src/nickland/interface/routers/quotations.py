@@ -36,6 +36,10 @@ from nickland.interface.pricing_schemas import (
     CreateQuotationContract,
     DecideContract,
     DiscountLimitReply,
+    EditableExpenseReply,
+    EditableLineReply,
+    EditableQuotationReply,
+    EditableSourceReply,
     ExpenseContract,
     InstalmentPlanReply,
     InstalmentReply,
@@ -168,6 +172,87 @@ def read(
     quotation_id: uuid.UUID,
 ) -> QuotationReply:
     return _quotation(actor, parties, quotations.require(actor, quotation_id))
+
+
+@router.get(
+    "/{quotation_id}/draft",
+    response_model=EditableQuotationReply,
+    summary="Read a quotation as its own form",
+)
+def editable(
+    actor: ActorDependency, quotations: QuotationDependency, quotation_id: uuid.UUID
+) -> EditableQuotationReply:
+    actor.require("quotation.manage")
+    quotation = quotations.require(actor, quotation_id)
+    return EditableQuotationReply(
+        id=quotation.id,
+        number=quotation.number,
+        revision=quotation.revision,
+        state=quotation.state,
+        customer_id=quotation.customer_fk,
+        request_id=quotation.request_fk,
+        customer_reference=quotation.customer_reference,
+        quoted_on=quotation.quoted_on,
+        valid_until=quotation.valid_until,
+        currency_code=quotation.currency_code,
+        document_discount_method=quotation.document_discount_method,
+        document_discount_value=quotation.document_discount_value,
+        terms=quotation.terms,
+        notes=quotation.notes,
+        lines=[
+            EditableLineReply(
+                position=line.position,
+                description=line.description,
+                specification=line.specification,
+                quantity=line.quantity,
+                product_id=line.product_fk,
+                unit_id=line.unit_fk,
+                unit_cost=line.unit_cost,
+                line_weight=line.line_weight,
+                margin_method=line.margin_method,
+                margin_rate=line.margin_rate,
+                margin_source=line.margin_source,
+                discount_method=line.discount_method,
+                discount_value=line.discount_value,
+                sources=[
+                    EditableSourceReply(
+                        kind=source.kind,
+                        quantity=source.quantity,
+                        unit_cost=source.unit_cost,
+                        supplier_id=source.supplier_fk,
+                        supplier_quotation_line_id=source.supplier_quotation_line_fk,
+                        warehouse_id=source.warehouse_fk,
+                        lead_time_days=source.lead_time_days,
+                    )
+                    for source in line.sources
+                ],
+            )
+            for line in quotation.lines
+        ],
+        expenses=[
+            EditableExpenseReply(
+                category=expense.category,
+                amount=expense.amount,
+                reference=expense.reference,
+                description=expense.description,
+                method=expense.method,
+            )
+            for expense in quotation.expenses
+        ],
+    )
+
+
+@router.put(
+    "/{quotation_id}", response_model=QuotationReply, summary="Amend a quotation not yet issued"
+)
+def amend(
+    actor: ActorDependency,
+    quotations: QuotationDependency,
+    parties: PartyDependency,
+    quotation_id: uuid.UUID,
+    body: CreateQuotationContract,
+) -> QuotationReply:
+    return _quotation(actor, parties, quotations.amend(actor, quotation_id, _draft(body)))
 
 
 # -- the costing behind it -------------------------------------------------------------

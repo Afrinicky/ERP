@@ -7,11 +7,18 @@ is exposed to the network.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import os
+import re
 import secrets
 import socket
+import subprocess
+import sys
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -40,21 +47,70 @@ def _hand_in_token(window: Any, token: str) -> None:
         logger.exception("Could not hand the window its token")
 
 
+#: What a document may be called once the window has had its say over the name.
+_SAFE_NAME = re.compile(r"[^A-Za-z0-9 ._-]+")
+
+#: A document larger than this is not something the window produced.
+_LARGEST_DOCUMENT = 64 * 1024 * 1024
+
+
+def _open_with_the_system(path: Path) -> None:
+    """Open a file in whatever the operating system uses for it."""
+    if sys.platform == "win32":
+        os.startfile(path)
+        return
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    subprocess.Popen(
+        [opener, str(path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 class WindowBridge:
-    """What the page inside the application window may ask of the host: its token.
+    """What the page inside the application window may ask of the host.
 
     pywebview exposes this object's public methods to the page as
-    ``window.pywebview.api``. It has one, and holds the token privately.
+    ``window.pywebview.api``. There are two: the token, which it holds privately, and
+    a document to put in front of the operator.
     """
 
-    __slots__ = ("_token",)
+    __slots__ = ("_folder", "_token")
 
-    def __init__(self, token: str) -> None:
+    def __init__(self, token: str, folder: Path) -> None:
         self._token = token
+        self._folder = folder
 
     def local_token(self) -> str:
         logger.info("The window asked for its token through the bridge")
         return self._token
+
+    def open_document(self, filename: str, content_base64: str) -> str:
+        """Write a document the window produced and open it in the system's viewer.
+
+        The window has no tab to open a PDF in, and a printer is reached through the
+        operating system, so a document the operator wants on paper is written to disk
+        and handed over. The name is the window's suggestion, not its instruction: it
+        is stripped to a plain file name in one known folder, so nothing the page says
+        can write anywhere else.
+        """
+        stem = _SAFE_NAME.sub(" ", Path(str(filename)).name).strip(" .") or "document"
+        if not stem.lower().endswith(".pdf"):
+            stem = f"{stem}.pdf"
+        try:
+            content = base64.b64decode(str(content_base64), validate=True)
+        except (binascii.Error, ValueError) as problem:
+            logger.error("The window sent a document that could not be decoded: %s", problem)
+            raise ValueError("The document could not be read.") from problem
+        if not content or len(content) > _LARGEST_DOCUMENT:
+            raise ValueError("The document could not be read.")
+
+        self._folder.mkdir(parents=True, exist_ok=True)
+        path = self._folder / stem
+        path.write_bytes(content)
+        _open_with_the_system(path)
+        logger.info("Wrote %s and handed it to the system viewer", path)
+        return str(self._folder)
 
 
 @dataclass(slots=True)
@@ -270,7 +326,7 @@ def run() -> int:
             min_size=MINIMUM_SIZE,
             text_select=True,
             confirm_close=True,
-            js_api=WindowBridge(service.token),
+            js_api=WindowBridge(service.token, settings.data_directory / "printing"),
         )
         # The second route: once the window reports the page loaded, hand the token in
         # directly. The page takes whichever of the two arrives first and is waiting for

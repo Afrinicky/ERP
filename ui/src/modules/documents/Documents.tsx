@@ -31,8 +31,10 @@ import {
   useToast,
 } from '@/components/primitives';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
+import { usePaper } from '@/components/paper';
 import { describe } from '@/lib/errors';
 import { bytes, dateTime } from '@/lib/format';
+import { ReviseDocumentDialog } from '@/components/revise';
 import { Designer } from '@/modules/designer/Designer';
 import { ReceiptDialog } from './ReceiptDialog';
 import { useSession } from '@/lib/session';
@@ -41,25 +43,25 @@ import { useView } from '@/lib/view';
 type View = 'templates' | 'designer' | 'issued';
 
 /**
- * Opens a PDF in a new tab, fetched with the session header rather than linked.
+ * Fetches a PDF with the session header and shows it in the viewer.
  *
- * A link cannot carry the header, and the token has no business in a URL. The blob
- * is revoked afterwards: one left behind keeps the whole document in memory for as
- * long as the tab lives.
+ * A link cannot carry the header, and the token has no business in a URL, so the
+ * bytes are fetched like any other request. The viewer holds them and lets them go
+ * when it closes: one left behind keeps the whole document in memory for as long as
+ * the page lives.
  */
-function useOpenDocument(): (fetcher: () => Promise<string>) => Promise<void> {
+function useOpenDocument(): (fetcher: () => Promise<string>, name: string) => Promise<void> {
   const toast = useToast();
+  const paper = usePaper();
   return useCallback(
-    async (fetcher: () => Promise<string>) => {
+    async (fetcher: () => Promise<string>, name: string) => {
       try {
-        const url = await fetcher();
-        window.open(url, '_blank', 'noreferrer');
-        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        paper({ url: await fetcher(), name });
       } catch (error) {
         toast.show('error', describe(error).message);
       }
     },
-    [toast],
+    [paper, toast],
   );
 }
 
@@ -194,7 +196,12 @@ function Templates() {
                       <Button
                         tone="plain"
                         size="compact"
-                        onClick={() => void openDocument(() => api.documents.preview(item.id))}
+                        onClick={() =>
+                          void openDocument(
+                            () => api.documents.preview(item.id),
+                            `${item.name} (specimen)`,
+                          )
+                        }
                       >
                         Preview
                       </Button>
@@ -277,7 +284,12 @@ function LayoutPanel({ type, onClose }: { type: DocumentType; onClose: () => voi
           <Button
             tone="secondary"
             size="compact"
-            onClick={() => void openDocument(() => api.documents.preview(type.id))}
+            onClick={() =>
+              void openDocument(
+                () => api.documents.preview(type.id),
+                `${type.name} (specimen)`,
+              )
+            }
           >
             Preview
           </Button>
@@ -446,7 +458,12 @@ function ThermalPreview({ type }: { type: DocumentType }) {
               key={roll}
               tone="plain"
               size="compact"
-              onClick={() => void openDocument(() => api.documents.preview(type.id, roll))}
+              onClick={() =>
+                void openDocument(
+                  () => api.documents.preview(type.id, roll),
+                  `${type.name} (${stockLabel(roll)} specimen)`,
+                )
+              }
             >
               {stockLabel(roll)} PDF
             </Button>
@@ -463,7 +480,9 @@ function ThermalPreview({ type }: { type: DocumentType }) {
 }
 
 function Issued() {
+  const { can } = useSession();
   const [receipting, setReceipting] = useState<IssuedDocument | null>(null);
+  const [revising, setRevising] = useState<IssuedDocument | null>(null);
   const openDocument = useOpenDocument();
   const issued = useQuery({
     queryKey: ['documents', 'issued'],
@@ -493,37 +512,58 @@ function Issued() {
     <div className="stack gap-4">
       <Alert tone="info" title="A reprint serves the stored copy">
         What was sent is kept verbatim, so a reprint can never differ from the copy the
-        customer already holds.
+        customer already holds. A document that was wrong is corrected at its source and
+        then revised: the same number is issued again at the next revision, and the one it
+        replaces is withdrawn but kept.
       </Alert>
       <Card flush>
         <div className="table-frame">
           <table className="table table--compact">
             <thead>
               <tr>
-                <th style={{ width: '18%' }}>Number</th>
-                <th style={{ width: '16%' }}>Kind</th>
-                <th style={{ width: '18%' }}>Issued</th>
-                <th style={{ width: '10%' }}>Version</th>
-                <th style={{ width: '12%' }}>Size</th>
+                <th style={{ width: '20%' }}>Number</th>
+                <th style={{ width: '15%' }}>Kind</th>
+                <th style={{ width: '16%' }}>Issued</th>
+                <th style={{ width: '9%' }}>Template</th>
+                <th style={{ width: '10%' }}>Size</th>
                 <th />
               </tr>
             </thead>
             <tbody>
               {(issued.data ?? []).map((item) => (
                 <tr key={item.id}>
-                  <td className="numeric">{item.number}</td>
+                  <td>
+                    <span className="cell-strong numeric">{item.number}</span>
+                    {item.revision > 1 ? (
+                      <span className="cell-note">Revision {item.revision}</span>
+                    ) : null}
+                    {item.cancelled_at ? (
+                      <span className="cell-note">
+                        Withdrawn: {item.cancellation_reason ?? 'no reason recorded'}
+                      </span>
+                    ) : null}
+                  </td>
                   <td className="caption">{item.kind.replace(/_/g, ' ')}</td>
                   <td className="caption">{dateTime(item.issued_at)}</td>
                   <td className="numeric">{item.template_version ?? '—'}</td>
                   <td className="numeric">{bytes(item.byte_count)}</td>
                   <td className="table__actions">
+                    {item.cancelled_at ? (
+                      <StatusChip tone="neutral">Withdrawn</StatusChip>
+                    ) : can('document.issue') ? (
+                      <Button tone="plain" size="compact" onClick={() => setRevising(item)}>
+                        Revise
+                      </Button>
+                    ) : null}
                     <Button tone="plain" size="compact" onClick={() => setReceipting(item)}>
                       Receipt
                     </Button>
                     <Button
                       tone="plain"
                       size="compact"
-                      onClick={() => void openDocument(() => api.documents.file(item.id))}
+                      onClick={() =>
+                        void openDocument(() => api.documents.file(item.id), item.number)
+                      }
                     >
                       Reprint
                     </Button>
@@ -536,6 +576,15 @@ function Issued() {
       </Card>
       {receipting ? (
         <ReceiptDialog document={receipting} onClose={() => setReceipting(null)} />
+      ) : null}
+      {revising ? (
+        <ReviseDocumentDialog
+          documentId={revising.id}
+          number={revising.number}
+          revision={revising.revision}
+          label={revising.kind.replace(/_/g, ' ')}
+          onClose={() => setRevising(null)}
+        />
       ) : null}
     </div>
   );

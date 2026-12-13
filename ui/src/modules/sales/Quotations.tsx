@@ -10,7 +10,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
-import type { Quotation, SalesOrder } from "@/api/types";
+import type { IssuedDocument, Quotation, SalesOrder } from "@/api/types";
 import {
   Alert,
   Button,
@@ -25,6 +25,8 @@ import {
   TextArea,
   useToast,
 } from "@/components/primitives";
+import { usePaper } from "@/components/paper";
+import { ReviseDocumentDialog } from "@/components/revise";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
@@ -46,6 +48,7 @@ export function Quotations({
   focusId,
   onConverted,
   onNew,
+  onEdit,
 }: {
   canSeeCosting: boolean;
   canManage: boolean;
@@ -57,14 +60,18 @@ export function Quotations({
   focusId?: string | null;
   onConverted: (order: SalesOrder) => void;
   onNew?: () => void;
+  /** Open a quotation that has not been issued in the builder. */
+  onEdit?: (quotationId: string) => void;
 }) {
   const currency = useCurrency();
   const client = useQueryClient();
   const toast = useToast();
+  const paper = usePaper();
   const [state, setState] = useState("");
   const [open, setOpen] = useState<Quotation | null>(null);
   const [deciding, setDeciding] = useState<Quotation | null>(null);
   const [revising, setRevising] = useState<Quotation | null>(null);
+  const [revisingDocument, setRevisingDocument] = useState<IssuedDocument | null>(null);
   const [accepting, setAccepting] = useState<Quotation | null>(null);
 
   const convert = useMutation({
@@ -92,20 +99,73 @@ export function Quotations({
       quotation: Quotation;
       typeCode: "quotation" | "pro_forma";
     }) => {
-      const issued = await api.documents.issue({
-        type_code: typeCode,
-        source_type: "quotation",
-        source_id: quotation.id,
-      });
-      return api.documents.file(issued.id);
+      // The copy already issued, where there is one: a second issue would spend a
+      // second number on the same offer and leave the customer holding two documents
+      // for it. A document that was wrong is revised, not issued again.
+      const already = documentFor(quotation.id, typeCode);
+      const issued =
+        already ??
+        (await api.documents.issue({
+          type_code: typeCode,
+          source_type: "quotation",
+          source_id: quotation.id,
+        }));
+      return { url: await api.documents.file(issued.id), name: issued.number };
     },
-    onSuccess: (url) => {
-      window.open(url, "_blank", "noreferrer");
-      // Revoked once the viewer holds it; a blob URL left behind keeps the whole
-      // document in memory for the life of the tab.
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    onSuccess: (document) => {
+      // The viewer owns the bytes from here and revokes them when it closes.
+      paper(document);
       void client.invalidateQueries({ queryKey: ["documents"] });
     },
+    onError: (error) => toast.show("error", describe(error).message),
+  });
+
+  /* The document types, so a draft can be previewed against its own template. */
+  const types = useQuery({
+    queryKey: ["documents", "types"],
+    queryFn: () => api.documents.types(),
+    staleTime: 300_000,
+    enabled: canIssueDocument,
+  });
+  const typeFor = (code: string) =>
+    (types.data ?? []).find((item) => item.code === code) ?? null;
+
+  /* What has been issued against these quotations, so a copy is served rather than a
+     second number spent, and so a wrong one can be revised where it was made. */
+  const issuedDocuments = useQuery({
+    queryKey: ["documents", "issued", "quotations"],
+    queryFn: () => api.documents.issued(undefined, 200),
+    enabled: canIssueDocument,
+  });
+  const documentFor = (quotationId: string, kind: "quotation" | "pro_forma") =>
+    (issuedDocuments.data ?? []).find(
+      (item) =>
+        item.source_type === "quotation" &&
+        item.source_id === quotationId &&
+        item.kind === kind &&
+        item.cancelled_at === null,
+    ) ?? null;
+
+  /* Watermarked, and never issued: a draft read as it will print. */
+  const onScreen = useMutation({
+    mutationFn: async ({
+      quotation,
+      typeCode,
+    }: {
+      quotation: Quotation;
+      typeCode: "quotation" | "pro_forma";
+    }) => {
+      const type = typeFor(typeCode);
+      if (!type) throw new Error("No template is published for that document.");
+      return {
+        url: await api.documents.preview(type.id, undefined, {
+          type: "quotation",
+          id: quotation.id,
+        }),
+        name: `${quotation.number} (preview)`,
+      };
+    },
+    onSuccess: (document) => paper(document),
     onError: (error) => toast.show("error", describe(error).message),
   });
 
@@ -314,6 +374,30 @@ export function Quotations({
                           Approve
                         </Button>
                       ) : null}
+                      {canIssueDocument && !ON_PAPER.includes(item.state) ? (
+                        <Button
+                          tone="plain"
+                          size="compact"
+                          busy={
+                            onScreen.isPending &&
+                            onScreen.variables?.quotation.id === item.id
+                          }
+                          onClick={() =>
+                            onScreen.mutate({ quotation: item, typeCode: "quotation" })
+                          }
+                        >
+                          Preview
+                        </Button>
+                      ) : null}
+                      {onEdit && item.state === "draft" ? (
+                        <Button
+                          tone="plain"
+                          size="compact"
+                          onClick={() => onEdit(item.id)}
+                        >
+                          Edit
+                        </Button>
+                      ) : null}
                       {canIssue && item.state === "draft" ? (
                         <Button
                           tone="plain"
@@ -355,6 +439,20 @@ export function Quotations({
                           >
                             Pro forma
                           </Button>
+                          {(["quotation", "pro_forma"] as const).map((kind) => {
+                            const issued = documentFor(item.id, kind);
+                            if (!issued) return null;
+                            return (
+                              <Button
+                                key={kind}
+                                tone="plain"
+                                size="compact"
+                                onClick={() => setRevisingDocument(issued)}
+                              >
+                                {kind === "quotation" ? "Revise quotation" : "Revise pro forma"}
+                              </Button>
+                            );
+                          })}
                         </>
                       ) : null}
                       {canOrder && item.state === "issued" ? (
@@ -434,7 +532,21 @@ export function Quotations({
         />
       ) : null}
       {revising ? (
-        <ReviseDialog quotation={revising} onClose={() => setRevising(null)} />
+        <ReviseDialog
+          quotation={revising}
+          onClose={() => setRevising(null)}
+          onOpened={onEdit}
+        />
+      ) : null}
+      {revisingDocument ? (
+        <ReviseDocumentDialog
+          documentId={revisingDocument.id}
+          number={revisingDocument.number}
+          revision={revisingDocument.revision}
+          label={revisingDocument.kind === "pro_forma" ? "pro forma invoice" : "quotation"}
+          onClose={() => setRevisingDocument(null)}
+          onRevised={() => void issuedDocuments.refetch()}
+        />
       ) : null}
     </div>
   );
@@ -759,9 +871,12 @@ function DecideDialog({
 function ReviseDialog({
   quotation,
   onClose,
+  onOpened,
 }: {
   quotation: Quotation;
   onClose: () => void;
+  /** Where the revision is edited, since it opens as a draft and may be changed. */
+  onOpened?: (quotationId: string) => void;
 }) {
   const client = useQueryClient();
   const toast = useToast();
@@ -776,6 +891,7 @@ function ReviseDialog({
       );
       void client.invalidateQueries({ queryKey: ["sales"] });
       onClose();
+      onOpened?.(created.id);
     },
   });
 
@@ -805,7 +921,7 @@ function ReviseDialog({
         <p className="muted">
           The current quotation is superseded and stays on the record with its
           figures and its costing snapshot. The revision opens as a draft
-          carrying the same number.
+          carrying the same number, ready to be changed.
         </p>
         <Field label="Why the revision is needed" required>
           {(id) => (

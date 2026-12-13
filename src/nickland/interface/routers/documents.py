@@ -23,6 +23,7 @@ from nickland.interface.document_schemas import (
     IssueContract,
     IssuedDocumentReply,
     PageFormatReply,
+    ReviseDocumentContract,
     TemplateReply,
     ThermalPreviewReply,
 )
@@ -111,9 +112,19 @@ def preview(
     actor: ActorDependency,
     documents: DocumentDependency,
     page: PageFormat | None = Query(default=None),
+    source_type: str | None = Query(default=None),
+    source_id: uuid.UUID | None = Query(default=None),
 ) -> Response:
-    """A watermarked PDF, rendered through the same engine as final output."""
-    rendered = documents.preview(actor, type_id, page=page)
+    """A watermarked PDF, rendered through the same engine as final output.
+
+    Against representative data, or against a named record — a quotation, a sales
+    invoice, a shipment or a counter sale. A quotation still in draft is read here as
+    it will print, without being issued to do so, and a waybill is read before the
+    goods leave rather than after.
+    """
+    rendered = documents.preview(
+        actor, type_id, page=page, source_type=source_type, source_id=source_id
+    )
     return Response(
         content=rendered.content,
         media_type=rendered.media_type,
@@ -226,6 +237,30 @@ def reprint(
         content=rendered.content,
         media_type=rendered.media_type,
         headers={"Content-Disposition": f'inline; filename="{rendered.filename}"'},
+    )
+
+
+@router.post(
+    "/issued/{document_id}/revise",
+    response_model=IssuedDocumentReply,
+    status_code=201,
+    summary="Issue a document again, corrected",
+)
+def revise(
+    document_id: uuid.UUID,
+    payload: ReviseDocumentContract,
+    actor: ActorDependency,
+    documents: DocumentDependency,
+) -> IssuedDocumentReply:
+    """Re-read the source record and issue the same number at the next revision.
+
+    The revision being replaced is cancelled with the reason given and stays
+    reprintable, because the copy the customer holds cannot be recalled. Amend the
+    record first — the quotation's lines, the shipment's carriage details — and the
+    corrected figures appear on the revision.
+    """
+    return IssuedDocumentReply.model_validate(
+        documents.revise(actor, document_id, reason=payload.reason)
     )
 
 
