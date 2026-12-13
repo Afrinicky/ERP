@@ -28,6 +28,7 @@ from nickland.interface.dependencies import (
 )
 from nickland.interface.dispatch_schemas import (
     CancelShipmentContract,
+    CarriageContract,
     CustomerReturnContract,
     DeliveryContract,
     DeliveryExceptionReply,
@@ -50,7 +51,11 @@ def _link(
     reports: InventoryReportDependency, document_id: uuid.UUID | None
 ) -> DocumentLinkReply | None:
     found = reports.issued_document(document_id)
-    return DocumentLinkReply(id=found.id, number=found.number, kind=found.kind) if found else None
+    if found is None:
+        return None
+    return DocumentLinkReply(
+        id=found.id, number=found.number, kind=found.kind, revision=found.revision
+    )
 
 
 def _reply(reports: InventoryReportDependency, shipment: Shipment) -> ShipmentReply:
@@ -242,6 +247,40 @@ def dispatch_shipment(
             destination=payload.destination,
             tracking_reference=payload.tracking_reference,
             override_reason=payload.override_reason,
+        ),
+    )
+    return _reply(reports, shipment)
+
+
+@router.patch(
+    "/shipments/{shipment_id}/carriage",
+    response_model=ShipmentReply,
+    summary="Correct the carriage details",
+)
+def amend_carriage(
+    shipment_id: uuid.UUID,
+    payload: CarriageContract,
+    actor: ActorDependency,
+    dispatch: DispatchDependency,
+    reports: InventoryReportDependency,
+) -> ShipmentReply:
+    """Correct how the goods travel, so a document already issued can be revised.
+
+    The carrier, driver, vehicle, destination, package count and tracking reference
+    describe the journey; nothing is posted from them and no stock depends on them.
+    What moved, and what it was worth, is untouched.
+    """
+    shipment = dispatch.amend_carriage(
+        actor,
+        shipment_id,
+        DispatchDraft(
+            mode=payload.mode,
+            package_count=payload.package_count,
+            carrier=payload.carrier,
+            driver=payload.driver,
+            vehicle=payload.vehicle,
+            destination=payload.destination,
+            tracking_reference=payload.tracking_reference,
         ),
     )
     return _reply(reports, shipment)

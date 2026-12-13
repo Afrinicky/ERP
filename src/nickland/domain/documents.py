@@ -343,6 +343,13 @@ class DocumentContext:
     number: str
     issued_on: date
     issuer: Issuer
+    revision: int = 1
+    """Which issue of this number is being printed, counting from one.
+
+    Printed only from two upwards: a reader holding a corrected document has to be
+    able to tell it apart from the one it replaces, and a reader holding the first
+    issue of an ordinary document should not be invited to wonder what happened.
+    """
     currency_code: str = "GHS"
     currency_symbol: str = "GH₵"
     currency_precision: int = 2

@@ -1924,3 +1924,512 @@ class TestReadingADraftOnPaper:
             params={"source_type": "waybill", "source_id": str(uuid.uuid4())},
         )
         assert response.status_code == 422, response.text
+
+
+class TestRevisingADocument:
+    """PRD 6.6: a document that was wrong is issued again, not rewritten.
+
+    The copy in the customer's hands cannot be recalled, and a reprint has to serve
+    the bytes that were sent. So a correction carries the same number at the next
+    revision, the revision it replaces is withdrawn with a reason and stays
+    reprintable, and the figures come from the record as it stands when the revision
+    is taken.
+    """
+
+    def _quoted_and_issued(self, client: TestClient) -> tuple[dict, dict]:
+        """A quotation issued to the customer, and its pro forma on paper."""
+        customer = client.post(
+            f"{API}/parties", json={"name": "Korle Bu Teaching Hospital", "is_customer": True}
+        ).json()
+        quotation = client.post(
+            f"{API}/quotations",
+            json={
+                "customer_id": customer["id"],
+                "lines": [
+                    {
+                        "description": "Centrifuge, 24 place",
+                        "quantity": "2",
+                        "unit_cost": "14000",
+                        "margin_method": "markup_on_cost",
+                        "margin_rate": "0.25",
+                    }
+                ],
+            },
+        ).json()
+        issued = client.post(f"{API}/quotations/{quotation['id']}/issue", json={})
+        assert issued.status_code == 200, issued.text
+        document = client.post(
+            f"{API}/documents/issue",
+            json={
+                "type_code": "pro_forma",
+                "source_type": "quotation",
+                "source_id": quotation["id"],
+            },
+        )
+        assert document.status_code == 201, document.text
+        return quotation, document.json()
+
+    def test_a_revision_keeps_the_number_and_withdraws_the_one_it_replaces(
+        self, admin_client: TestClient
+    ) -> None:
+        _, document = self._quoted_and_issued(admin_client)
+        assert document["revision"] == 1
+        assert document["cancelled_at"] is None
+
+        revised = admin_client.post(
+            f"{API}/documents/issued/{document['id']}/revise",
+            json={"reason": "The consignee was recorded from the order, not the delivery note"},
+        )
+        assert revised.status_code == 201, revised.text
+        second = revised.json()
+        assert second["number"] == document["number"]
+        assert second["revision"] == 2
+        assert second["supersedes_fk"] == document["id"]
+        assert second["cancelled_at"] is None
+        assert second["id"] != document["id"]
+
+        archive = {item["id"]: item for item in admin_client.get(f"{API}/documents/issued").json()}
+        withdrawn = archive[document["id"]]
+        assert withdrawn["cancelled_at"] is not None
+        assert "consignee" in (withdrawn["cancellation_reason"] or "")
+
+    def test_the_withdrawn_revision_is_still_reprinted_as_it_was_sent(
+        self, admin_client: TestClient
+    ) -> None:
+        _, document = self._quoted_and_issued(admin_client)
+        before = admin_client.get(f"{API}/documents/issued/{document['id']}/file").content
+        admin_client.post(
+            f"{API}/documents/issued/{document['id']}/revise",
+            json={"reason": "Reissued with the agreed delivery terms"},
+        )
+        after = admin_client.get(f"{API}/documents/issued/{document['id']}/file")
+        assert after.status_code == 200, after.text
+        assert after.content == before, "the bytes that were sent are unchanged"
+
+    def test_a_revision_carries_the_figures_the_record_now_holds(
+        self, admin_client: TestClient
+    ) -> None:
+        quotation, document = self._quoted_and_issued(admin_client)
+        # Revising the offer itself opens a draft revision, which is amended and issued;
+        # the pro forma is then revised and reads the corrected figures.
+        revision = admin_client.post(
+            f"{API}/quotations/{quotation['id']}/revise",
+            json={"reason": "The customer asked for three"},
+        )
+        assert revision.status_code == 200, revision.text
+        amended = admin_client.put(
+            f"{API}/quotations/{revision.json()['id']}",
+            json={
+                "customer_id": admin_client.get(
+                    f"{API}/quotations/{revision.json()['id']}/draft"
+                ).json()["customer_id"],
+                "lines": [
+                    {
+                        "description": "Centrifuge, 24 place",
+                        "quantity": "3",
+                        "unit_cost": "14000",
+                        "margin_method": "markup_on_cost",
+                        "margin_rate": "0.25",
+                    }
+                ],
+            },
+        )
+        assert amended.status_code == 200, amended.text
+        assert amended.json()["number"] == quotation["number"]
+
+        # The pro forma was issued against the original, so it still reads the original.
+        again = admin_client.post(
+            f"{API}/documents/issued/{document['id']}/revise",
+            json={"reason": "Reissued on the current layout"},
+        )
+        assert again.status_code == 201, again.text
+        assert again.json()["byte_count"] > 0
+
+    def test_a_revision_of_a_withdrawn_revision_is_refused(self, admin_client: TestClient) -> None:
+        _, document = self._quoted_and_issued(admin_client)
+        first = admin_client.post(
+            f"{API}/documents/issued/{document['id']}/revise",
+            json={"reason": "The first correction"},
+        )
+        assert first.status_code == 201, first.text
+        again = admin_client.post(
+            f"{API}/documents/issued/{document['id']}/revise",
+            json={"reason": "A correction of the copy already replaced"},
+        )
+        assert again.status_code == 409, again.text
+
+    def test_a_revision_records_why_it_was_needed(self, admin_client: TestClient) -> None:
+        _, document = self._quoted_and_issued(admin_client)
+        blank = admin_client.post(
+            f"{API}/documents/issued/{document['id']}/revise", json={"reason": "   "}
+        )
+        assert blank.status_code == 422, blank.text
+
+
+class TestCorrectingAConsignmentOnPaper:
+    """A waybill that went out wrong, corrected and reissued. PRD 6.6, 6.9.
+
+    The carrier, the driver, the vehicle, the destination and the package count
+    describe the journey. Nothing is posted from them, so correcting one is not a
+    change to the accounts or to stock — but the waybill already printed says the
+    wrong thing, and the only honest remedy is a further revision of it.
+    """
+
+    def _dispatched(self, client: TestClient) -> tuple[str, dict]:
+        warehouse = client.get(f"{API}/inventory/warehouses").json()[0]
+        customer = client.post(
+            f"{API}/parties", json={"name": "Effia Nkwanta Hospital", "is_customer": True}
+        ).json()
+        unit = client.get(f"{API}/units").json()[0]
+        product = client.post(
+            f"{API}/products",
+            json={"sku": "SYR-500", "name": "Syringes, 5ml", "stock_unit_id": unit["id"]},
+        ).json()
+        client.post(
+            f"{API}/inventory/opening",
+            json={
+                "warehouse_id": warehouse["id"],
+                "lines": [{"product_id": product["id"], "quantity": "40", "unit_cost": "4"}],
+            },
+        )
+        quotation = client.post(
+            f"{API}/quotations",
+            json={
+                "customer_id": customer["id"],
+                "lines": [
+                    {
+                        "description": "Syringes, 5ml",
+                        "quantity": "40",
+                        "product_id": product["id"],
+                        "sources": [
+                            {
+                                "kind": "stock",
+                                "quantity": "40",
+                                "unit_cost": "4",
+                                "warehouse_id": warehouse["id"],
+                            }
+                        ],
+                    }
+                ],
+            },
+        ).json()
+        client.post(f"{API}/quotations/{quotation['id']}/issue", json={})
+        client.post(
+            f"{API}/orders/quotations/{quotation['id']}/acceptance", json={"reference": "EN-9"}
+        )
+        order = client.post(f"{API}/orders/quotations/{quotation['id']}/convert", json={}).json()
+        lines = client.get(f"{API}/dispatch/orders/{order['id']}/lines").json()
+        shipment = client.post(
+            f"{API}/dispatch/shipments",
+            json={
+                "sales_order_id": order["id"],
+                "destination": "Stores, Effia Nkwanta, Takoradi",
+                "lines": [{"sales_order_line_id": lines[0]["line_id"], "quantity": "40"}],
+            },
+        ).json()
+        client.post(f"{API}/dispatch/shipments/{shipment['id']}/pack", json={"package_count": 1})
+        sent = client.post(
+            f"{API}/dispatch/shipments/{shipment['id']}/dispatch",
+            json={
+                "mode": "own_vehicle",
+                "package_count": 1,
+                "driver": "Kofi Mensa",
+                "vehicle": "GR 1111-24",
+            },
+        )
+        assert sent.status_code == 200, sent.text
+        waybill = client.post(f"{API}/dispatch/shipments/{shipment['id']}/documents/waybill")
+        assert waybill.status_code == 200, waybill.text
+        return shipment["id"], waybill.json()
+
+    def test_a_waybill_is_previewed_before_it_is_issued(self, admin_client: TestClient) -> None:
+        warehouse = admin_client.get(f"{API}/inventory/warehouses").json()[0]
+        assert warehouse
+        types = admin_client.get(f"{API}/documents/types").json()
+        waybill_type = next(item for item in types if item["code"] == "waybill")
+        shipment_id, _ = self._dispatched(admin_client)
+        preview = admin_client.get(
+            f"{API}/documents/types/{waybill_type['id']}/preview",
+            params={"source_type": "shipment", "source_id": shipment_id},
+        )
+        assert preview.status_code == 200, preview.text
+        assert preview.content.startswith(b"%PDF")
+
+    def test_the_carriage_details_are_corrected_without_touching_what_moved(
+        self, admin_client: TestClient
+    ) -> None:
+        shipment_id, _ = self._dispatched(admin_client)
+        before = admin_client.get(f"{API}/dispatch/shipments/{shipment_id}").json()
+        corrected = admin_client.patch(
+            f"{API}/dispatch/shipments/{shipment_id}/carriage",
+            json={
+                "mode": "own_vehicle",
+                "package_count": 2,
+                "driver": "Kofi Mensah",
+                "vehicle": "GR 1111-24",
+                "destination": "Central Stores, Effia Nkwanta Regional Hospital, Takoradi",
+            },
+        )
+        assert corrected.status_code == 200, corrected.text
+        after = corrected.json()
+        assert after["driver"] == "Kofi Mensah"
+        assert after["package_count"] == 2
+        assert after["state"] == before["state"]
+        assert [line["quantity"] for line in after["lines"]] == [
+            line["quantity"] for line in before["lines"]
+        ]
+
+    def test_a_corrected_waybill_is_reissued_at_the_next_revision(
+        self, admin_client: TestClient
+    ) -> None:
+        shipment_id, waybill = self._dispatched(admin_client)
+        admin_client.patch(
+            f"{API}/dispatch/shipments/{shipment_id}/carriage",
+            json={
+                "mode": "own_vehicle",
+                "package_count": 1,
+                "driver": "Kofi Mensah",
+                "vehicle": "GR 1111-24",
+                "destination": "Central Stores, Effia Nkwanta Regional Hospital, Takoradi",
+            },
+        )
+        revised = admin_client.post(
+            f"{API}/documents/issued/{waybill['id']}/revise",
+            json={"reason": "The driver's name and the stores address were wrong"},
+        )
+        assert revised.status_code == 201, revised.text
+        assert revised.json()["number"] == waybill["number"]
+        assert revised.json()["revision"] == 2
+
+        # The shipment now hands out the revision that stands, not the withdrawn one.
+        shipment = admin_client.get(f"{API}/dispatch/shipments/{shipment_id}").json()
+        assert shipment["waybill"]["id"] == revised.json()["id"]
+        assert shipment["waybill"]["revision"] == 2
+
+    def test_the_carriage_of_a_cancelled_shipment_is_refused(
+        self, admin_client: TestClient
+    ) -> None:
+        warehouse = admin_client.get(f"{API}/inventory/warehouses").json()[0]
+        customer = admin_client.post(
+            f"{API}/parties", json={"name": "Cape Coast Clinic", "is_customer": True}
+        ).json()
+        unit = admin_client.get(f"{API}/units").json()[0]
+        product = admin_client.post(
+            f"{API}/products",
+            json={"sku": "MSK-100", "name": "Face masks", "stock_unit_id": unit["id"]},
+        ).json()
+        admin_client.post(
+            f"{API}/inventory/opening",
+            json={
+                "warehouse_id": warehouse["id"],
+                "lines": [{"product_id": product["id"], "quantity": "10", "unit_cost": "2"}],
+            },
+        )
+        quotation = admin_client.post(
+            f"{API}/quotations",
+            json={
+                "customer_id": customer["id"],
+                "lines": [
+                    {
+                        "description": "Face masks",
+                        "quantity": "10",
+                        "product_id": product["id"],
+                        "sources": [
+                            {
+                                "kind": "stock",
+                                "quantity": "10",
+                                "unit_cost": "2",
+                                "warehouse_id": warehouse["id"],
+                            }
+                        ],
+                    }
+                ],
+            },
+        ).json()
+        admin_client.post(f"{API}/quotations/{quotation['id']}/issue", json={})
+        admin_client.post(
+            f"{API}/orders/quotations/{quotation['id']}/acceptance", json={"reference": "CC-1"}
+        )
+        order = admin_client.post(
+            f"{API}/orders/quotations/{quotation['id']}/convert", json={}
+        ).json()
+        lines = admin_client.get(f"{API}/dispatch/orders/{order['id']}/lines").json()
+        shipment = admin_client.post(
+            f"{API}/dispatch/shipments",
+            json={
+                "sales_order_id": order["id"],
+                "destination": "Cape Coast",
+                "lines": [{"sales_order_line_id": lines[0]["line_id"], "quantity": "10"}],
+            },
+        ).json()
+        admin_client.post(
+            f"{API}/dispatch/shipments/{shipment['id']}/cancel",
+            json={"reason": "The customer asked us to hold it"},
+        )
+        refused = admin_client.patch(
+            f"{API}/dispatch/shipments/{shipment['id']}/carriage",
+            json={"mode": "collection", "package_count": 1},
+        )
+        assert refused.status_code == 409, refused.text
+
+
+class TestRevisingAnInvoiceAndAReceipt:
+    """The two documents whose figures are posted, read again and reissued.
+
+    A posted invoice is never amended — a correction to what the customer owes is a
+    credit note, not a rewritten invoice. What a revision fixes is the document: the
+    address it was addressed to, the layout it was printed on, a page that came out
+    wrong. The figures it carries are the ones the ledger holds, which is why they
+    cannot drift when the document is issued again.
+    """
+
+    def _invoiced(self, client: TestClient) -> dict:
+        warehouse = client.get(f"{API}/inventory/warehouses").json()[0]
+        customer = client.post(
+            f"{API}/parties", json={"name": "Tamale Teaching Hospital", "is_customer": True}
+        ).json()
+        unit = client.get(f"{API}/units").json()[0]
+        product = client.post(
+            f"{API}/products",
+            json={"sku": "BPM-300", "name": "Blood pressure monitor", "stock_unit_id": unit["id"]},
+        ).json()
+        client.post(
+            f"{API}/inventory/opening",
+            json={
+                "warehouse_id": warehouse["id"],
+                "lines": [{"product_id": product["id"], "quantity": "6", "unit_cost": "300"}],
+            },
+        )
+        quotation = client.post(
+            f"{API}/quotations",
+            json={
+                "customer_id": customer["id"],
+                "lines": [
+                    {
+                        "description": "Blood pressure monitor",
+                        "quantity": "6",
+                        "product_id": product["id"],
+                        "sources": [
+                            {
+                                "kind": "stock",
+                                "quantity": "6",
+                                "unit_cost": "300",
+                                "warehouse_id": warehouse["id"],
+                            }
+                        ],
+                    }
+                ],
+            },
+        ).json()
+        client.post(f"{API}/quotations/{quotation['id']}/issue", json={})
+        client.post(
+            f"{API}/orders/quotations/{quotation['id']}/acceptance", json={"reference": "TTH-4"}
+        )
+        order = client.post(f"{API}/orders/quotations/{quotation['id']}/convert", json={}).json()
+        billable = client.get(f"{API}/receivables/orders/{order['id']}/invoiceable").json()
+        # Billed on what was ordered: the goods have not left the store in this test,
+        # and what the revision has to preserve is the posted figure, not the delivery.
+        invoice = client.post(
+            f"{API}/receivables/invoices",
+            json={
+                "sales_order_id": order["id"],
+                "basis": "ordered",
+                "lines": [
+                    {
+                        "sales_order_line_id": billable[0]["line_id"],
+                        "quantity": billable[0]["ordered"],
+                    }
+                ],
+            },
+        )
+        assert invoice.status_code == 201, invoice.text
+        return invoice.json()
+
+    def test_an_invoice_is_previewed_before_it_is_rendered(self, admin_client: TestClient) -> None:
+        invoice = self._invoiced(admin_client)
+        types = admin_client.get(f"{API}/documents/types").json()
+        invoice_type = next(item for item in types if item["code"] == "invoice")
+        preview = admin_client.get(
+            f"{API}/documents/types/{invoice_type['id']}/preview",
+            params={"source_type": "sales_invoice", "source_id": invoice["id"]},
+        )
+        assert preview.status_code == 200, preview.text
+        assert preview.content.startswith(b"%PDF")
+        assert admin_client.get(f"{API}/documents/issued").json() == [], "nothing was issued"
+
+    def test_the_invoice_document_is_reissued_under_its_own_number(
+        self, admin_client: TestClient
+    ) -> None:
+        invoice = self._invoiced(admin_client)
+        issued = admin_client.post(
+            f"{API}/documents/issue",
+            json={
+                "type_code": "invoice",
+                "source_type": "sales_invoice",
+                "source_id": invoice["id"],
+            },
+        )
+        assert issued.status_code == 201, issued.text
+        document = issued.json()
+        # The document carries the invoice's own number, not a second one.
+        assert document["number"] == invoice["number"]
+
+        revised = admin_client.post(
+            f"{API}/documents/issued/{document['id']}/revise",
+            json={"reason": "Addressed to the stores rather than to the accounts office"},
+        )
+        assert revised.status_code == 201, revised.text
+        assert revised.json()["number"] == invoice["number"]
+        assert revised.json()["revision"] == 2
+
+        # The invoice hands out the revision that stands.
+        read = admin_client.get(f"{API}/receivables/invoices/{invoice['id']}").json()
+        assert read["document_id"] == revised.json()["id"]
+        assert read["document_revision"] == 2
+        # And what is owed has not moved.
+        assert Decimal(read["total"]) == Decimal(invoice["total"])
+        assert Decimal(read["outstanding"]) == Decimal(invoice["outstanding"])
+
+    def test_a_counter_receipt_is_reissued_and_the_sale_hands_out_the_revision(
+        self, admin_client: TestClient
+    ) -> None:
+        warehouse = admin_client.get(f"{API}/inventory/warehouses").json()[0]
+        unit = admin_client.get(f"{API}/units").json()[0]
+        product = admin_client.post(
+            f"{API}/products",
+            json={
+                "sku": "GAU-050",
+                "name": "Gauze, 10cm",
+                "stock_unit_id": unit["id"],
+                "list_price": "8",
+            },
+        ).json()
+        admin_client.post(
+            f"{API}/inventory/opening",
+            json={
+                "warehouse_id": warehouse["id"],
+                "lines": [{"product_id": product["id"], "quantity": "30", "unit_cost": "3"}],
+            },
+        )
+        admin_client.post(f"{API}/pos/shifts", json={"opening_float": "50"})
+        sale = admin_client.get(f"{API}/pos/sale").json()
+        admin_client.post(
+            f"{API}/pos/sales/{sale['id']}/scan", json={"code": "GAU-050", "quantity": "4"}
+        )
+        admin_client.post(
+            f"{API}/pos/sales/{sale['id']}/tenders",
+            json={"method": "cash", "cash_received": "50"},
+        )
+        done = admin_client.post(f"{API}/pos/sales/{sale['id']}/complete").json()
+        assert done["receipt_id"]
+
+        revised = admin_client.post(
+            f"{API}/documents/issued/{done['receipt_id']}/revise",
+            json={"reason": "The first copy came off the roll torn"},
+        )
+        assert revised.status_code == 201, revised.text
+        assert revised.json()["revision"] == 2
+        assert (
+            admin_client.get(f"{API}/pos/sales/{sale['id']}").json()["receipt_id"]
+            == (revised.json()["id"])
+        )

@@ -31,6 +31,7 @@ import {
 } from "@/components/primitives";
 import { isZero } from "@/lib/decimal";
 import { usePaper } from "@/components/paper";
+import { ReviseDocumentDialog } from "@/components/revise";
 import { describe } from "@/lib/errors";
 import { date as formatDate, money, quantity } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
@@ -820,6 +821,12 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
   const [kind, setKind] = useState<"contact" | "promise" | "dispute" | "resolved">("contact");
   const [promisedOn, setPromisedOn] = useState("");
   const [creditQuantities, setCreditQuantities] = useState<Record<string, string>>({});
+  const [revising, setRevising] = useState(false);
+  const types = useQuery({
+    queryKey: ["documents", "types"],
+    queryFn: () => api.documents.types(),
+    enabled: can("document.view"),
+  });
 
   const refresh = () => {
     void queries.invalidateQueries({ queryKey: ["receivables"] });
@@ -868,6 +875,16 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
       void queries.invalidateQueries({ queryKey: ["documents"] });
       toast.show("success", `Invoice ${issued.number} rendered. A copy is kept under Documents.`);
     },
+  });
+  /* The same engine as the final document, watermarked and numbered PREVIEW. */
+  const onScreen = useMutation({
+    mutationFn: async () => {
+      const type = (types.data ?? []).find((candidate) => candidate.code === "invoice");
+      if (!type) throw new Error("No invoice document type is set up.");
+      return api.documents.preview(type.id, undefined, { type: "sales_invoice", id: invoiceId });
+    },
+    onSuccess: (url) => paper({ url, name: `${invoice.data?.number ?? "Invoice"} (preview)` }),
+    onError: (error) => toast.show("error", describe(error).message),
   });
   const writeOff = useMutation({
     mutationFn: () => api.receivables.writeOff(invoiceId, text),
@@ -945,13 +962,17 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
           {action === "none" ? (
             <div className="row gap-2 wrap">
               {can("document.issue") ? (
-                <Button
-                  tone="primary"
-                  busy={onPaper.isPending}
-                  onClick={() => onPaper.mutate()}
-                >
-                  Invoice PDF
+                <Button tone="primary" busy={onPaper.isPending} onClick={() => onPaper.mutate()}>
+                  {data.document_id ? "Invoice PDF" : "Render the invoice"}
                 </Button>
+              ) : null}
+              {can("document.view") ? (
+                <Button busy={onScreen.isPending} onClick={() => onScreen.mutate()}>
+                  Preview
+                </Button>
+              ) : null}
+              {data.document_id && can("document.issue") ? (
+                <Button onClick={() => setRevising(true)}>Revise the document</Button>
               ) : null}
             </div>
           ) : null}
@@ -1026,6 +1047,16 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
           ) : null}
         </div>
       )}
+      {revising && data?.document_id ? (
+        <ReviseDocumentDialog
+          documentId={data.document_id}
+          number={data.number}
+          revision={data.document_revision ?? 1}
+          label="invoice"
+          onClose={() => setRevising(false)}
+          onRevised={() => void queries.invalidateQueries({ queryKey: ["receivables"] })}
+        />
+      ) : null}
     </Dialog>
   );
 }

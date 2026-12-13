@@ -65,8 +65,10 @@ import type {
   DebtSummary,
   DeliveryInput,
   DiscountLimit,
+  CarriageInput,
   DispatchInput,
   DocumentTemplate,
+  DocumentSource,
   DocumentType,
   DocumentTypeField,
   Draft,
@@ -922,14 +924,11 @@ export const api = {
     /**
      * Fetched with the session header, then opened from memory.
      *
-     * Against sample data, or against a quotation named by `source`: a draft is read
-     * as it will print, watermarked, without a document number being spent on it.
+     * Against sample data, or against the record named by `source`: a quotation still
+     * in draft, an invoice, a shipment or a counter sale is read as it will print,
+     * watermarked, without a document number being spent on it.
      */
-    preview: (
-      typeId: string,
-      page?: PageFormatCode,
-      source?: { type: 'quotation'; id: string },
-    ) =>
+    preview: (typeId: string, page?: PageFormatCode, source?: DocumentSource) =>
       requestFile(`/documents/types/${typeId}/preview`, {
         page,
         source_type: source?.type,
@@ -948,6 +947,14 @@ export const api = {
     issued: (kind?: string, limit = 50) =>
       request<IssuedDocument[]>('GET', '/documents/issued', undefined, { kind, limit }),
     file: (documentId: string) => requestFile(`/documents/issued/${documentId}/file`),
+    /**
+     * Issues the same number again, corrected, at the next revision.
+     *
+     * The revision replaced is cancelled and stays reprintable: the copy already in
+     * the customer's hands cannot be recalled, so it keeps a record of its own.
+     */
+    revise: (documentId: string, reason: string) =>
+      request<IssuedDocument>('POST', `/documents/issued/${documentId}/revise`, { reason }),
     acknowledgements: (documentId: string) =>
       request<Acknowledgement[]>('GET', `/documents/issued/${documentId}/acknowledgements`),
     acknowledge: (documentId: string, payload: Record<string, unknown>) =>
@@ -1728,6 +1735,9 @@ export const api = {
       }),
     dispatch: (shipmentId: string, payload: DispatchInput) =>
       request<Shipment>('POST', `/dispatch/shipments/${shipmentId}/dispatch`, payload),
+    /** Corrects how the goods travel; the quantities and the ledger are untouched. */
+    amendCarriage: (shipmentId: string, payload: CarriageInput) =>
+      request<Shipment>('PATCH', `/dispatch/shipments/${shipmentId}/carriage`, payload),
     deliver: (shipmentId: string, payload: DeliveryInput) =>
       request<Shipment>('POST', `/dispatch/shipments/${shipmentId}/deliver`, payload),
     cancel: (shipmentId: string, reason: string) =>

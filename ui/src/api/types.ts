@@ -887,17 +887,31 @@ export interface DocumentTemplate {
 export interface IssuedDocument {
   id: string;
   number: string;
+  /** Which issue of this number it is, counting from one. */
+  revision: number;
+  /** The revision it replaces, where it replaces one. */
+  supersedes_fk: string | null;
   kind: string;
   issued_on: string;
   issued_at: string;
   issued_by_id: string | null;
+  /** The record it was issued from, and so the record it is read again from. */
+  source_type: string | null;
+  source_id: string | null;
   template_version: number | null;
   page_format: PageFormatCode;
   media_type: string;
   content_hash: string;
   byte_count: number;
   cancelled_at: string | null;
+  cancellation_reason: string | null;
 }
+
+/** The records a document can be previewed from, or read again to be revised. */
+export type DocumentSource = {
+  type: 'quotation' | 'sales_invoice' | 'shipment' | 'pos_sale';
+  id: string;
+};
 
 export interface Acknowledgement {
   id: string;
@@ -2432,6 +2446,8 @@ export interface DocumentLink {
   id: string;
   number: string;
   kind: string;
+  /** Which issue of the number the shipment currently holds. */
+  revision: number;
 }
 
 export interface ShipmentLineRow {
@@ -2507,6 +2523,17 @@ export interface DispatchInput {
   destination?: string | null;
   tracking_reference?: string | null;
   override_reason?: string | null;
+}
+
+/** The details of the journey, corrected after the fact so a document can be revised. */
+export interface CarriageInput {
+  mode: DispatchModeName;
+  package_count: number;
+  carrier?: string | null;
+  driver?: string | null;
+  vehicle?: string | null;
+  destination?: string | null;
+  tracking_reference?: string | null;
 }
 
 export interface DeliveryOutcomeInput {
@@ -2789,6 +2816,9 @@ export interface SalesInvoice {
   disputed: boolean;
   days_overdue: number;
   credit_override_reason: string | null;
+  /** The invoice as a document, where one has been rendered. */
+  document_id: string | null;
+  document_revision: number | null;
   lines: SalesInvoiceLine[];
 }
 

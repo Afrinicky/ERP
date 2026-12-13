@@ -145,7 +145,8 @@ class IssuedDocument(Base, IdentifiedMixin, BusinessScopedMixin, BranchScopedMix
     """A document that was issued, kept as the bytes that were sent.
 
     Append-only in practice: a document is superseded or cancelled, never rewritten,
-    because the copy the customer holds cannot be recalled and amended.
+    because the copy the customer holds cannot be recalled and amended. A correction
+    is a further revision of the same number, which leaves both on the record.
     """
 
     __tablename__ = "issued_documents"
@@ -159,6 +160,18 @@ class IssuedDocument(Base, IdentifiedMixin, BusinessScopedMixin, BranchScopedMix
     template_version: Mapped[int | None] = mapped_column(Integer)
 
     number: Mapped[str] = mapped_column(String(40), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    """Which issue of this number the reader is holding, counting from one.
+
+    A document is corrected by issuing it again under the same number at the next
+    revision, so the customer who holds revision 1 and the one who holds revision 2
+    can see that they hold the same document at two moments. The earlier revision is
+    cancelled, never rewritten.
+    """
+    supersedes_fk: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("issued_documents.id", ondelete="RESTRICT")
+    )
+    """The revision this one replaces."""
     kind: Mapped[str] = mapped_column(String(24), nullable=False)
     issued_on: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     issued_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
@@ -179,7 +192,7 @@ class IssuedDocument(Base, IdentifiedMixin, BusinessScopedMixin, BranchScopedMix
     cancellation_reason: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
-        UniqueConstraint("business_id", "number", name=None),
+        UniqueConstraint("business_id", "number", "revision", name=None),
         Index("ix_issued_documents_kind", "business_id", "kind", "issued_on"),
         Index("ix_issued_documents_source", "business_id", "source_type", "source_id"),
         CheckConstraint("byte_count >= 0", name="byte_count_non_negative"),

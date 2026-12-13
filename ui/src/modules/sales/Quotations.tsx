@@ -10,7 +10,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
-import type { Quotation, SalesOrder } from "@/api/types";
+import type { IssuedDocument, Quotation, SalesOrder } from "@/api/types";
 import {
   Alert,
   Button,
@@ -26,6 +26,7 @@ import {
   useToast,
 } from "@/components/primitives";
 import { usePaper } from "@/components/paper";
+import { ReviseDocumentDialog } from "@/components/revise";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
@@ -70,6 +71,7 @@ export function Quotations({
   const [open, setOpen] = useState<Quotation | null>(null);
   const [deciding, setDeciding] = useState<Quotation | null>(null);
   const [revising, setRevising] = useState<Quotation | null>(null);
+  const [revisingDocument, setRevisingDocument] = useState<IssuedDocument | null>(null);
   const [accepting, setAccepting] = useState<Quotation | null>(null);
 
   const convert = useMutation({
@@ -97,11 +99,17 @@ export function Quotations({
       quotation: Quotation;
       typeCode: "quotation" | "pro_forma";
     }) => {
-      const issued = await api.documents.issue({
-        type_code: typeCode,
-        source_type: "quotation",
-        source_id: quotation.id,
-      });
+      // The copy already issued, where there is one: a second issue would spend a
+      // second number on the same offer and leave the customer holding two documents
+      // for it. A document that was wrong is revised, not issued again.
+      const already = documentFor(quotation.id, typeCode);
+      const issued =
+        already ??
+        (await api.documents.issue({
+          type_code: typeCode,
+          source_type: "quotation",
+          source_id: quotation.id,
+        }));
       return { url: await api.documents.file(issued.id), name: issued.number };
     },
     onSuccess: (document) => {
@@ -121,6 +129,22 @@ export function Quotations({
   });
   const typeFor = (code: string) =>
     (types.data ?? []).find((item) => item.code === code) ?? null;
+
+  /* What has been issued against these quotations, so a copy is served rather than a
+     second number spent, and so a wrong one can be revised where it was made. */
+  const issuedDocuments = useQuery({
+    queryKey: ["documents", "issued", "quotations"],
+    queryFn: () => api.documents.issued(undefined, 200),
+    enabled: canIssueDocument,
+  });
+  const documentFor = (quotationId: string, kind: "quotation" | "pro_forma") =>
+    (issuedDocuments.data ?? []).find(
+      (item) =>
+        item.source_type === "quotation" &&
+        item.source_id === quotationId &&
+        item.kind === kind &&
+        item.cancelled_at === null,
+    ) ?? null;
 
   /* Watermarked, and never issued: a draft read as it will print. */
   const onScreen = useMutation({
@@ -415,6 +439,20 @@ export function Quotations({
                           >
                             Pro forma
                           </Button>
+                          {(["quotation", "pro_forma"] as const).map((kind) => {
+                            const issued = documentFor(item.id, kind);
+                            if (!issued) return null;
+                            return (
+                              <Button
+                                key={kind}
+                                tone="plain"
+                                size="compact"
+                                onClick={() => setRevisingDocument(issued)}
+                              >
+                                {kind === "quotation" ? "Revise quotation" : "Revise pro forma"}
+                              </Button>
+                            );
+                          })}
                         </>
                       ) : null}
                       {canOrder && item.state === "issued" ? (
@@ -498,6 +536,16 @@ export function Quotations({
           quotation={revising}
           onClose={() => setRevising(null)}
           onOpened={onEdit}
+        />
+      ) : null}
+      {revisingDocument ? (
+        <ReviseDocumentDialog
+          documentId={revisingDocument.id}
+          number={revisingDocument.number}
+          revision={revisingDocument.revision}
+          label={revisingDocument.kind === "pro_forma" ? "pro forma invoice" : "quotation"}
+          onClose={() => setRevisingDocument(null)}
+          onRevised={() => void issuedDocuments.refetch()}
         />
       ) : null}
     </div>

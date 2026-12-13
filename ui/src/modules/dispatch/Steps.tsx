@@ -1,6 +1,7 @@
 /**
- * The three steps that change what a shipment owes: dispatching it, confirming what was
- * received, and accepting goods back after delivery.
+ * The steps that change what a shipment owes: dispatching it, confirming what was
+ * received, accepting goods back after delivery — and correcting the details of the
+ * journey, which change what its documents say and nothing else.
  */
 
 import { useRef, useState } from "react";
@@ -208,6 +209,160 @@ export function DispatchDetailsDialog({
                 title="An authorised override is required to send expired stock."
               />
             )
+          ) : null}
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+// -- correcting the journey -------------------------------------------------------------
+
+/**
+ * Corrects how the goods travel, so a document already issued can be revised into a
+ * right one.
+ *
+ * These are the details of the journey: who carried it, in what, to where, in how many
+ * packages. Nothing is posted from them and no stock depends on them, so correcting a
+ * driver's name misspelt at the bay touches neither the accounts nor the warehouse. The
+ * waybill already in the driver's hands is not changed by this; it is revised afterwards.
+ */
+export function CarriageDialog({
+  shipment,
+  onClose,
+  onDone,
+}: {
+  shipment: Shipment;
+  onClose: () => void;
+  onDone: (next: Shipment) => void;
+}) {
+  const toast = useToast();
+  const [mode, setMode] = useState<DispatchModeName>(shipment.mode);
+  const [carrier, setCarrier] = useState(shipment.carrier ?? "");
+  const [driver, setDriver] = useState(shipment.driver ?? "");
+  const [vehicle, setVehicle] = useState(shipment.vehicle ?? "");
+  const [destination, setDestination] = useState(shipment.destination ?? "");
+  const [tracking, setTracking] = useState(shipment.tracking_reference ?? "");
+  const [packages, setPackages] = useState(String(shipment.package_count || 1));
+
+  const save = useMutation({
+    mutationFn: async () => {
+      await api.dispatch.amendCarriage(shipment.id, {
+        mode,
+        package_count: Number(packages),
+        carrier: carrier.trim() || null,
+        driver: driver.trim() || null,
+        vehicle: vehicle.trim() || null,
+        destination: destination.trim() || null,
+        tracking_reference: tracking.trim() || null,
+      });
+      return api.dispatch.shipment(shipment.id);
+    },
+    onSuccess: (next) => {
+      onDone(next);
+      toast.show("success", `${next.number}: the carriage details were corrected.`);
+      onClose();
+    },
+  });
+
+  const named = mode === "carrier" || mode === "courier";
+  // Before the goods leave, a shipment may legitimately name no driver yet; once they
+  // have left, the details are what the waybill carries and are held to the same rule.
+  const left = shipment.dispatched_on !== null;
+  const ready =
+    (!left || Number(packages) >= 1) &&
+    (!left || !named || carrier.trim().length > 0) &&
+    (!left || mode !== "own_vehicle" || (driver.trim().length > 0 && vehicle.trim().length > 0)) &&
+    (!left || mode === "collection" || destination.trim().length > 0);
+
+  return (
+    <Dialog
+      title={`Carriage details for ${shipment.number}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button tone="plain" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            tone="primary"
+            size="transactional"
+            onClick={() => save.mutate()}
+            busy={save.isPending}
+            disabled={!ready}
+          >
+            Save corrections
+          </Button>
+        </>
+      }
+    >
+      <div className="stack gap-5">
+        {save.isError ? <Alert tone="error" title={describe(save.error).message} /> : null}
+        <Alert tone="info" title="The journey, not the goods">
+          What was shipped, what it was worth and what the customer owes are unaffected.
+          Revise a document that has already been issued once these are right.
+        </Alert>
+        <RadioGroup legend="Carriage" value={mode} onChange={setMode} options={MODES} />
+        <div className="form-grid">
+          {named ? (
+            <Field label={mode === "courier" ? "Courier" : "Carrier"} required={left}>
+              {(id) => (
+                <TextInput
+                  id={id}
+                  value={carrier}
+                  onChange={(event) => setCarrier(event.target.value)}
+                />
+              )}
+            </Field>
+          ) : null}
+          {mode !== "collection" ? (
+            <>
+              <Field label="Driver" required={left && mode === "own_vehicle"} optional={!left}>
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    value={driver}
+                    onChange={(event) => setDriver(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label="Vehicle" required={left && mode === "own_vehicle"} optional={!left}>
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    value={vehicle}
+                    onChange={(event) => setVehicle(event.target.value)}
+                    placeholder="GR 2214-24"
+                  />
+                )}
+              </Field>
+            </>
+          ) : null}
+          <Field label="Packages">
+            {(id) => <Stepper id={id} min={1} value={packages} onChange={setPackages} />}
+          </Field>
+          {named ? (
+            <Field label="Tracking reference" optional>
+              {(id) => (
+                <TextInput
+                  id={id}
+                  value={tracking}
+                  onChange={(event) => setTracking(event.target.value)}
+                />
+              )}
+            </Field>
+          ) : null}
+          {mode !== "collection" ? (
+            <Field label="Deliver to" required={left} full>
+              {(id) => (
+                <TextArea
+                  id={id}
+                  rows={2}
+                  value={destination}
+                  onChange={(event) => setDestination(event.target.value)}
+                />
+              )}
+            </Field>
           ) : null}
         </div>
       </div>
