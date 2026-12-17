@@ -523,7 +523,7 @@ Satisfies PRD §9.3, §13 Phase 10. Scope is readiness, not a public deployment.
 | Workstream | Scope |
 | --- | --- |
 | API | Versioned external API contract with a published schema |
-| Tenancy | Activation of the tenancy already present in the schema per [ADR-0003](decisions/adr-0003-tenancy-schema-ready.md) |
+| Tenancy | Shared-database tenancy on the columns of [ADR-0003](decisions/adr-0003-tenancy-schema-ready.md), for a cloud deployment. Several businesses on one installation are already served, each in its own database, per [ADR-0011](decisions/adr-0011-several-businesses.md) |
 | Storage | Storage abstraction permitting object storage for attachments and rendered documents |
 | Identity | Pluggable identity provider interface |
 | Idempotency | Idempotent operation guarantees across the external API surface |

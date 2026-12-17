@@ -307,6 +307,13 @@ remedy. A state that needs nothing is not shown.
 Home opens with shortcuts to the commonest work, a **Get started** checklist for a new
 business (it hides itself once complete, or when dismissed) and the to-do queues.
 
+Where an installation holds more than one business (ADR-0011), the first screen lists them,
+each with its own accent; the window title and the sign-in lockup carry the chosen
+business's name. **Switch business**, in the account menu and under the sign-in form,
+returns to the list without signing out. Where the installation allows adding, the list
+ends in **Add business**, and the account menu offers **Add a business** while there is
+only one.
+
 ### Forms
 
 A form shows what most records need and folds the rest under **More details**. Guidance

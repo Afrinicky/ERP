@@ -166,13 +166,17 @@ export function Designer() {
             </Button>
             {current ? (
               <>
-                <a
-                  className="button button--plain button--compact"
-                  href={api.designer.exportUrl(current.template_id)}
-                  download
+                <Button
+                  tone="plain"
+                  size="compact"
+                  onClick={() =>
+                    void api.designer
+                      .exportTemplate(current.template_id)
+                      .catch((error: unknown) => toast.show('error', describe(error).message))
+                  }
                 >
                   Export
-                </a>
+                </Button>
                 <Button
                   tone="plain"
                   size="compact"

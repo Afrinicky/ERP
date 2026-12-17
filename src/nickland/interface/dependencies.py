@@ -8,12 +8,11 @@ from __future__ import annotations
 import secrets
 import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import Depends, Header, Request
-from sqlalchemy import Engine, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from nickland.application.context import Actor
 from nickland.application.services.access import AccessControlService
@@ -63,58 +62,39 @@ from nickland.application.services.treasury import TreasuryService
 from nickland.application.services.units import UnitService
 from nickland.documents.service import DocumentRenderService
 from nickland.domain.errors import AuthenticationError, ConflictError
-from nickland.domain.identity import LockoutPolicy, PasswordPolicy, SessionPolicy
+from nickland.interface.installation import Installation
+from nickland.interface.runtime import SETUP_CODE_ALPHABET as SETUP_CODE_ALPHABET
+from nickland.interface.runtime import Runtime as Runtime
+from nickland.interface.runtime import issue_setup_code as issue_setup_code
 from nickland.persistence.models import Business
-from nickland.platform.clock import Clock
-from nickland.platform.config import Settings
+from nickland.platform.businesses import setup_code_digest
 from nickland.platform.logging import get_logger
 
 logger = get_logger(__name__)
 
 SESSION_HEADER = "X-Nickland-Session"
 LOCAL_HEADER = "X-Nickland-Local-Token"
+BUSINESS_HEADER = "X-Nickland-Business"
 
 
-@dataclass(slots=True)
-class Runtime:
-    """Process-wide objects, attached to the application at start-up."""
-
-    settings: Settings
-    engine: Engine
-    session_factory: sessionmaker[Session]
-    clock: Clock
-    local_token: str | None = None
-    setup_code: str | None = None
-    """Issued by the LAN host when it starts on a database not yet set up. First-run
-    setup must quote it, so only the person at the host can claim the administrator
-    account; any computer on the network can otherwise reach the setup screen."""
-
-    @property
-    def password_policy(self) -> PasswordPolicy:
-        return PasswordPolicy(minimum_length=self.settings.password_minimum_length)
-
-    @property
-    def lockout_policy(self) -> LockoutPolicy:
-        from datetime import timedelta
-
-        return LockoutPolicy(
-            threshold=self.settings.lockout_threshold,
-            duration=timedelta(minutes=self.settings.lockout_minutes),
-        )
-
-    @property
-    def session_policy(self) -> SessionPolicy:
-        from datetime import timedelta
-
-        return SessionPolicy(
-            idle=timedelta(minutes=self.settings.session_idle_minutes),
-            absolute=timedelta(hours=self.settings.session_absolute_hours),
-        )
+def get_installation(request: Request) -> Installation:
+    installation: Installation = request.app.state.installation
+    return installation
 
 
-def get_runtime(request: Request) -> Runtime:
-    runtime: Runtime = request.app.state.runtime
-    return runtime
+InstallationDependency = Annotated[Installation, Depends(get_installation)]
+
+
+def get_runtime(
+    installation: InstallationDependency,
+    business: Annotated[str | None, Header(alias=BUSINESS_HEADER)] = None,
+) -> Runtime:
+    """The runtime of the business the request names. ADR-0011.
+
+    Every service a request reaches is built from this runtime: the business's own
+    database and its own folders. Nothing a request carries reaches another business.
+    """
+    return installation.runtime(business)
 
 
 RuntimeDependency = Annotated[Runtime, Depends(get_runtime)]
@@ -141,17 +121,18 @@ SessionDependency = Annotated[Session, Depends(get_unit_of_work)]
 
 
 def verify_local_token(
-    runtime: RuntimeDependency,
+    installation: InstallationDependency,
     local_token: Annotated[str | None, Header(alias=LOCAL_HEADER)] = None,
 ) -> None:
     """Reject a request not bearing the token issued by the desktop host.
 
     The local service binds to loopback and accepts only this token, so another
-    process on the machine cannot drive the application.
+    process on the machine cannot drive the application. The token belongs to the
+    installation, not to a business: it is checked before a business is chosen.
     """
-    if runtime.local_token is None:
+    if installation.local_token is None:
         return
-    if local_token != runtime.local_token:
+    if not secrets.compare_digest(local_token or "", installation.local_token):
         # Logged, because the window cannot say why it was refused, and a window that
         # never received its token is otherwise indistinguishable from one that crashed.
         logger.warning(
@@ -164,26 +145,21 @@ def verify_local_token(
 LocalGuard = Annotated[None, Depends(verify_local_token)]
 
 
-SETUP_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-"""No 0/O or 1/I, which are read aloud and typed from a screen."""
-
-
-def issue_setup_code() -> str:
-    """A one-time code of twelve characters in three groups: about sixty bits."""
-    characters = "".join(secrets.choice(SETUP_CODE_ALPHABET) for _ in range(12))
-    return "-".join(characters[index : index + 4] for index in range(0, 12, 4))
-
-
 def _normalise_setup_code(code: str) -> str:
     return "".join(character for character in code.upper() if character.isalnum())
 
 
 def verify_setup_code(runtime: Runtime, code: str | None) -> None:
     """Refuse first-run setup that does not quote the host's code, where one was issued."""
-    if runtime.setup_code is None:
+    if runtime.setup_code is not None:
+        accepted = secrets.compare_digest(
+            _normalise_setup_code(code or ""), _normalise_setup_code(runtime.setup_code)
+        )
+    elif runtime.setup_code_digest is not None:
+        accepted = secrets.compare_digest(setup_code_digest(code or ""), runtime.setup_code_digest)
+    else:
         return
-    expected = _normalise_setup_code(runtime.setup_code)
-    if not secrets.compare_digest(_normalise_setup_code(code or ""), expected):
+    if not accepted:
         raise AuthenticationError(
             "Enter the setup code shown on the host computer when its service started. "
             "It is also written to the host's log."
@@ -263,19 +239,19 @@ HealthDependency = Annotated[HealthService, Depends(get_health_service)]
 
 
 def sole_business_id(session: Session) -> uuid.UUID:
-    """The identifier of the single configured business.
+    """The identifier of the business this database holds.
 
-    The interface exposes one business, per ADR-0003. Sign-in therefore need not ask
-    which business is meant. When multi-business operation is activated in Phase 16,
-    sign-in takes the business explicitly and this helper is withdrawn.
+    Each business has a database of its own, per ADR-0011, so a database holds one
+    business and sign-in need not ask which. The request's business header has already
+    chosen the database.
     """
     identifiers = list(session.scalars(select(Business.id).limit(2)))
     if not identifiers:
         raise ConflictError("This installation has not been set up.")
     if len(identifiers) > 1:
         raise ConflictError(
-            "More than one business is configured. Multi-business sign-in is not "
-            "enabled in this release."
+            "This database holds more than one business. Each business on an "
+            "installation has a database of its own."
         )
     return identifiers[0]
 

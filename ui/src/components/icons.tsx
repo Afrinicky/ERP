@@ -218,6 +218,18 @@ export const Icons = {
       <path d="M3 10h18M7 15h4" />
     </Glyph>
   ),
+  switchBusiness: () => (
+    <Glyph>
+      <path d="M4 8h13M14 4l4 4-4 4" />
+      <path d="M20 16H7M10 12l-4 4 4 4" />
+    </Glyph>
+  ),
+  newWindow: () => (
+    <Glyph>
+      <path d="M14 4h6v6M20 4l-8 8" />
+      <path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
+    </Glyph>
+  ),
 };
 
 export type IconName = keyof typeof Icons;

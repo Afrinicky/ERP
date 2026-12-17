@@ -21,6 +21,7 @@ import {
   Skeleton,
   TextInput,
 } from '@/components/primitives';
+import { useBusinesses } from '@/lib/businesses';
 import { describe, fieldError } from '@/lib/errors';
 import { installTheme, useSession } from '@/lib/session';
 import { PRESETS } from '@/tokens';
@@ -59,6 +60,22 @@ const MONTHS = [
 
 export function SetupWizard({ onComplete }: { onComplete: () => void }) {
   const { signIn } = useSession();
+  const { current, businesses, canAdd, switchBusiness, cancelNew } = useBusinesses();
+  const [leaving, setLeaving] = useState(false);
+  // A business added here and not yet set up is simply taken away again; any other
+  // business not yet set up stays on the list for later.
+  const removable = canAdd && current.key !== 'main';
+  const leave = removable
+    ? () => {
+        setLeaving(true);
+        cancelNew().catch((caught: unknown) => {
+          setError(caught);
+          setLeaving(false);
+        });
+      }
+    : businesses.length > 1
+      ? switchBusiness
+      : null;
   const status = useQuery({ queryKey: ['setup'], queryFn: api.setup.status });
 
   const [step, setStep] = useState<Step>('business');
@@ -192,9 +209,20 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
           <Card
             title="Your business"
             footer={
-              <Button tone="primary" disabled={!businessReady} onClick={() => setStep('appearance')}>
-                Continue
-              </Button>
+              <>
+                {leave ? (
+                  <Button tone="plain" busy={leaving} onClick={leave}>
+                    {removable ? 'Cancel' : 'Back'}
+                  </Button>
+                ) : null}
+                <Button
+                  tone="primary"
+                  disabled={!businessReady}
+                  onClick={() => setStep('appearance')}
+                >
+                  Continue
+                </Button>
+              </>
             }
           >
             <div className="form-grid">

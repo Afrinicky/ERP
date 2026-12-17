@@ -797,6 +797,111 @@ a.breadcrumb__link:hover {
   max-width: 760px;
 }
 
+.centred__panel--picker {
+  max-width: 480px;
+}
+
+/* The list of businesses on the installation (ADR-0011). */
+
+.business-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: var(--space-2);
+  list-style: none;
+}
+
+.business-list__alert {
+  padding: var(--space-4) var(--space-4) var(--space-2);
+}
+
+.business-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.business-list__choose {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 56px;
+  padding: var(--space-2) var(--space-3);
+  font-family: inherit;
+  font-size: var(--size-md);
+  color: var(--colour-text-primary);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+}
+
+.business-list__choose:hover:not(:disabled),
+.business-list__window:hover {
+  background: var(--colour-surface-sunken);
+}
+
+.business-list__choose:disabled {
+  color: var(--colour-text-secondary);
+  cursor: not-allowed;
+}
+
+.business-list__mark {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  font-size: var(--size-md);
+  font-weight: var(--weight-semibold);
+  color: var(--colour-text-inverse);
+  background: var(--colour-surface-navigation);
+  border-radius: var(--radius-md);
+}
+
+.business-list__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.business-list__go {
+  display: inline-flex;
+  color: var(--colour-text-secondary);
+}
+
+.business-list__window {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  color: var(--colour-text-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+}
+
+.business-list__window:hover {
+  color: var(--colour-text-primary);
+}
+
+.auth-switch {
+  display: flex;
+  justify-content: center;
+  padding-top: var(--space-4);
+}
+
 .brand-lockup {
   display: flex;
   align-items: center;

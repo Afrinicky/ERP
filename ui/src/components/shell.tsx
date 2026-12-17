@@ -24,6 +24,7 @@ import { api } from '@/api/client';
 import type { HealthState } from '@/api/types';
 import { Mark as BrandMark } from '@/components/brand';
 import { Icons, type IconName } from '@/components/icons';
+import { useBusinesses } from '@/lib/businesses';
 import { initials, relative } from '@/lib/format';
 import { useSession } from '@/lib/session';
 
@@ -402,6 +403,8 @@ function NewMenu() {
 
 function AccountMenu() {
   const { actor, signOut, can } = useSession();
+  const { businesses, canAdd, switchBusiness } = useBusinesses();
+  const several = businesses.length > 1;
   const menu = useMenu();
   const role = actor?.role_codes.map((code) => code.replace(/_/g, ' ')).join(', ') ?? '';
 
@@ -440,6 +443,14 @@ function AccountMenu() {
               </span>
               Settings
             </Link>
+          ) : null}
+          {several || canAdd ? (
+            <button type="button" role="menuitem" className="menu__item" onClick={switchBusiness}>
+              <span className="menu__icon">
+                <Icons.switchBusiness />
+              </span>
+              {several ? 'Switch business' : 'Add a business'}
+            </button>
           ) : null}
           <button
             type="button"

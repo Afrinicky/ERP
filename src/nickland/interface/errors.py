@@ -14,6 +14,7 @@ from nickland.domain.errors import (
     AuthenticationError,
     ConflictError,
     DomainError,
+    ManagedOnHostError,
     NotFoundError,
     PeriodClosedError,
     PermissionDeniedError,
@@ -34,6 +35,7 @@ _STATUS: dict[type[DomainError], int] = {
     ApprovalRequiredError: status.HTTP_409_CONFLICT,
     PeriodClosedError: status.HTTP_409_CONFLICT,
     PermissionDeniedError: status.HTTP_403_FORBIDDEN,
+    ManagedOnHostError: status.HTTP_403_FORBIDDEN,
     AuthenticationError: status.HTTP_401_UNAUTHORIZED,
     AccountLockedError: status.HTTP_423_LOCKED,
 }

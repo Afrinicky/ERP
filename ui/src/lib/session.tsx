@@ -42,6 +42,15 @@ export function installTheme(theme: Theme): void {
   }
 }
 
+/** Return the document to the house colours, as when another business is chosen. */
+export function resetTheme(): void {
+  const root = document.documentElement;
+  root.dataset.theme = 'nickland';
+  for (const property of Array.from(root.style)) {
+    if (property.startsWith('--colour-')) root.style.removeProperty(property);
+  }
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [actor, setActor] = useState<Actor | null>(null);
   const [business, setBusiness] = useState<Business | null>(null);

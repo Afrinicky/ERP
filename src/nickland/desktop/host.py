@@ -11,13 +11,16 @@ import json
 import secrets
 import socket
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlencode
 
 import uvicorn
 
 from nickland.interface.application import build_runtime, create_application
 from nickland.interface.static import interface_root
+from nickland.platform.businesses import KEY_PATTERN
 from nickland.platform.config import DeploymentMode, Settings, get_settings
 from nickland.platform.logging import configure_logging, get_logger
 
@@ -41,20 +44,29 @@ def _hand_in_token(window: Any, token: str) -> None:
 
 
 class WindowBridge:
-    """What the page inside the application window may ask of the host: its token.
+    """What the page inside an application window may ask of the host.
 
     pywebview exposes this object's public methods to the page as
-    ``window.pywebview.api``. It has one, and holds the token privately.
+    ``window.pywebview.api``: the token, held privately, and a window of its own for
+    another business on this installation, so two businesses can be open side by side.
     """
 
-    __slots__ = ("_token",)
+    __slots__ = ("_opener", "_token")
 
-    def __init__(self, token: str) -> None:
+    def __init__(self, token: str, opener: Callable[[str, str], None] | None = None) -> None:
         self._token = token
+        self._opener = opener
 
     def local_token(self) -> str:
         logger.info("The window asked for its token through the bridge")
         return self._token
+
+    def open_business(self, key: str, name: str = "") -> bool:
+        """Open the named business in a new window. ADR-0011."""
+        if self._opener is None or not isinstance(key, str) or not KEY_PATTERN.match(key):
+            return False
+        self._opener(key, str(name or "")[:120])
+        return True
 
 
 @dataclass(slots=True)
@@ -256,26 +268,31 @@ def run() -> int:
             lock.close()
         return 0
 
-    try:
+    def open_window(business: str | None = None, name: str = "") -> None:
         # The token reaches the interface through the window's own bridge, which only the
         # page inside this window can call: never through a URL, where history and logs
         # would record it, nor through the served page, which any local process could
         # fetch. The interface asks for it before its first request; the query string
-        # only tells it that it is running in this window and should ask.
+        # only tells it that it is running in this window and should ask, and, for a
+        # window opened for another business, which business it shows.
+        query = urlencode({"shell": "desktop", **({"business": business} if business else {})})
         window = webview.create_window(
-            WINDOW_TITLE,
-            url=f"{service.url}/?{DESKTOP_SHELL_QUERY}",
+            f"{name} - {WINDOW_TITLE}" if name else WINDOW_TITLE,
+            url=f"{service.url}/?{query}",
             width=INITIAL_SIZE[0],
             height=INITIAL_SIZE[1],
             min_size=MINIMUM_SIZE,
             text_select=True,
             confirm_close=True,
-            js_api=WindowBridge(service.token),
+            js_api=WindowBridge(service.token, open_window),
         )
         # The second route: once the window reports the page loaded, hand the token in
         # directly. The page takes whichever of the two arrives first and is waiting for
         # either, so a bridge call that fails on some WebView does not leave it locked out.
         window.events.loaded += lambda: _hand_in_token(window, service.token)
+
+    try:
+        open_window()
         webview.start()
         return 0
     finally:

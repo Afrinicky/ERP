@@ -33,10 +33,10 @@ DOWNLOAD = re.compile(r"`\$\{BASE\}(/[^`]*)`")
 # It is a GET by construction, which is why it carries no method argument.
 TEXT_CALL = re.compile(r"requestText\(\s*([`'])([^`']+)\1")
 
-# requestFile('/path') fetches a PDF and opens it from memory, for the same reason: a
-# link cannot carry the session header, and the token has no business in a URL. Also a
-# GET by construction.
-FILE_CALL = re.compile(r"requestFile\(\s*([`'])([^`']+)\1")
+# requestFile('/path') fetches a PDF and opens it from memory, and requestDownload('/path')
+# saves a file from memory, for the same reason: a link cannot carry the session and
+# business headers, and the token has no business in a URL. Both are GETs by construction.
+FILE_CALL = re.compile(r"request(?:File|Download)\(\s*([`'])([^`']+)\1")
 
 
 def client_calls() -> set[tuple[str, str]]:

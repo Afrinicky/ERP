@@ -21,6 +21,24 @@ export interface Preset {
   recommended: boolean;
 }
 
+/** One business on this installation, as the list of businesses shows it. ADR-0011. */
+export interface ListedBusiness {
+  key: string;
+  /** Empty until the business has been set up. */
+  name: string | null;
+  setup_required: boolean;
+  /** False when its database cannot be reached or is behind this version. */
+  available: boolean;
+  accent: string | null;
+  text_on_accent: string | null;
+}
+
+export interface BusinessDirectory {
+  businesses: ListedBusiness[];
+  /** Whether a business can be added from here. A network host adds them itself. */
+  can_add: boolean;
+}
+
 export interface SetupStatus {
   setup_required: boolean;
   presets: Preset[];

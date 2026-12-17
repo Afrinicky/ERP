@@ -179,11 +179,17 @@ export function DataImport() {
           </div>
 
           <p className="caption">
-            Not sure of the columns?{' '}
-            <a href={api.imports.template(kind)} download>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() =>
+                void api.imports
+                  .template(kind)
+                  .catch((error: unknown) => toast.show('error', describe(error).message))
+              }
+            >
               Download a template
-            </a>
-            , which documents each one.
+            </button>
           </p>
         </div>
       </Card>
