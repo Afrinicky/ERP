@@ -15,12 +15,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 from starlette.types import Scope
 
-from nickland.interface.dependencies import Runtime
 from nickland.interface.errors import install_error_handlers
+from nickland.interface.installation import Installation
 from nickland.interface.routers import (
     access,
     appearance,
     attachments,
+    businesses,
     catalogue,
     command_centre,
     commissions,
@@ -53,7 +54,9 @@ from nickland.interface.routers import (
     treasury,
     users,
 )
+from nickland.interface.runtime import Runtime
 from nickland.persistence.engine import create_database_engine, create_session_factory
+from nickland.platform.businesses import BusinessRegistry
 from nickland.platform.clock import SystemClock
 from nickland.platform.config import DeploymentMode, Environment, Settings, get_settings
 from nickland.platform.logging import configure_logging, get_logger
@@ -118,49 +121,66 @@ SCHEDULE_INTERVAL_SECONDS = 60
 BACKUP_CHECK_SECONDS = 900
 
 
-async def _run_report_schedules(runtime: Runtime) -> None:
+def _for_each_business(
+    installation: Installation, work: Callable[[Runtime], int | bool], name: str
+) -> tuple[int, str | None]:
+    """Do one pass of background work for every business in turn.
+
+    A business whose pass fails is logged and passed over, so it never holds up the
+    others; the first failure is reported to the worker's heartbeat.
+    """
+    done = 0
+    failure: str | None = None
+    for key, runtime in installation.each():
+        try:
+            done += int(work(runtime))
+        except Exception as error:
+            failure = failure or str(error)[:300]
+            logger.exception("%s failed for business %s", name, key)
+    return done, failure
+
+
+async def _run_report_schedules(installation: Installation) -> None:
     """Scheduled reports, generated in the background and delivered to inboxes.
 
-    Each pass is one unit of work in a worker thread, so a slow report never holds up a
-    request, and a failure is logged and tried again on the next pass.
+    Each pass is one unit of work per business in a worker thread, so a slow report
+    never holds up a request, and a failure is logged and tried again on the next pass.
     """
     from nickland.application.services.report_runs import run_schedules
     from nickland.application.workers import beat, register
     from nickland.persistence.engine import unit_of_work
 
-    def one_pass() -> int:
+    def one_pass(runtime: Runtime) -> int:
         with unit_of_work(runtime.session_factory) as session:
             return run_schedules(session, clock=runtime.clock)
 
+    clock = installation.primary.clock
     register("Scheduled reports", SCHEDULE_INTERVAL_SECONDS)
     await asyncio.sleep(15)
     while True:
-        try:
-            produced = await asyncio.to_thread(one_pass)
-            beat("Scheduled reports", runtime.clock.now())
-            if produced:
-                logger.info("Scheduled reports generated: %d", produced)
-        except Exception as error:
-            beat("Scheduled reports", runtime.clock.now(), error=str(error)[:300])
-            logger.exception("Scheduled reports could not be generated")
+        produced, failure = await asyncio.to_thread(
+            _for_each_business, installation, one_pass, "Scheduled reports"
+        )
+        beat("Scheduled reports", clock.now(), error=failure)
+        if produced:
+            logger.info("Scheduled reports generated: %d", produced)
         await asyncio.sleep(SCHEDULE_INTERVAL_SECONDS)
 
 
-async def _run_backups(runtime: Runtime) -> None:
-    """A verified backup whenever the last is older than the configured interval."""
+async def _run_backups(installation: Installation) -> None:
+    """A verified backup of each business whenever its last is older than the interval."""
     from nickland.application.workers import beat, register
 
+    clock = installation.primary.clock
     register("Scheduled backups", BACKUP_CHECK_SECONDS)
     await asyncio.sleep(60)
     while True:
-        try:
-            taken = await asyncio.to_thread(_backup_if_due, runtime)
-            beat("Scheduled backups", runtime.clock.now())
-            if taken:
-                logger.info("Scheduled backup taken")
-        except Exception as error:
-            beat("Scheduled backups", runtime.clock.now(), error=str(error)[:300])
-            logger.exception("Scheduled backup failed")
+        taken, failure = await asyncio.to_thread(
+            _for_each_business, installation, _backup_if_due, "Scheduled backup"
+        )
+        beat("Scheduled backups", clock.now(), error=failure)
+        if taken:
+            logger.info("Scheduled backups taken: %d", taken)
         await asyncio.sleep(BACKUP_CHECK_SECONDS)
 
 
@@ -215,20 +235,24 @@ def create_application(
     """
     resolved_runtime = runtime or build_runtime(settings, local_token=local_token)
     active = resolved_runtime.settings
+    installation = Installation(resolved_runtime)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         application.state.runtime = resolved_runtime
+        application.state.installation = installation
         logger.info(
             "Service starting: %s mode, %s environment",
             active.deployment_mode.value,
             active.environment.value,
         )
-        _apply_staged_restore(active)
+        registry = BusinessRegistry(active)
+        for entry in registry.entries():
+            _apply_staged_restore(registry.settings_for(entry))
         runners = (
             [
-                asyncio.create_task(_run_report_schedules(resolved_runtime)),
-                asyncio.create_task(_run_backups(resolved_runtime)),
+                asyncio.create_task(_run_report_schedules(installation)),
+                asyncio.create_task(_run_backups(installation)),
             ]
             if active.environment is not Environment.TEST
             else []
@@ -238,7 +262,7 @@ def create_application(
             runner.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await runner
-        resolved_runtime.engine.dispose()
+        installation.dispose()
         logger.info("Service stopped")
 
     application = FastAPI(
@@ -251,6 +275,7 @@ def create_application(
         openapi_url="/api/openapi.json",
     )
     application.state.runtime = resolved_runtime
+    application.state.installation = installation
 
     if active.deployment_mode is DeploymentMode.LAN_HOST:
 
@@ -281,6 +306,7 @@ def create_application(
     install_error_handlers(application)
 
     for router in (
+        businesses.router,
         setup.router,
         session.router,
         users.router,

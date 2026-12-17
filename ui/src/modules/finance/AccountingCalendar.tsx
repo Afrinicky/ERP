@@ -138,11 +138,10 @@ export function AccountingCalendar() {
         <Card>
           <EmptyState
             title={`Financial year ${year} has not been opened.`}
-            detail="Nothing can be posted into a year that has no periods."
           />
         </Card>
       ) : (
-        <Card title={`Financial year ${year}`} subtitle="Periods close in order, earliest first." flush>
+        <Card title={`Financial year ${year}`} flush>
           <div className="table-frame">
             <table className="table table--compact">
               <thead>

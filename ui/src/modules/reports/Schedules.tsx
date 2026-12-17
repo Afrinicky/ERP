@@ -71,7 +71,6 @@ export function Schedules() {
   return (
     <Card
       title="Scheduled reports"
-      subtitle="Generated in the background and delivered to each recipient's inbox."
       actions={
         manage ? (
           <Button tone="primary" size="compact" onClick={() => setEditing("new")}>
@@ -87,8 +86,7 @@ export function Schedules() {
         <Skeleton rows={4} />
       ) : (schedules.data ?? []).length === 0 ? (
         <EmptyState
-          title="No report is scheduled."
-          detail="The monthly management report, delivered on the first working morning, is a good start."
+          title="No schedules yet"
         />
       ) : (
         <div className="table-frame">

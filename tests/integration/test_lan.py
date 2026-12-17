@@ -419,3 +419,79 @@ class TestFirstRunOnTheHost:
             assert runtime.setup_code is None
         finally:
             runtime.engine.dispose()
+
+
+@needs_postgres
+class TestABusinessAddedToTheHost:
+    """ADR-0011: ``nickland-host business add`` makes a database of its own, ready to serve."""
+
+    @pytest.fixture
+    def host(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+        from nickland.platform.config import reset_settings_cache
+
+        base = postgres_url()
+        assert base is not None
+        suffix = uuid.uuid4().hex[:8]
+        first, owner, service = f"hb_{suffix}", f"hb_owner_{suffix}", f"hb_service_{suffix}"
+        admin = create_engine(base, isolation_level="AUTOCOMMIT")
+        with admin.connect() as connection:
+            connection.execute(text(f'CREATE DATABASE "{first}"'))
+            connection.execute(
+                text(f"CREATE ROLE {owner} LOGIN CREATEDB PASSWORD 'Owner9Password'")
+            )
+            connection.execute(text(f"CREATE ROLE {service} LOGIN PASSWORD 'Service9Password'"))
+        url = make_url(base).set(database=first)
+        monkeypatch.setenv("NICKLAND_DEPLOYMENT_MODE", "lan_host")
+        monkeypatch.setenv("NICKLAND_DATA_DIRECTORY", str(tmp_path / "host"))
+        monkeypatch.setenv(
+            "NICKLAND_DATABASE_URL",
+            url.set(username=service, password="Service9Password").render_as_string(False),
+        )
+        monkeypatch.setenv(
+            "NICKLAND_MIGRATION_DATABASE_URL",
+            url.set(username=owner, password="Owner9Password").render_as_string(False),
+        )
+        reset_settings_cache()
+        yield base
+        reset_settings_cache()
+        with admin.connect() as connection:
+            names = connection.execute(
+                text(
+                    "SELECT datname FROM pg_database WHERE datdba = (SELECT oid FROM pg_roles "
+                    "WHERE rolname = :owner)"
+                ),
+                {"owner": owner},
+            ).scalars()
+            for name in [first, *names]:
+                connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+            for role in (owner, service):
+                connection.execute(text(f"DROP ROLE IF EXISTS {role}"))
+        admin.dispose()
+
+    def test_the_new_database_is_upgraded_granted_and_listed_with_a_code(
+        self, host: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from nickland.interface.hostctl import main
+        from nickland.platform.businesses import BusinessRegistry, setup_code_digest
+        from nickland.platform.config import get_settings
+
+        assert main(["business", "add", "--admin-url", host]) == 0
+        printed = capsys.readouterr().out
+        code = next(
+            line.strip() for line in printed.splitlines() if line.startswith("    ") and "-" in line
+        )
+        settings = get_settings()
+        registry = BusinessRegistry(settings)
+        added = registry.entries()[1]
+        assert added.database is not None
+        assert added.setup_code_digest == setup_code_digest(code)
+
+        service = create_engine(registry.settings_for(added).resolved_database_url())
+        try:
+            with service.begin() as connection:
+                assert connection.execute(text("SELECT count(*) FROM businesses")).scalar() == 0
+            for forbidden in ("CREATE TABLE intruder (id int)", "DELETE FROM audit_events"):
+                with pytest.raises(DBAPIError), service.begin() as connection:
+                    connection.execute(text(forbidden))
+        finally:
+            service.dispose()

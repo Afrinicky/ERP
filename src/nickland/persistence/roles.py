@@ -52,13 +52,35 @@ class RolePlan:
         ]
 
     def service_statements(self, password: str) -> list[str]:
-        owner, service = _identifier(self.owner), _identifier(self.service)
-        schema, database = _identifier(self.schema), _identifier(self.database)
-        statements = [
+        service = _identifier(self.service)
+        return [
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{service}') "
             f"THEN CREATE ROLE {service} LOGIN; END IF; END $$",
             f"ALTER ROLE {service} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
             f"PASSWORD {_literal(password)}",
+            *self.grant_statements(),
+            *self.append_only_statements(),
+        ]
+
+    def create_statement(self) -> str:
+        """A database for another business on the host, owned by the owner role. ADR-0011.
+
+        Run outside a transaction, from a connection to another database."""
+        return f"CREATE DATABASE {_identifier(self.database)} OWNER {_identifier(self.owner)}"
+
+    def drop_statement(self) -> str:
+        """Undo ``create_statement`` when the new database could not be made ready."""
+        return f"DROP DATABASE IF EXISTS {_identifier(self.database)}"
+
+    def grant_statements(self) -> list[str]:
+        """The service role's rights in this database, for roles that already exist.
+
+        Run while connected to this database, since the schema grants are made in it.
+        The append-only revocations follow once the schema has been created.
+        """
+        owner, service = _identifier(self.owner), _identifier(self.service)
+        schema, database = _identifier(self.schema), _identifier(self.database)
+        statements = [
             f"REVOKE ALL ON DATABASE {database} FROM PUBLIC",
             f"GRANT CONNECT, TEMPORARY ON DATABASE {database} TO {service}",
             f"REVOKE CREATE ON SCHEMA {schema} FROM PUBLIC",
@@ -70,11 +92,15 @@ class RolePlan:
             f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA {schema} "
             f"GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {service}",
         ]
-        statements += [
+        return statements
+
+    def append_only_statements(self) -> list[str]:
+        """What keeps the audit trail append-only. Run once its tables exist."""
+        schema, service = _identifier(self.schema), _identifier(self.service)
+        return [
             f"REVOKE UPDATE, DELETE, TRUNCATE ON {schema}.{_identifier(table)} FROM {service}"
             for table in APPEND_ONLY_TABLES
         ]
-        return statements
 
     def transfer_statements(self) -> list[str]:
         """Give the owner every table an earlier installer created as someone else."""

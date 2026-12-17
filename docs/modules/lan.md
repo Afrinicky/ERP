@@ -50,6 +50,23 @@ service. Put them in the host's environment or in `.env` in the data directory.
    done, and is not needed afterwards. Without it, any computer on the network that
    reached the setup screen first could make itself the administrator.
 
+### More than one business
+
+A host can hold several businesses, each in a PostgreSQL database of its own on the same
+server ([ADR-0011](../decisions/adr-0011-several-businesses.md)).
+`nickland-host business add` creates the database, owned by the schema owner, and gives
+the service role its rights. It then brings the schema to the current revision, lists the
+business, and prints a one-time setup code for it. The running host serves the new
+business at once: from any workstation, choose it on the list of businesses and enter the
+code. Workstations cannot add a business themselves. `--database` names the new
+database. `--admin-url` gives a superuser connection, for a server where the schema owner
+may not grant rights in a database it has just made. If `pg_hba.conf` names each
+database, add the lines it prints. `nickland-host business list` lists the businesses
+with their keys.
+
+`upgrade` and `backup` act on every business, and `--business <key>` limits them to one.
+`transfer` and `drill` act on the first business unless `--business` names another.
+
 ## Clients
 
 Each client sets `NICKLAND_DEPLOYMENT_MODE=lan_client`, `NICKLAND_HOST_URL`

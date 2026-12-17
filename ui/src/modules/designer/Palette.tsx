@@ -135,7 +135,7 @@ export function Palette({
         ) : !target ? (
           <EmptyState
             title="Nowhere to put a field."
-            detail="Add an items table or a custom block to the outline first."
+            detail="Add an items table or a custom block first."
           />
         ) : groups.length === 0 ? (
           <EmptyState title="No field matches." />

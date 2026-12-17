@@ -20,26 +20,22 @@ import { Receipts } from "./Receipts";
 
 type View = "orders" | "receipts" | "invoices" | "payables";
 
-const VIEWS: { id: View; label: string; detail: string }[] = [
+const VIEWS: { id: View; label: string }[] = [
   {
     id: "orders",
     label: "Orders",
-    detail: "Purchase orders raised against customer orders or for the shelf.",
   },
   {
     id: "receipts",
-    label: "Receipts",
-    detail: "What arrived against each order, accepted or turned away.",
+    label: "Goods received",
   },
   {
     id: "invoices",
-    label: "Invoices",
-    detail: "Supplier bills matched against the order and the receipts before they are posted.",
+    label: "Supplier bills",
   },
   {
     id: "payables",
-    label: "Payables",
-    detail: "What is owed to each supplier, aged by due date, and the payments made.",
+    label: "Payments",
   },
 ];
 
@@ -56,7 +52,7 @@ export function Purchases() {
     <>
       <ContextBar trail={["Purchases", current.label]} />
       <WorkSurface>
-        <PageHeading title="Purchases" detail={current.detail} />
+        <PageHeading title="Purchases" />
         <Tabs
           items={VIEWS.map(({ id, label }) => ({ id, label }))}
           active={view}

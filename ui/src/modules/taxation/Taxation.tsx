@@ -19,26 +19,22 @@ import { TaxRules } from './TaxRules';
 
 type View = 'overview' | 'rules' | 'obligations' | 'calculator';
 
-const VIEWS: { id: View; label: string; detail: string }[] = [
+const VIEWS: { id: View; label: string }[] = [
   {
     id: 'overview',
-    label: 'Position',
-    detail: 'What is owed, what is recoverable, and what falls due next.',
+    label: 'Overview',
   },
   {
     id: 'rules',
     label: 'Rules',
-    detail: 'Every charge the business is subject to, and when each applies.',
   },
   {
     id: 'obligations',
-    label: 'Obligations and filings',
-    detail: 'Each period’s liability, the payments against it, and the returns lodged.',
+    label: 'Returns & payments',
   },
   {
     id: 'calculator',
     label: 'Check a transaction',
-    detail: 'Ask the engine what a transaction would be charged, without recording it.',
   },
 ];
 
@@ -49,9 +45,9 @@ export function Taxation() {
 
   return (
     <>
-      <ContextBar trail={['Taxation', current.label]} />
+      <ContextBar trail={['Tax', current.label]} />
       <WorkSurface>
-        <PageHeading title="Taxation" detail={current.detail} />
+        <PageHeading title="Tax" />
         <Tabs
           items={VIEWS.map(({ id, label }) => ({ id, label }))}
           active={view}

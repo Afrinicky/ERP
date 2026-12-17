@@ -25,6 +25,29 @@ class Reply(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+# -- businesses --------------------------------------------------------------------------
+
+
+class ListedBusinessReply(Reply):
+    key: str
+    name: str | None
+    """None until the business has been set up."""
+    setup_required: bool
+    available: bool = True
+    """False when the business's database cannot be reached or is behind this version."""
+    accent: str | None = None
+    text_on_accent: str | None = None
+
+
+class BusinessListReply(Reply):
+    businesses: list[ListedBusinessReply]
+    can_add: bool
+
+
+class BusinessAddedReply(Reply):
+    key: str
+
+
 # -- setup -----------------------------------------------------------------------------
 
 

@@ -141,7 +141,6 @@ export function AskSupplierDialog({
         <div className="stack gap-3">
           <SectionHeader
             title="Lines to put to them"
-            detail="Clear a line to ask this supplier about the rest only."
           />
           {request.lines.map((line) => (
             <Checkbox
@@ -421,7 +420,6 @@ export function RecordOfferDialog({
         <div className="stack gap-4">
           <SectionHeader
             title="What they offered"
-            detail="Enter a unit cost on every line they answered; clear the rest."
           />
           {rows.map((row) => (
             <div key={row.requestLineId} className="stack gap-2">

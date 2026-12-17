@@ -36,7 +36,7 @@ def status(
         setup_required=required,
         presets=[PresetReply(**item) for item in setup.available_presets()],
         password_requirements=PasswordPolicy().describe(),
-        setup_code_required=required and runtime.setup_code is not None,
+        setup_code_required=required and runtime.setup_code_required,
     )
 
 

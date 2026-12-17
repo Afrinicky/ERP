@@ -110,7 +110,6 @@ export function Appearance() {
     return (
       <EmptyState
         title="Appearance is managed by an administrator"
-        detail="You do not hold the permission to amend the appearance of this installation."
       />
     );
   }
@@ -118,7 +117,6 @@ export function Appearance() {
     <div className="settings__panel">
       <SectionHeader
         title="Appearance"
-        detail="The palette applies to every screen, every document and the point of sale."
         actions={
           <>
             <Button
@@ -147,7 +145,6 @@ export function Appearance() {
       ) : null}
       <Card
         title="Palette"
-        subtitle="Four palettes are supplied. Any may be amended, and reset afterwards."
       >
         {presets.isLoading ? (
           <Skeleton rows={2} height={120} />
@@ -178,7 +175,6 @@ export function Appearance() {
       </Card>
       <Card
         title="Brand colours"
-        subtitle="The remaining shades, and the text that sits upon them, are derived from these."
       >
         <div className="stack">
           {(theme?.customisable ?? []).map((token) => {
@@ -221,7 +217,6 @@ export function Appearance() {
       </Card>
       <Card
         title="Legibility audit"
-        subtitle="Every pairing is measured against WCAG AA before the palette can be saved."
         actions={
           preview.data ? (
             <StatusChip tone={preview.data.passes ? 'ok' : 'error'}>
@@ -259,7 +254,6 @@ export function Appearance() {
       </Card>
       <Card
         title="Specimen"
-        subtitle="How the palette reads across the interface and at the till."
       >
         <div className="stack gap-5">
           <div className="row gap-3 row--wrap">

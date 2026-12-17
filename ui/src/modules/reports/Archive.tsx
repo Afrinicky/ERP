@@ -175,15 +175,15 @@ export function Saved() {
   const runs = useQuery({ queryKey: ["reports", "runs"], queryFn: () => api.reports.runs() });
   if (open) return <SavedRun runId={open} onBack={() => setOpen(null)} />;
   return (
-    <Card title="Saved reports" subtitle="Each kept exactly as it was generated." flush>
+    <Card title="Saved reports" flush>
       {runs.isError ? (
         <Alert tone="error" title={describe(runs.error).message} />
       ) : runs.isPending ? (
         <Skeleton rows={5} />
       ) : (runs.data ?? []).length === 0 ? (
         <EmptyState
-          title="No report has been saved yet."
-          detail="Run a report and choose Save this run."
+          title="No saved reports yet"
+          detail="Run a report, then choose Save this run."
         />
       ) : (
         <RunList runs={runs.data ?? []} onOpen={setOpen} />
@@ -208,7 +208,7 @@ export function Inbox() {
     );
   }
   return (
-    <Card title="Delivered to you" subtitle="Scheduled reports, as they were generated." flush>
+    <Card title="Delivered to you" flush>
       {items.isError ? (
         <Alert tone="error" title={describe(items.error).message} />
       ) : items.isPending ? (

@@ -46,6 +46,7 @@ export function StockOnHand({
   canTransfer,
   showCost,
   recordFor,
+  startOpening = false,
   onRecorded,
 }: {
   canAdjust: boolean;
@@ -57,13 +58,16 @@ export function StockOnHand({
    * bridge between them.
    */
   recordFor?: string | null;
+  startOpening?: boolean;
   onRecorded?: () => void;
 }) {
   const currency = useCurrency();
   const warehouses = useWarehouses();
   const [warehouseId, setWarehouseId] = useState("");
   const [term, setTerm] = useState(recordFor ?? "");
-  const [dialogue, setDialogue] = useState<Dialogue>(recordFor && canAdjust ? "opening" : null);
+  const [dialogue, setDialogue] = useState<Dialogue>(
+    (recordFor || startOpening) && canAdjust ? "opening" : null,
+  );
   const [relocating, setRelocating] = useState<StockPosition | null>(null);
 
   const positions = useQuery({
@@ -121,10 +125,10 @@ export function StockOnHand({
           canAdjust ? (
             <>
               <Button tone="secondary" onClick={() => setDialogue("adjustment")}>
-                Record adjustment
+                Adjust stock
               </Button>
               <Button tone="primary" onClick={() => setDialogue("opening")}>
-                Record opening stock
+                Add stock
               </Button>
             </>
           ) : undefined
@@ -157,14 +161,11 @@ export function StockOnHand({
           </div>
         ) : rows.length === 0 ? (
           <EmptyState
-            title={term ? "No item matches that search." : "Nothing is held yet."}
-            detail={
-              term ? undefined : "Record opening stock, or receive goods against a purchase order."
-            }
+            title={term ? "No matches" : "No stock yet"}
             action={
               !term && canAdjust ? (
                 <Button tone="primary" onClick={() => setDialogue("opening")}>
-                  Record opening stock
+                  Add stock
                 </Button>
               ) : undefined
             }
@@ -326,7 +327,7 @@ function OpeningDialog({
         })),
       }),
     onSuccess: () => {
-      toast.show("success", "Opening stock posted.");
+      toast.show("success", "Stock added.");
       void client.invalidateQueries({ queryKey: ["inventory"] });
       onClose();
     },
@@ -339,7 +340,7 @@ function OpeningDialog({
   return (
     <Dialog
       size="lg"
-      title="Record opening stock"
+      title="Add stock"
       onClose={onClose}
       footer={
         <>
@@ -353,7 +354,7 @@ function OpeningDialog({
             busy={save.isPending}
             disabled={!complete}
           >
-            Post opening stock
+            Add stock
           </Button>
         </>
       }
@@ -378,7 +379,7 @@ function OpeningDialog({
           </Field>
         </div>
         {entries.map((entry) => (
-          <div className="receive-line" key={entry.key}>
+          <div className="stock-line" key={entry.key}>
             <ProductSelect
               value={entry.product_id}
               products={products.data ?? []}
@@ -451,11 +452,11 @@ function OpeningDialog({
             tone="secondary"
             onClick={() => setEntries((rows) => [...rows, blank(rows.length + 1)])}
           >
-            Add a line
+            Add another item
           </Button>
           {entries.length > 1 ? (
             <Button tone="plain" onClick={() => setEntries((rows) => rows.slice(0, -1))}>
-              Remove the last line
+              Remove last item
             </Button>
           ) : null}
         </div>
@@ -503,7 +504,7 @@ function AdjustmentDialog({ onClose }: { onClose: () => void }) {
         ],
       }),
     onSuccess: () => {
-      toast.show("success", "Adjustment posted.");
+      toast.show("success", "Stock adjusted.");
       void client.invalidateQueries({ queryKey: ["inventory"] });
       onClose();
     },
@@ -511,7 +512,7 @@ function AdjustmentDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog
-      title="Record adjustment"
+      title="Adjust stock"
       onClose={onClose}
       footer={
         <>

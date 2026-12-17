@@ -84,7 +84,6 @@ export function Payables({ canPay }: { canPay: boolean }) {
 
       <Card
         title="By supplier"
-        subtitle="Reconciles to trade payables in the ledger: every movement on the one is a posting to the other."
         flush
       >
         {register.isPending ? (
@@ -92,7 +91,7 @@ export function Payables({ canPay }: { canPay: boolean }) {
             <Skeleton rows={3} />
           </div>
         ) : suppliers.length === 0 ? (
-          <EmptyState title="Nothing is owed." detail="A posted supplier invoice appears here until it is settled." />
+          <EmptyState title="Nothing is owed." />
         ) : (
           <div className="table-frame">
             <table className="table">
@@ -137,7 +136,7 @@ export function Payables({ canPay }: { canPay: boolean }) {
         )}
       </Card>
 
-      <Card title="Invoices outstanding" subtitle="Oldest due date first." flush>
+      <Card title="Invoices outstanding" flush>
         {(register.data?.rows ?? []).length === 0 ? (
           <EmptyState title="No invoice is outstanding." />
         ) : (
@@ -180,7 +179,7 @@ export function Payables({ canPay }: { canPay: boolean }) {
         )}
       </Card>
 
-      <Card title="Recent payments" subtitle="Each reduced the payable and the cash, and posted no expense." flush>
+      <Card title="Recent payments" flush>
         {payments.isPending ? (
           <div style={{ padding: "var(--space-4)" }}>
             <Skeleton rows={2} />

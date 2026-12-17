@@ -178,7 +178,6 @@ function Checklist({ periodId }: { periodId: string }) {
 
       <Card
         title="Confirmed by a person"
-        subtitle="Each step records who confirmed it and when."
         flush
       >
         <ul className="close__list">

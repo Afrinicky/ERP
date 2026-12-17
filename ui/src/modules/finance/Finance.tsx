@@ -54,33 +54,19 @@ const NAMES = [
 ] as const satisfies readonly View[];
 
 const VIEWS: { id: View; label: string; permission?: string }[] = [
-  { id: 'command', label: 'Command centre', permission: 'report.view' },
-  { id: 'overview', label: 'Position' },
-  { id: 'treasury', label: 'Treasury', permission: 'journal.view' },
-  { id: 'receivables', label: 'Receivables', permission: 'receivable.view' },
+  { id: 'command', label: 'Overview', permission: 'report.view' },
+  { id: 'overview', label: 'Balances' },
+  { id: 'treasury', label: 'Cash & bank', permission: 'journal.view' },
+  { id: 'receivables', label: 'Invoices & receipts', permission: 'receivable.view' },
   { id: 'expenses', label: 'Expenses', permission: 'expense.manage' },
-  { id: 'financing', label: 'Debt and loans', permission: 'loan.view' },
+  { id: 'financing', label: 'Loans', permission: 'loan.view' },
   { id: 'reconciliation', label: 'Reconciliation', permission: 'reconciliation.manage' },
-  { id: 'accounts', label: 'Chart of accounts', permission: 'account.view' },
+  { id: 'accounts', label: 'Accounts', permission: 'account.view' },
   { id: 'journal', label: 'Journal', permission: 'journal.view' },
   { id: 'statements', label: 'Statements', permission: 'report.view' },
-  { id: 'calendar', label: 'Accounting calendar', permission: 'account.view' },
+  { id: 'calendar', label: 'Periods', permission: 'account.view' },
 ];
 
-const DETAIL: Record<View, string> = {
-  command: 'The headline measures for the period, each opening onto the postings it is made of.',
-  treasury: 'Cash, bank and Mobile Money accounts, the money moved between them, and each cashbook.',
-  receivables: 'What customers owe, what they have paid and paid ahead, and what is being collected.',
-  expenses: 'Costs incurred, the approvals they wait for, and the debts they leave.',
-  financing:
-    'What is owed to the business and what it owes, the loans behind them, and what falls due.',
-  reconciliation: 'Statements matched to the ledger, and every source of money against its postings.',
-  overview: 'The position as the ledger records it, and anything awaiting attention.',
-  accounts: 'Every account, its classification and the balance it carries.',
-  journal: 'Every entry posted, by whom and against what. Corrections are reversals.',
-  statements: 'Trial balance, profit and loss, balance sheet and cash flow.',
-  calendar: 'Periods, their standing, and the reconciliations a close depends upon.',
-};
 
 export function Finance() {
   const { can } = useSession();
@@ -93,9 +79,9 @@ export function Finance() {
 
   const action =
     view === 'journal' && can('journal.post')
-      ? 'Post a journal'
+      ? 'New journal'
       : view === 'accounts' && can('account.manage')
-        ? 'Add an account'
+        ? 'New account'
         : null;
 
   const show = (next: View) => {
@@ -106,7 +92,7 @@ export function Finance() {
   return (
     <>
       <ContextBar
-        trail={['Financial Management', labelFor(view)]}
+        trail={['Finance', labelFor(view)]}
         actions={
           action ? (
             <Button tone="primary" size="compact" onClick={() => setRequest(true)}>
@@ -117,7 +103,7 @@ export function Finance() {
       />
 
       <WorkSurface>
-        <PageHeading title="Financial Management" detail={DETAIL[view]} />
+        <PageHeading title="Finance" />
 
         <Tabs
           items={available.map(({ id, label }) => ({ id, label }))}

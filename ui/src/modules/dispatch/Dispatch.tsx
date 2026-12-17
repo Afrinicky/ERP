@@ -30,23 +30,20 @@ import { ShipmentDialog } from "./ShipmentDialog";
 
 type View = "preparing" | "transit" | "closed";
 
-const VIEWS: { id: View; label: string; detail: string; states: ShipmentStateName[] }[] = [
+const VIEWS: { id: View; label: string; states: ShipmentStateName[] }[] = [
   {
     id: "preparing",
-    label: "Awaiting dispatch",
-    detail: "Consignments being picked and packed.",
+    label: "To dispatch",
     states: ["prepared", "packed"],
   },
   {
     id: "transit",
     label: "In transit",
-    detail: "Goods on the road, awaiting the customer's signature.",
     states: ["dispatched"],
   },
   {
     id: "closed",
     label: "Completed",
-    detail: "Delivered, part-delivered, failed and withdrawn consignments.",
     states: ["delivered", "partially_delivered", "failed", "cancelled"],
   },
 ];
@@ -87,9 +84,9 @@ export function Dispatch() {
 
   return (
     <>
-      <ContextBar trail={["Dispatch", current.label]} />
+      <ContextBar trail={["Deliveries", current.label]} />
       <WorkSurface>
-        <PageHeading title="Dispatch" detail={current.detail} />
+        <PageHeading title="Deliveries" />
         <Tabs
           items={VIEWS.map(({ id, label, states }) => ({
             id,
@@ -121,11 +118,6 @@ export function Dispatch() {
                   : view === "transit"
                     ? "Nothing is on the road."
                     : "No consignment has been closed yet."
-              }
-              detail={
-                view === "preparing"
-                  ? "Stage an order's reserved stock in Order assembly, then prepare its shipment."
-                  : undefined
               }
               action={
                 view === "preparing" && can("dispatch.manage") ? (

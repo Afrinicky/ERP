@@ -11,11 +11,14 @@ import { useQuery } from '@tanstack/react-query';
 import { api, ServiceError } from '@/api/client';
 import { Mark } from '@/components/brand';
 import { Alert, Button, Card, Field, TextInput } from '@/components/primitives';
+import { useBusinesses } from '@/lib/businesses';
 import { describe } from '@/lib/errors';
 import { useSession } from '@/lib/session';
 
 export function SignIn() {
   const { signIn } = useSession();
+  const { current, businesses, canAdd, switchBusiness } = useBusinesses();
+  const several = businesses.length > 1;
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<unknown>(null);
@@ -55,8 +58,10 @@ export function SignIn() {
             <Mark size={40} title="Nickland" />
           </span>
           <span className="brand-lockup__text">
-            <span className="brand-lockup__product">Nickland ERP</span>
-            <span className="brand-lockup__edition">Enterprise edition</span>
+            <span className="brand-lockup__product">{current.name ?? 'Nickland ERP'}</span>
+            <span className="brand-lockup__edition">
+              {current.name ? 'Nickland ERP' : 'Enterprise edition'}
+            </span>
           </span>
         </div>
 
@@ -119,9 +124,13 @@ export function SignIn() {
           </Card>
         </form>
 
-        <p className="caption" style={{ paddingTop: 'var(--space-4)', textAlign: 'center' }}>
-          Core workflows operate without an internet connection.
-        </p>
+        {several || canAdd ? (
+          <div className="auth-switch">
+            <button type="button" className="text-button" onClick={switchBusiness}>
+              {several ? 'Switch business' : 'Add a business'}
+            </button>
+          </div>
+        ) : null}
       </div>
     </div>
   );

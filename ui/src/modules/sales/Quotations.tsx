@@ -181,8 +181,7 @@ export function Quotations({
         </Alert>
       ) : null}
       <Card
-        title={`${quotations.data?.total ?? 0} quotations`}
-        subtitle="Newest first. A revision carries the same number with the next index."
+        title={`${quotations.data?.total ?? 0} ${(quotations.data?.total ?? 0) === 1 ? "quotation" : "quotations"}`}
         actions={
           <>
             {onNew ? (
@@ -214,12 +213,7 @@ export function Quotations({
           </div>
         ) : (quotations.data?.items ?? []).length === 0 ? (
           <EmptyState
-            title={state ? `No quotation is ${humanise(state).toLowerCase()}.` : "No quotation has been raised."}
-            detail={
-              state
-                ? "Clear the filter to see every quotation."
-                : "Quote a customer directly, or record their request first and quote from the supplier comparison."
-            }
+            title={state ? `No ${humanise(state).toLowerCase()} quotations` : "No quotations yet"}
             action={
               onNew && !state ? (
                 <Button tone="primary" onClick={onNew}>

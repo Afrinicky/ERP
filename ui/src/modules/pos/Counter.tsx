@@ -191,6 +191,13 @@ function SalePanel({
     queryFn: () => api.catalogue.search({ term: search, sellable_only: true, limit: 6 }),
     enabled: search.length >= 2,
   });
+  /* Items to tap, for a cashier with no scanner or no code to hand. */
+  const quick = useQuery({
+    queryKey: ["pos", "quick"],
+    queryFn: () => api.catalogue.search({ sellable_only: true, limit: 12 }),
+    enabled: !locked,
+  });
+  const tiles = quick.data?.items ?? [];
 
   return (
     <Card
@@ -267,10 +274,9 @@ function SalePanel({
       )}
 
       {sale.lines.length === 0 ? (
-        <EmptyState
-          title="The cart is empty."
-          detail="Scan a barcode, or type an item's code or name and press Enter."
-        />
+        tiles.length === 0 ? (
+          <EmptyState title="No items yet" />
+        ) : null
       ) : (
         <table className="table register__lines">
           <thead>
@@ -301,6 +307,26 @@ function SalePanel({
           </tbody>
         </table>
       )}
+
+      {!locked && tiles.length > 0 ? (
+        <div className="register__quick">
+          <h3 className="register__quick-title">Tap to add</h3>
+          <div className="register__tiles">
+            {tiles.map((product) => (
+              <button
+                key={product.id}
+                type="button"
+                className="register__tile"
+                disabled={add.isPending}
+                onClick={() => add.mutate(product.id)}
+              >
+                <span className="register__tile-name">{product.name}</span>
+                <span className="cell-note">{product.sku}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {sale.lines.length > 0 ? (
         <dl className="register__summary">
@@ -636,7 +662,8 @@ function PaymentPanel({
     mutationFn: () =>
       api.pos.tender(sale.id, {
         method,
-        cash_received: method === "cash" ? amount || null : null,
+        /* Blank cash means the exact amount due: the commonest cash sale is one click. */
+        cash_received: method === "cash" ? amount || editable(sale.due) : null,
         amount: method === "cash" ? null : amount || null,
         reference: reference.trim() || null,
       }),
@@ -651,12 +678,15 @@ function PaymentPanel({
   const empty = sale.lines.length === 0;
   const settled = isZero(sale.due);
   const ready = !empty && settled && !sale.awaiting_confirmation;
+  /* With cash chosen, Complete sale takes the cash too; the sale then completes itself. */
+  const cashToTake = !empty && !settled && method === "cash" && !sale.awaiting_confirmation;
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "F12" && ready && !completing) {
+      if (event.key === "F12" && (ready || cashToTake) && !completing) {
         event.preventDefault();
-        onComplete();
+        if (cashToTake) tender.mutate();
+        else onComplete();
       } else if (event.key === "F8" && !empty) {
         event.preventDefault();
         setParking(true);
@@ -664,7 +694,7 @@ function PaymentPanel({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [ready, completing, empty, onComplete]);
+  }, [ready, cashToTake, completing, empty, onComplete, tender]);
 
   return (
     <Card title="Payment" flush>
@@ -726,7 +756,7 @@ function PaymentPanel({
                       placeholder={empty ? "" : editable(sale.due)}
                       onChange={(event) => setAmount(event.target.value)}
                       onKeyDown={(event) => {
-                        if (event.key === "Enter" && amount) tender.mutate();
+                        if (event.key === "Enter") tender.mutate();
                       }}
                     />
                   )}
@@ -737,7 +767,7 @@ function PaymentPanel({
                   disabled={empty || tender.isPending}
                   compact
                   completeLabel="Take cash"
-                  onComplete={amount ? () => tender.mutate() : undefined}
+                  onComplete={() => tender.mutate()}
                 />
               </div>
             ) : (
@@ -794,9 +824,9 @@ function PaymentPanel({
             tone="primary"
             size="counter"
             block
-            busy={completing}
-            disabled={!ready}
-            onClick={onComplete}
+            busy={completing || (cashToTake && tender.isPending)}
+            disabled={!ready && !cashToTake}
+            onClick={cashToTake ? () => tender.mutate() : onComplete}
           >
             Complete sale
           </Button>

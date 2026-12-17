@@ -657,7 +657,6 @@ function Stock({
       ) : held.length === 0 ? (
         <EmptyState
           title="No stock held"
-          detail="A catalogue entry carries no balance of its own. Record an opening balance, or receive the item against a purchase order."
           action={
             onAddStock && can('stock.adjust') ? (
               <Button tone="primary" onClick={() => onAddStock(product)}>
@@ -723,7 +722,6 @@ function Suppliers({ product }: { product: Product }) {
     return (
       <EmptyState
         title="No supplier recorded"
-        detail="Link a supplier from that supplier's own record, under Customers and Suppliers. A linked price is what the quotation builder offers as the cost."
       />
     );
   }
@@ -798,7 +796,6 @@ function Barcodes({ product, canManage }: { product: Product; canManage: boolean
       {product.barcodes.length === 0 ? (
         <EmptyState
           title="No barcode recorded"
-          detail="A barcode allows the item to be found at the counter by scanning."
         />
       ) : (
         <div className="table-frame" style={{ border: '1px solid var(--colour-border-default)' }}>

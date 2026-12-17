@@ -476,7 +476,6 @@ function Recurring() {
   return (
     <Card
       title="Recurring expenses"
-      subtitle="Raised once per period when due."
       actions={
         can("expense.manage") ? (
           <Button tone="primary" busy={raise.isPending} onClick={() => raise.mutate()}>

@@ -46,7 +46,6 @@ export function FinanceOverview() {
   const carrying = allControls.filter(
     (item) => !item.agrees || !isZero(item.control_balance) || !isZero(item.subledger_balance),
   );
-  const dormant = allControls.length - carrying.length;
   const outOfBalance = !isZero(figures.trial_balance_difference);
 
   return (
@@ -101,7 +100,7 @@ export function FinanceOverview() {
         />
       </div>
 
-      <Card title="Position" subtitle="Prepared on the accrual basis.">
+      <Card title="Position">
         <table className="table table--compact">
           <tbody>
             <tr>
@@ -129,11 +128,6 @@ export function FinanceOverview() {
       <div className="stack gap-3">
         <SectionHeader
           title="Control accounts"
-          detail={
-            dormant > 0
-              ? `Each control account beside the party balances it governs. ${dormant} carry nothing and are not listed.`
-              : 'Each control account beside the sum of the party balances it governs.'
-          }
         />
         <Card flush>
           {variances.isPending ? (
@@ -142,8 +136,7 @@ export function FinanceOverview() {
             </div>
           ) : carrying.length === 0 ? (
             <EmptyState
-              title="No control account carries a balance."
-              detail="Receivables, payables and the other party balances appear here once something is recorded against them."
+              title="No balances yet"
             />
           ) : (
             <div className="table-frame">

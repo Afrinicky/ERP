@@ -86,7 +86,6 @@ export function Sourcing({
     <div className="stack gap-5">
       <Card
         title="Supplier comparison"
-        subtitle="Offers converted to base currency, with each supplier’s own freight apportioned over their lines."
         actions={
           options.length > 0 ? (
             <>
@@ -127,8 +126,7 @@ export function Sourcing({
       >
         {options.length === 0 ? (
           <EmptyState
-            title="No request to source against."
-            detail="Record a customer request first; supplier offers are compared against its lines."
+            title="No requests yet"
           />
         ) : comparison.isPending ? (
           <Skeleton rows={5} />
@@ -136,12 +134,7 @@ export function Sourcing({
             (line) => line.offers.length === 0,
           ) ? (
           <EmptyState
-            title="No supplier has answered yet."
-            detail={
-              canAsk || canManage
-                ? "Put the request to a supplier, then record what they answer; the comparison builds itself."
-                : "Supplier offers appear here once they are recorded."
-            }
+            title="No supplier prices yet"
           />
         ) : (
           <div className="stack gap-5">
@@ -249,7 +242,7 @@ export function Sourcing({
       </Card>
 
       {(asked.data ?? []).length > 0 ? (
-        <Card title="Suppliers asked" subtitle="Requests put out against this enquiry." flush>
+        <Card title="Suppliers asked" flush>
           <div className="table-frame">
             <table className="table table--compact">
               <thead>
@@ -301,7 +294,6 @@ export function Sourcing({
 
       <Card
         title="Offers on file"
-        subtitle="Each supplier’s quotation as they sent it."
         flush
       >
         {(quotations.data ?? []).length === 0 ? (

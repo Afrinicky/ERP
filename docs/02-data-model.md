@@ -233,9 +233,11 @@ before commit.
 
 Every business-owned table carries `business_id` from the first migration. Branch-relevant
 tables additionally carry `branch_id`. Application services derive both from the actor's
-scoping context and apply them to every query without exception. The interface exposes a
-single business in the initial release; multi-business operation is activated by configuration
-in Phase 16 and requires no migration. See [ADR-0003](decisions/adr-0003-tenancy-schema-ready.md).
+scoping context and apply them to every query without exception. See
+[ADR-0003](decisions/adr-0003-tenancy-schema-ready.md).
+
+An installation can hold several businesses, each in a database of its own: each database
+holds one business. See [ADR-0011](decisions/adr-0011-several-businesses.md).
 
 ## Currency
 

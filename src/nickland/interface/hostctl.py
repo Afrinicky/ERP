@@ -2,13 +2,20 @@
 
     nickland-host certificates [--name erp-host] [--address 192.168.1.20]
     nickland-host roles --admin-url URL --owner-password-env VAR --service-password-env VAR
-    nickland-host upgrade
-    nickland-host transfer --from C:\\path\\to\\nickland.db [--attachments DIR]
+    nickland-host business add [--database NAME] [--admin-url URL]
+    nickland-host business list
+    nickland-host upgrade [--business KEY]
+    nickland-host transfer --from C:\\path\\to\\nickland.db [--attachments DIR] [--business KEY]
     nickland-host serve
     nickland-host service --platform windows|linux
-    nickland-host backup
-    nickland-host drill [--archive NAME]
+    nickland-host backup [--business KEY]
+    nickland-host drill [--archive NAME] [--business KEY]
     nickland-host status
+
+A host can hold several businesses, each in a PostgreSQL database of its own (ADR-0011).
+The first is the database NICKLAND_DATABASE_URL names; ``business add`` makes another on
+the same server. Commands that take ``--business`` act on every business without it,
+except ``transfer`` and ``drill``, which act on the first.
 
 Every command reads the same settings as the service (``NICKLAND_*``), so the host is
 configured once, in its environment or ``.env``.
@@ -17,6 +24,7 @@ configured once, in its environment or ``.env``.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -24,11 +32,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sqlalchemy import create_engine, make_url, select, text
+from sqlalchemy.engine import URL
 
+from nickland.platform.businesses import (
+    PRIMARY_KEY,
+    BusinessRegistry,
+    RegisteredBusiness,
+)
 from nickland.platform.config import DeploymentMode, Settings, get_settings
 
 if TYPE_CHECKING:
-    from nickland.interface.dependencies import Runtime
+    from nickland.interface.runtime import Runtime
 
 SERVICE_NAME = "NicklandERPHost"
 
@@ -36,6 +50,25 @@ SERVICE_NAME = "NicklandERPHost"
 def _fail(message: str) -> int:
     print(message, file=sys.stderr)
     return 2
+
+
+def _targets(
+    settings: Settings, key: str | None, *, every: bool
+) -> list[tuple[RegisteredBusiness, Settings]]:
+    """The businesses a command acts on, each with its own settings."""
+    registry = BusinessRegistry(settings)
+    if key:
+        entry = registry.find(key)
+        if entry is None:
+            raise SystemExit(
+                f"No business {key!r} on this host. See `nickland-host business list`."
+            )
+        entries = [entry]
+    elif every:
+        entries = registry.entries()
+    else:
+        entries = [entry for entry in registry.entries() if entry.key == PRIMARY_KEY]
+    return [(entry, registry.settings_for(entry)) for entry in entries]
 
 
 def _business_name(settings: Settings) -> str:
@@ -126,19 +159,26 @@ def roles(settings: Settings, arguments: argparse.Namespace) -> int:
 # -- schema ---------------------------------------------------------------------------
 
 
-def upgrade(settings: Settings, _: argparse.Namespace) -> int:
+def _upgrade_one(settings: Settings) -> bool:
     from alembic import command
     from alembic.config import Config
 
     url = settings.migration_database_url or settings.database_url
     if not url:
-        return _fail("Set NICKLAND_MIGRATION_DATABASE_URL to the schema owner's URL.")
+        return False
     root = Path(__file__).resolve().parents[1] / "persistence" / "migrations"
     config = Config()
     config.set_main_option("script_location", str(root))
     config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     command.upgrade(config, "head")
-    print("The schema is at the current revision.")
+    return True
+
+
+def upgrade(settings: Settings, arguments: argparse.Namespace) -> int:
+    for entry, business in _targets(settings, arguments.business, every=True):
+        if not _upgrade_one(business):
+            return _fail("Set NICKLAND_MIGRATION_DATABASE_URL to the schema owner's URL.")
+        print(f"Business {entry.key}: the schema is at the current revision.")
     return 0
 
 
@@ -149,6 +189,7 @@ def transfer(settings: Settings, arguments: argparse.Namespace) -> int:
     from nickland.persistence.transfer import TransferRefusedError, copy_files
     from nickland.persistence.transfer import transfer as copy_database
 
+    ((_, settings),) = _targets(settings, arguments.business, every=False)
     source_file = Path(arguments.source).expanduser()
     if not source_file.is_file():
         return _fail(f"No standalone database at {source_file}.")
@@ -235,12 +276,18 @@ def serve(settings: Settings, arguments: argparse.Namespace) -> int:
 
     problems = settings.lan_host_problems()
     if not problems:
-        engine = create_engine(settings.resolved_database_url())
-        try:
-            if not is_current(engine):
-                problems.append("The schema is behind this version: run `nickland-host upgrade`.")
-        finally:
-            engine.dispose()
+        for entry, business in _targets(settings, None, every=True):
+            engine = create_engine(business.resolved_database_url())
+            try:
+                if not is_current(engine):
+                    problems.append(
+                        f"Business {entry.key}: the schema is behind this version: "
+                        "run `nickland-host upgrade`."
+                    )
+            except Exception as error:
+                problems.append(f"Business {entry.key}: its database cannot be reached: {error}")
+            finally:
+                engine.dispose()
     if problems:
         return _fail("The host cannot serve yet:\n  " + "\n  ".join(problems))
     files = CertificateSet(settings.tls_directory)
@@ -336,23 +383,33 @@ def _system(settings: Settings):  # type: ignore[no-untyped-def]
     return engine, session, SystemActor(business_id=business, reason="Host administration")
 
 
-def backup(settings: Settings, _: argparse.Namespace) -> int:
+def backup(settings: Settings, arguments: argparse.Namespace) -> int:
     from nickland.application.services.backup import BackupService
 
-    engine, session, actor = _system(settings)
-    try:
-        outcome = BackupService(session, engine, settings).run(actor, trigger="manual")
-        session.commit()
-    finally:
-        session.close()
-        engine.dispose()
-    print(f"{outcome.path.name}: {outcome.size_bytes} bytes. {outcome.note}")
-    return 0 if outcome.verified else 1
+    verified = True
+    for entry, business in _targets(settings, arguments.business, every=True):
+        try:
+            engine, session, actor = _system(business)
+        except SystemExit as unset:
+            print(f"Business {entry.key}: {unset}")
+            continue
+        try:
+            outcome = BackupService(session, engine, business).run(actor, trigger="manual")
+            session.commit()
+        finally:
+            session.close()
+            engine.dispose()
+        print(
+            f"Business {entry.key}: {outcome.path.name}: {outcome.size_bytes} bytes. {outcome.note}"
+        )
+        verified = verified and outcome.verified
+    return 0 if verified else 1
 
 
 def drill(settings: Settings, arguments: argparse.Namespace) -> int:
     from nickland.application.services.backup import BackupService
 
+    ((_, settings),) = _targets(settings, arguments.business, every=False)
     engine, session, actor = _system(settings)
     try:
         report = BackupService(session, engine, settings).drill(actor, arguments.archive)
@@ -381,6 +438,10 @@ def status(settings: Settings, _: argparse.Namespace) -> int:
     report = {
         "deployment_mode": settings.deployment_mode.value,
         "problems": settings.lan_host_problems(),
+        "businesses": [
+            {"key": entry.key, "database": business.resolved_database_url().rsplit("/", 1)[-1]}
+            for entry, business in _targets(settings, None, every=True)
+        ],
         "certificate": {
             "fingerprint": certificate.fingerprint,
             "valid_until": certificate.not_after.isoformat(),
@@ -392,6 +453,115 @@ def status(settings: Settings, _: argparse.Namespace) -> int:
     }
     print(json.dumps(report, indent=2))
     return 0 if not report["problems"] else 1
+
+
+# -- businesses -----------------------------------------------------------------------
+
+
+def business(settings: Settings, arguments: argparse.Namespace) -> int:
+    if arguments.action == "list":
+        return _list_businesses(settings)
+    return _add_business(settings, arguments)
+
+
+def _list_businesses(settings: Settings) -> int:
+    from nickland.application.services.directory import describe_business
+    from nickland.persistence.engine import create_database_engine, create_session_factory
+
+    for entry, business_settings in _targets(settings, None, every=True):
+        url = business_settings.resolved_database_url()
+        try:
+            engine = create_database_engine(business_settings)
+            session = create_session_factory(engine)()
+            try:
+                card = describe_business(session)
+            finally:
+                session.close()
+                engine.dispose()
+            name = "(not set up)" if card.setup_required else (card.name or "")
+        except Exception as error:
+            name = f"(cannot be read: {str(error).splitlines()[0][:80]})"
+        print(f"{entry.key:<10} {make_url(url).database or '':<28} {name}")
+    return 0
+
+
+def _add_business(settings: Settings, arguments: argparse.Namespace) -> int:
+    """A new database on the host's server, for a business of its own. ADR-0011.
+
+    The database is created and owned by the schema owner, the service role is given
+    rights to its rows, its schema is brought to the current revision, and it is added
+    to the host's list of businesses. The running host serves it without a restart. It
+    is set up from any workstation with the one-time code printed here.
+    """
+    import secrets
+
+    from nickland.interface.runtime import issue_setup_code
+    from nickland.persistence.roles import RolePlan
+    from nickland.platform.businesses import setup_code_digest
+
+    if settings.deployment_mode is not DeploymentMode.LAN_HOST:
+        return _fail(
+            "Set NICKLAND_DEPLOYMENT_MODE=lan_host on the host. A standalone installation "
+            "adds a business from its own window."
+        )
+    owner_url = settings.migration_database_url
+    if not owner_url or not settings.database_url:
+        return _fail(
+            "Set NICKLAND_DATABASE_URL and NICKLAND_MIGRATION_DATABASE_URL first: the new "
+            "database is created and upgraded by the schema owner."
+        )
+    service = make_url(settings.database_url).username or "nickland_service"
+    owner = make_url(owner_url).username or "nickland_owner"
+    database = arguments.database or f"nickland_{secrets.token_hex(4)}"
+    registry = BusinessRegistry(settings)
+    if any(entry.database == database for entry in registry.entries()):
+        return _fail(f"The database {database} already holds a business.")
+    plan = RolePlan(database=database, owner=owner, service=service)
+    administrator = arguments.admin_url or owner_url
+    target = make_url(administrator).set(database=database)
+
+    def run(url: str | URL, statements: list[str]) -> None:
+        engine = create_engine(url, isolation_level="AUTOCOMMIT")
+        try:
+            with engine.connect() as connection:
+                for statement in statements:
+                    connection.execute(text(statement))
+        finally:
+            engine.dispose()
+
+    try:
+        run(administrator, [plan.create_statement()])
+    except Exception as error:
+        return _fail(f"The database {database} could not be created: {error}")
+    try:
+        run(target, plan.grant_statements())
+        scratch = BusinessRegistry(settings).settings_for(
+            RegisteredBusiness(key="new", folder=settings.data_directory, database=database)
+        )
+        if not _upgrade_one(scratch):
+            raise RuntimeError("The schema owner's URL is not set.")
+        run(target, plan.append_only_statements())
+    except Exception as error:
+        # Nothing is left half made: the new database is dropped again.
+        with contextlib.suppress(Exception):
+            run(administrator, [plan.drop_statement()])
+        return _fail(
+            f"The database {database} could not be made ready, and was removed: {error}\n"
+            "If the schema owner may not grant rights in it, run again with --admin-url, a "
+            "superuser connection."
+        )
+    code = issue_setup_code()
+    entry = registry.add(database=database, setup_code_digest=setup_code_digest(code))
+    print(f"Business {entry.key} added, in the database {database}.")
+    print()
+    print("Set it up from any workstation: choose it on the list of businesses, then enter")
+    print("this one-time setup code when asked:")
+    print()
+    print(f"    {code}")
+    print()
+    print("If pg_hba.conf names each database, add these lines and reload PostgreSQL:")
+    print("\n".join(plan.hba_lines()))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -413,11 +583,20 @@ def main(argv: list[str] | None = None) -> int:
     grant.add_argument("--admin-url")
     grant.add_argument("--apply", action="store_true")
 
-    commands.add_parser("upgrade", help="Bring the schema to the current revision")
+    companies = commands.add_parser("business", help="Add or list the host's businesses")
+    company_actions = companies.add_subparsers(dest="action", required=True)
+    addition = company_actions.add_parser("add", help="Add a business in a database of its own")
+    addition.add_argument("--database", help="The new database's name")
+    addition.add_argument("--admin-url", help="A superuser connection, if the owner cannot grant")
+    company_actions.add_parser("list", help="List the businesses")
+
+    lift = commands.add_parser("upgrade", help="Bring the schema to the current revision")
+    lift.add_argument("--business", help="One business only, by its key")
 
     move = commands.add_parser("transfer", help="Move a standalone database onto the host")
     move.add_argument("--from", dest="source", required=True)
     move.add_argument("--attachments")
+    move.add_argument("--business", help="The business to move it into, by its key")
 
     run = commands.add_parser("serve", help="Serve clients over TLS")
     run.add_argument("--host")
@@ -426,9 +605,11 @@ def main(argv: list[str] | None = None) -> int:
     unit = commands.add_parser("service", help="Print the service definition")
     unit.add_argument("--platform", choices=("windows", "linux"), default="windows")
 
-    commands.add_parser("backup", help="Take and verify a backup now")
+    save = commands.add_parser("backup", help="Take and verify a backup now")
+    save.add_argument("--business", help="One business only, by its key")
     practice = commands.add_parser("drill", help="Restore a backup aside and compare it")
     practice.add_argument("--archive")
+    practice.add_argument("--business", help="The business to drill, by its key")
     commands.add_parser("status", help="Report what the host needs")
 
     arguments = parser.parse_args(argv)
@@ -444,6 +625,7 @@ def main(argv: list[str] | None = None) -> int:
     handler = {
         "certificates": certificates,
         "roles": roles,
+        "business": business,
         "upgrade": upgrade,
         "transfer": transfer,
         "serve": serve,

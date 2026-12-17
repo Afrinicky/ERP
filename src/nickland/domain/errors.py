@@ -98,3 +98,22 @@ class PeriodClosedError(ConflictError):
     """The accounting period is closed to ordinary posting."""
 
     code = "period_closed"
+
+
+class BusinessUnknownError(NotFoundError):
+    """The request named a business this installation does not hold."""
+
+    code = "business_unknown"
+
+
+class BusinessNotChosenError(ConflictError):
+    """The installation holds several businesses and the request named none."""
+
+    code = "business_not_chosen"
+
+
+class ManagedOnHostError(DomainError):
+    """The action is taken on the host computer by its operator, never through the
+    service, whoever asks."""
+
+    code = "managed_on_host"

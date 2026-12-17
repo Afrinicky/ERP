@@ -220,8 +220,7 @@ export function JournalRegister({
         </div>
         {!register.isPending && shown === 0 ? (
           <EmptyState
-            title="No entry matches."
-            detail="Clear the filters, or post the first journal."
+            title="No matches"
           />
         ) : null}
       </Card>

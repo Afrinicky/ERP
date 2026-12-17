@@ -48,7 +48,7 @@ export function BusinessSettings() {
       await refresh();
       setForm({});
       setError(null);
-      toast.show('success', 'Business particulars saved.');
+      toast.show('success', 'Saved.');
     },
     onError: (caught) => {
       setError(caught);
@@ -70,8 +70,7 @@ export function BusinessSettings() {
   return (
     <div className="settings__panel">
       <SectionHeader
-        title="Business particulars"
-        detail="These appear on every document the business issues."
+        title="Business details"
         actions={
           editable ? (
             <>
@@ -84,7 +83,7 @@ export function BusinessSettings() {
                 busy={amend.isPending}
                 onClick={() => amend.mutate(form)}
               >
-                Save particulars
+                Save changes
               </Button>
             </>
           ) : null
@@ -110,7 +109,7 @@ export function BusinessSettings() {
               />
             )}
           </Field>
-          <Field label="Registered legal name" optional>
+          <Field label="Legal name" optional>
             {(id) => (
               <TextInput
                 id={id}
@@ -155,7 +154,7 @@ export function BusinessSettings() {
 
       <Card title="Correspondence">
         <div className="form-grid">
-          <Field label="Electronic mail address" optional>
+          <Field label="Email" optional>
             {(id) => (
               <TextInput
                 id={id}
@@ -285,7 +284,6 @@ function Locations() {
     <>
       <SectionHeader
         title="Branches and locations"
-        detail="Document numbering and stock are held per branch and per location."
         actions={
           can('business.manage') ? (
             <>

@@ -51,7 +51,6 @@ export function Numbering() {
     <div className="settings__panel">
       <SectionHeader
         title="Document numbering"
-        detail="Each document type carries its own series, unique per business and branch."
       />
 
       <Alert tone="info" title="Numbers are never reused">

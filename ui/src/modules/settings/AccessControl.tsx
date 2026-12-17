@@ -47,7 +47,6 @@ export function AccessControl() {
     <div className="settings__panel">
       <SectionHeader
         title="Access control"
-        detail="Who may do what, the exceptions made for individual people, and how everyone signs in."
       />
       <Tabs
         items={[
@@ -118,7 +117,6 @@ function RolesView() {
     <>
       <Card
         title="Roles"
-        subtitle="Each user holds one or more roles; their permissions are the sum of their roles."
         actions={
           manage ? (
             <Button tone="primary" onClick={() => setCreating(true)}>
@@ -804,7 +802,6 @@ function PersonAccess({ userId }: { userId: string }) {
 
       <Card
         title="Sessions in force"
-        subtitle="Devices this person is signed in on."
         actions={
           can("user.manage") && (sessions.data?.length ?? 0) > 0 ? (
             <Button onClick={() => setEnding(true)}>Sign out everywhere</Button>
@@ -948,11 +945,7 @@ function PolicyView() {
   return (
     <Card
       title="Sign-in policy"
-      subtitle={
-        base.is_default
-          ? "The installation's defaults are in force until you set your own."
-          : "Set by this business. A stricter password rule applies to the next change of password."
-      }
+      subtitle={base.is_default ? "Installation defaults" : "Set by this business"}
       footer={
         manage ? (
           <div className="access__save">

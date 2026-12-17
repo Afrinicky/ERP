@@ -128,16 +128,7 @@ export function Documents() {
         ]}
       />
       <WorkSurface>
-        <PageHeading
-          title="Documents"
-          detail={
-            view === 'templates'
-              ? 'Every document the business issues, and the layout each is rendered through.'
-              : view === 'designer'
-                ? 'Compose what a document shows, and in what order. Changes apply when you publish.'
-                : 'Documents already issued, kept as the bytes that were sent.'
-          }
-        />
+        <PageHeading title="Documents" />
         {tabs.length > 1 ? <Tabs items={tabs} active={view} onChange={setView} /> : null}
         {view === 'templates' ? <Templates /> : null}
         {view === 'designer' ? <Designer /> : null}
@@ -158,7 +149,6 @@ function Templates() {
     <div className="stack gap-5">
       <Card
         title={`${(types.data ?? []).length} document types`}
-        subtitle="Each carries one published template. Amending publishes the next version."
         flush
       >
         {types.isPending ? (
@@ -482,8 +472,7 @@ function Issued() {
     return (
       <Card>
         <EmptyState
-          title="Nothing has been issued yet."
-          detail="A document appears here the moment it is issued, with the bytes that were sent and a hash of them."
+          title="Nothing issued yet"
         />
       </Card>
     );

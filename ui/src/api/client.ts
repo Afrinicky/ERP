@@ -39,6 +39,7 @@ import type {
   BudgetRequestRecord,
   BudgetSummary,
   Business,
+  BusinessDirectory,
   CashClassRecord,
   CashFlow,
   CashForecast,
@@ -231,7 +232,10 @@ import type {
 const BASE = '/api/v1';
 const SESSION_HEADER = 'X-Nickland-Session';
 const LOCAL_HEADER = 'X-Nickland-Local-Token';
+const BUSINESS_HEADER = 'X-Nickland-Business';
 const SESSION_STORAGE_KEY = 'nickland.session';
+const BUSINESS_STORAGE_KEY = 'nickland.business';
+const BUSINESS_KEY = /^[a-z0-9]{1,32}$/;
 
 /** A failure reported by the service, carrying its code and offending field. */
 export class ServiceError extends Error {
@@ -264,15 +268,89 @@ export class ServiceUnreachableError extends Error {
   }
 }
 
-let sessionToken: string | null = readStoredToken();
+/*
+ * Each business on an installation is a separate entity (ADR-0011). Every request names
+ * the business it is for, and each business keeps its own sign-in, so switching to
+ * another business and back finds the first one still signed in. The choice is held for
+ * this window only: two windows can each show a different business.
+ */
+let businessKey: string | null = readChosenBusiness();
+let sessionToken: string | null = readStoredToken(businessKey);
 let onUnauthenticated: (() => void) | null = null;
 
-function readStoredToken(): string | null {
+function readChosenBusiness(): string | null {
+  // A window opened for another business is told which in its address.
+  const parameters = new URLSearchParams(window.location.search);
+  const named = parameters.get('business');
+  if (named !== null) {
+    parameters.delete('business');
+    const search = parameters.toString();
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${window.location.pathname}${search ? `?${search}` : ''}${window.location.hash}`,
+    );
+    if (BUSINESS_KEY.test(named)) {
+      try {
+        window.sessionStorage.setItem(BUSINESS_STORAGE_KEY, named);
+      } catch {
+        // The choice still holds for this page's lifetime.
+      }
+      return named;
+    }
+  }
   try {
-    return window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    const stored = window.sessionStorage.getItem(BUSINESS_STORAGE_KEY);
+    return stored && BUSINESS_KEY.test(stored) ? stored : null;
   } catch {
     return null;
   }
+}
+
+function tokenStorageKey(business: string | null): string {
+  return business ? `${SESSION_STORAGE_KEY}.${business}` : SESSION_STORAGE_KEY;
+}
+
+function readStoredToken(business: string | null): string | null {
+  try {
+    return window.sessionStorage.getItem(tokenStorageKey(business));
+  } catch {
+    return null;
+  }
+}
+
+/** The business this window shows, or none while the list of businesses is open. */
+export function getBusinessKey(): string | null {
+  return businessKey;
+}
+
+/** Show another business in this window. Its own sign-in, if still open, is resumed. */
+export function chooseBusiness(key: string | null): void {
+  businessKey = key && BUSINESS_KEY.test(key) ? key : null;
+  try {
+    if (businessKey) {
+      window.sessionStorage.setItem(BUSINESS_STORAGE_KEY, businessKey);
+    } else {
+      window.sessionStorage.removeItem(BUSINESS_STORAGE_KEY);
+    }
+  } catch {
+    // The choice still holds for this page's lifetime.
+  }
+  sessionToken = readStoredToken(businessKey);
+}
+
+/** Forget a business's sign-in in this window, as when the business is removed. */
+export function forgetBusiness(key: string): void {
+  try {
+    window.sessionStorage.removeItem(tokenStorageKey(key));
+  } catch {
+    // Nothing was stored.
+  }
+}
+
+function addressed(headers: Record<string, string>): void {
+  if (businessKey) headers[BUSINESS_HEADER] = businessKey;
+  if (sessionToken) headers[SESSION_HEADER] = sessionToken;
 }
 
 /*
@@ -286,7 +364,11 @@ const DESKTOP_SHELL_KEY = 'nickland.desktopShell';
 const LOCAL_TOKEN_WAIT_MS = 15000;
 
 interface DesktopBridge {
-  api?: { local_token?: () => Promise<string> };
+  api?: {
+    local_token?: () => Promise<string>;
+    /** Open another business on this installation in a window of its own. */
+    open_business?: (key: string, name: string) => Promise<boolean>;
+  };
 }
 
 declare global {
@@ -344,6 +426,11 @@ function askDesktopForToken(): Promise<string | null> {
   });
 }
 
+/** Whether this page runs inside the desktop application's own window. */
+export function isDesktopWindow(): boolean {
+  return inDesktopShell();
+}
+
 const localToken: Promise<string | null> = inDesktopShell()
   ? askDesktopForToken()
   : Promise.resolve(null);
@@ -357,9 +444,9 @@ export function setSessionToken(token: string | null): void {
   sessionToken = token;
   try {
     if (token) {
-      window.sessionStorage.setItem(SESSION_STORAGE_KEY, token);
+      window.sessionStorage.setItem(tokenStorageKey(businessKey), token);
     } else {
-      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      window.sessionStorage.removeItem(tokenStorageKey(businessKey));
     }
   } catch {
     // Storage may be unavailable; the token still holds for this page's lifetime.
@@ -387,7 +474,7 @@ async function requestText(
   query?: Record<string, string | number | boolean | undefined>,
 ): Promise<string> {
   const headers: Record<string, string> = { Accept: 'text/html' };
-  if (sessionToken) headers[SESSION_HEADER] = sessionToken;
+  addressed(headers);
   await withLocalToken(headers);
 
   let url = `${BASE}${path}`;
@@ -430,7 +517,7 @@ async function requestFile(
   query?: Record<string, string | number | boolean | undefined>,
 ): Promise<string> {
   const headers: Record<string, string> = { Accept: 'application/pdf' };
-  if (sessionToken) headers[SESSION_HEADER] = sessionToken;
+  addressed(headers);
   await withLocalToken(headers);
 
   let url = `${BASE}${path}`;
@@ -460,6 +547,40 @@ async function requestFile(
   return URL.createObjectURL(await response.blob());
 }
 
+/**
+ * A file saved to the computer: a template or an export. Fetched with the session and
+ * business headers, which a plain download link cannot carry, then saved from memory.
+ */
+async function requestDownload(path: string, filename: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  addressed(headers);
+  await withLocalToken(headers);
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}${path}`, { method: 'GET', headers });
+  } catch (cause) {
+    throw new ServiceUnreachableError(cause);
+  }
+  if (!response.ok) {
+    const error = new ServiceError(response.status, {
+      code: 'download_failed',
+      message: `The file could not be downloaded (status ${response.status}).`,
+    });
+    if (error.isUnauthenticated && onUnauthenticated) onUnauthenticated();
+    throw error;
+  }
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const named = /filename="?([^";]+)"?/.exec(disposition)?.[1] ?? filename;
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = named;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function request<T>(
   method: string,
   path: string,
@@ -468,7 +589,7 @@ async function request<T>(
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (sessionToken) headers[SESSION_HEADER] = sessionToken;
+  addressed(headers);
   await withLocalToken(headers);
 
   let url = `${BASE}${path}`;
@@ -520,6 +641,12 @@ async function request<T>(
 }
 
 export const api = {
+  businesses: {
+    list: () => request<BusinessDirectory>('GET', '/businesses'),
+    add: () => request<{ key: string }>('POST', '/businesses'),
+    remove: (key: string) => request<void>('DELETE', `/businesses/${key}`),
+  },
+
   setup: {
     status: () => request<SetupStatus>('GET', '/setup'),
     provision: (payload: SetupPayload) => request<SetupResult>('POST', '/setup', payload),
@@ -757,7 +884,8 @@ export const api = {
   },
 
   imports: {
-    template: (kind: string) => `${BASE}/imports/template/${kind}`,
+    template: (kind: string) =>
+      requestDownload(`/imports/template/${kind}`, `nickland-${kind}.csv`),
     preview: (kind: string, filename: string, content_base64: string) =>
       request<ImportReport>('POST', '/imports/preview', { kind, filename, content_base64 }),
     commit: (kind: string, filename: string, content_base64: string) =>
@@ -1790,7 +1918,8 @@ export const api = {
         classification,
       }),
 
-    exportUrl: (templateId: string) => `${BASE}/designer/templates/${templateId}/export`,
+    exportTemplate: (templateId: string) =>
+      requestDownload(`/designer/templates/${templateId}/export`, 'nickland-template.json'),
     inspectImport: (typeId: string, payload: Record<string, unknown>) =>
       request<ImportReport>('POST', `/designer/types/${typeId}/import/inspect`, { payload }),
     acceptImport: (typeId: string, payload: Record<string, unknown>) =>

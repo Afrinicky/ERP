@@ -64,7 +64,6 @@ export function Erosion() {
           ) : null}
           <Card
             title="By cause"
-            subtitle="Negative figures cost margin. The causes sum to the difference."
             flush
           >
             <table className="table">
@@ -80,7 +79,6 @@ export function Erosion() {
           </Card>
           <Card
             title="By order line"
-            subtitle="Only the causes that moved margin in this period are shown as columns."
             flush
           >
             <div className="table-frame">

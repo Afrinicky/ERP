@@ -36,7 +36,7 @@ export function Movements({ canReverse, showCost }: { canReverse: boolean; showC
   const firstOfOperation = new Set<string>();
 
   return (
-    <Card title="Stock ledger" subtitle="Append-only. A correction is a reversing entry." flush>
+    <Card title="Stock ledger" flush>
       {movements.isPending ? (
         <div style={{ padding: "var(--space-4)" }}>
           <Skeleton rows={6} />

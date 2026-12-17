@@ -23,31 +23,26 @@ import { Profitability } from "./Profitability";
 
 type View = "analytics" | "profitability" | "erosion" | "budgets" | "forecast";
 
-const VIEWS: { id: View; label: string; detail: string }[] = [
+const VIEWS: { id: View; label: string }[] = [
   {
     id: "analytics",
     label: "Analytics",
-    detail: "The ledger drawn: select any bar or point to open the records it is made of.",
   },
   {
     id: "profitability",
     label: "Profitability",
-    detail: "Contribution on what was realised, with the actual cost of the goods.",
   },
   {
     id: "erosion",
     label: "Margin erosion",
-    detail: "Quoted margin against realised margin, and each cause of the difference.",
   },
   {
     id: "budgets",
     label: "Budgets",
-    detail: "Plans by account, category and analysis code, approved, versioned and compared.",
   },
   {
     id: "forecast",
     label: "Cash forecast",
-    detail: "Cash today, then what the records say will come in and go out.",
   },
 ];
 
@@ -65,9 +60,9 @@ export function Planning() {
 
   return (
     <>
-      <ContextBar trail={["Planning and Analysis", current.label]} />
+      <ContextBar trail={["Planning", current.label]} />
       <WorkSurface>
-        <PageHeading title="Planning and Analysis" detail={current.detail} />
+        <PageHeading title="Planning" />
         {pressing.length > 0 ? (
           <section className="alerts" aria-label="Needs attention">
             {pressing.slice(0, 4).map((item) => (

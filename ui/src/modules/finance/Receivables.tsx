@@ -179,7 +179,7 @@ function Collections({ onOpen }: { onOpen: (id: string) => void }) {
     queryFn: api.receivables.worklist,
   });
   return (
-    <Card title="Collection worklist" subtitle="Overdue invoices, most overdue first." flush>
+    <Card title="Collection worklist" flush>
       {(list.data ?? []).length === 0 ? (
         <EmptyState title="Nothing is overdue." />
       ) : (
@@ -244,7 +244,6 @@ function Ageing({
   return (
     <Card
       title="Ageing"
-      subtitle="By due date. Unapplied credit is shown beside, not netted."
       flush
     >
       {(rows.data ?? []).length === 0 ? (
@@ -306,7 +305,6 @@ function ReceiptList() {
   return (
     <Card
       title="Receipts"
-      subtitle="Money received from customers. Not revenue: it settles what was invoiced."
       flush
     >
       {(receipts.data ?? []).length === 0 ? (
@@ -356,7 +354,6 @@ function DepositList() {
   return (
     <Card
       title="Deposits"
-      subtitle="Advances held as owed to the customer until their condition is met. Never revenue."
       flush
     >
       {(deposits.data ?? []).length === 0 ? (
