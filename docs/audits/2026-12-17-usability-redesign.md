@@ -54,7 +54,7 @@ Fixed as found:
 - Quotation builder: two columns with the total kept in view; advanced line fields folded.
 - Point of sale: tap-to-add item tiles; one-click cash sale.
 
-## Decisions taken without asking (reversible)
+## Decisions taken without asking, since confirmed by the owner
 
 1. Plain, professional wording over the house's formal register.
 2. Nothing removed from navigation; rare pages grouped under More.
