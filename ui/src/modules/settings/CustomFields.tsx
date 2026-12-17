@@ -74,7 +74,6 @@ export function CustomFields() {
     <div className="settings__panel">
       <SectionHeader
         title="Custom fields"
-        detail="Fields added here appear on the record and, where enabled, in the document designer."
         actions={
           can('custom_field.manage') ? (
             <Button tone="primary" size="compact" onClick={() => setCreating(true)}>
@@ -157,7 +156,6 @@ export function CustomFields() {
         ) : (
           <EmptyState
             title={`No custom fields on ${humanise(target).toLowerCase()}`}
-            detail="Define a field to capture information the standard record does not hold."
             action={
               can('custom_field.manage') ? (
                 <Button tone="primary" onClick={() => setCreating(true)}>

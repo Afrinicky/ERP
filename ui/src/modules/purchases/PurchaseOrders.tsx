@@ -3,7 +3,7 @@
  * approved, issued, received against.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -21,6 +21,7 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RadioGroup,
   Select,
   Skeleton,
   StatusChip,
@@ -29,9 +30,11 @@ import {
   TextInput,
   useToast,
 } from "@/components/primitives";
+import { ProductFinder } from "@/components/finders";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
+import { useInstruction } from "@/lib/view";
 
 type Tone = "neutral" | "info" | "ok" | "warning" | "error";
 
@@ -62,7 +65,15 @@ export function PurchaseOrders({
   const [state, setState] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
   const [raising, setRaising] = useState(false);
+  const [asked, forget] = useInstruction("new");
   const [cancelling, setCancelling] = useState<PurchaseOrder | null>(null);
+
+  /* The "New" menu opens the form straight away. */
+  useEffect(() => {
+    if (asked !== "order") return;
+    forget();
+    if (canManage) setRaising(true);
+  }, [asked, forget, canManage]);
 
   const orders = useQuery({
     queryKey: ["purchases", "orders", state],
@@ -90,7 +101,6 @@ export function PurchaseOrders({
     <div className="stack gap-5">
       <Card
         title={`${orders.data?.length ?? 0} purchase orders`}
-        subtitle="Numbered at issue, so a draft that is discarded leaves no gap."
         actions={
           <div className="row gap-2">
             <Select
@@ -109,7 +119,7 @@ export function PurchaseOrders({
             </Select>
             {canManage ? (
               <Button tone="primary" onClick={() => setRaising(true)}>
-                Raise an order
+                New purchase order
               </Button>
             ) : null}
           </div>
@@ -122,8 +132,14 @@ export function PurchaseOrders({
           </div>
         ) : (orders.data ?? []).length === 0 ? (
           <EmptyState
-            title="No purchase orders yet."
-            detail="Raise one from an accepted sales order, or for replenishment."
+            title="No purchase orders yet"
+            action={
+              canManage ? (
+                <Button tone="primary" onClick={() => setRaising(true)}>
+                  New purchase order
+                </Button>
+              ) : null
+            }
           />
         ) : (
           <div className="table-frame">
@@ -285,7 +301,7 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
   const client = useQueryClient();
   const toast = useToast();
   const currency = useCurrency();
-  const [mode, setMode] = useState<"order" | "replenishment">("order");
+  const [chosenMode, setMode] = useState<"order" | "replenishment" | null>(null);
   const [salesOrderId, setSalesOrderId] = useState("");
   const [supplierId, setSupplierId] = useState("");
   const [lines, setLines] = useState<PurchaseLineInput[]>([
@@ -301,6 +317,12 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
     queryKey: ["parties", "suppliers"],
     queryFn: () => api.parties.search({ kind: "supplier", limit: 200 }),
   });
+  /* With no customer order to buy for, buying for stock is the only sensible start. */
+  const pending = (salesOrders.data ?? []).filter(
+    (item: SalesOrder) => item.state === "open" || item.state === "partially_fulfilled",
+  );
+  const mode =
+    chosenMode ?? (salesOrders.isSuccess && pending.length === 0 ? "replenishment" : "order");
   const suggestions = useQuery({
     queryKey: ["purchases", "suggest", salesOrderId],
     queryFn: () => api.purchases.suggest(salesOrderId),
@@ -339,8 +361,8 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
       toast.show(
         "success",
         raised.length === 1
-          ? "One purchase order raised in draft."
-          : `${raised.length} purchase orders raised in draft, one per supplier.`,
+          ? "Purchase order created as a draft."
+          : `${raised.length} draft purchase orders created, one per supplier.`,
       );
       void client.invalidateQueries({ queryKey: ["purchases"] });
       onClose();
@@ -350,9 +372,7 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
   const amend = (index: number, patch: Partial<PurchaseLineInput>) =>
     setLines((rows) => rows.map((row, position) => (position === index ? { ...row, ...patch } : row)));
 
-  const openOrders = (salesOrders.data ?? []).filter(
-    (item: SalesOrder) => item.state === "open" || item.state === "partially_fulfilled",
-  );
+  const openOrders = pending;
   const ready =
     mode === "order"
       ? Boolean(salesOrderId) && (suggestions.data ?? []).length > 0
@@ -361,7 +381,7 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog
       size="lg"
-      title="Raise a purchase order"
+      title="New purchase order"
       onClose={onClose}
       footer={
         <>
@@ -374,30 +394,28 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
             disabled={!ready}
           >
             {mode === "order" && (suggestions.data ?? []).length > 1
-              ? `Raise ${suggestions.data?.length} drafts`
-              : "Raise in draft"}
+              ? `Create ${suggestions.data?.length} drafts`
+              : "Create draft"}
           </Button>
         </>
       }
     >
       <div className="stack gap-4">
         {raise.isError ? <Alert tone="error" title={describe(raise.error).message} /> : null}
-        <Field label="Raise for">
-          {(id) => (
-            <Select
-              id={id}
-              value={mode}
-              onChange={(event) => setMode(event.target.value as "order" | "replenishment")}
-            >
-              <option value="order">A customer order, from the sources the quotation chose</option>
-              <option value="replenishment">Replenishment of the shelf</option>
-            </Select>
-          )}
-        </Field>
+        <RadioGroup
+          legend="Buying for"
+          inline
+          value={mode}
+          onChange={(next) => setMode(next)}
+          options={[
+            { value: "replenishment", label: "Stock" },
+            { value: "order", label: "A customer order" },
+          ]}
+        />
 
         {mode === "order" ? (
           <>
-            <Field label="Sales order" required hint="Only what is not yet procured is suggested.">
+            <Field label="Sales order" required>
               {(id) => (
                 <Select
                   id={id}
@@ -460,16 +478,25 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
                 </Select>
               )}
             </Field>
-            <p className="caption caption--strong">Lines</p>
+            <p className="caption caption--strong">Items</p>
             {lines.map((line, index) => (
               <div className="form-grid" key={index}>
-                <Field label={`Item ${index + 1}`}>
+                <Field label="Product" optional full>
+                  {() => (
+                    <ProductFinder
+                      label="Product"
+                      onSelect={(product) =>
+                        amend(index, { product_id: product.id, description: product.name })
+                      }
+                    />
+                  )}
+                </Field>
+                <Field label="Description" required>
                   {(id) => (
                     <TextInput
                       id={id}
                       value={line.description}
                       onChange={(event) => amend(index, { description: event.target.value })}
-                      placeholder="Reagent pack, 500 tests"
                     />
                   )}
                 </Field>
@@ -505,7 +532,7 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
                   setLines((rows) => [...rows, { description: "", quantity: "1", unit_cost: "0" }])
                 }
               >
-                Add a line
+                Add item
               </Button>
             </div>
             <Field label="Notes" optional>

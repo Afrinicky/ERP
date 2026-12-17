@@ -26,13 +26,7 @@ export const STATE_TONE: Record<string, Tone> = {
   superseded: "neutral",
 };
 
-export function SalesOverview({
-  onOpen,
-  onNewQuotation,
-}: {
-  onOpen: (view: string) => void;
-  onNewQuotation?: () => void;
-}) {
+export function SalesOverview({ onOpen }: { onOpen: (view: string) => void }) {
   const currency = useCurrency();
   const summary = useQuery({
     queryKey: ["sales", "summary"],
@@ -52,22 +46,11 @@ export function SalesOverview({
 
   return (
     <div className="stack gap-6">
-      {onNewQuotation ? (
-        <div className="row row--end">
-          <Button tone="primary" size="transactional" onClick={onNewQuotation}>
-            New quotation
-          </Button>
-        </div>
-      ) : null}
-
       {figures.awaiting_approval > 0 ? (
         <Alert
           tone="warning"
-          title={`${figures.awaiting_approval} quotation(s) are waiting for approval`}
-        >
-          A quotation whose discount exceeds the author’s limit cannot be issued
-          until someone with the authority has approved it.
-        </Alert>
+          title={`${figures.awaiting_approval} quotation(s) waiting for approval`}
+        />
       ) : null}
 
       <div className="measure-grid">
@@ -108,7 +91,6 @@ export function SalesOverview({
 
       <Card
         title="Issued and awaiting an answer"
-        subtitle="These are the ones to chase."
         actions={
           <Button
             tone="plain"
@@ -179,7 +161,6 @@ export function SalesOverview({
 
       <Card
         title="Where quotations stand"
-        subtitle="Every quotation on the system, by state."
       >
         {Object.entries(counts).length === 0 ? (
           <EmptyState title="No quotation has been raised yet." />

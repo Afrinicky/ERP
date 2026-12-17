@@ -60,7 +60,6 @@ export function Profitability() {
       </div>
       <Card
         title="Contribution"
-        subtitle="Revenue less the actual cost of the goods and the commission earned."
         actions={<StatusChip tone="info">{data?.basis_label ?? "Actual, posted"}</StatusChip>}
         flush
       >

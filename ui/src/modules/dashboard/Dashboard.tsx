@@ -1,223 +1,270 @@
 /**
- * The operating dashboard: outstanding items, and the tasks that advance them.
+ * Home: the day's starting point.
  *
- * Each task links directly to the screen that performs it. Each outstanding count is
+ * Three things, in the order a newcomer needs them: the common actions, a short
+ * checklist that sets the business up, and what is waiting to be done. Each count is
  * the length of a list a service returns; no amount is computed here.
  */
 
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 
 import { api } from '@/api/client';
-import type { HealthState } from '@/api/types';
-import {
-  Card,
-  EmptyState,
-  SectionHeader,
-  Skeleton,
-  StatusChip,
-  type Tone,
-} from '@/components/primitives';
-import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
+import { Card, EmptyState, Skeleton, type Tone } from '@/components/primitives';
+import { Icons, type IconName } from '@/components/icons';
+import { WorkSurface } from '@/components/shell';
 import { addressAs, dateTime, humanise } from '@/lib/format';
 import { useSession } from '@/lib/session';
 
-const TONE: Record<HealthState, Tone> = {
-  ok: 'ok',
-  degraded: 'warning',
-  failed: 'error',
-  unavailable: 'neutral',
-};
+/* ================================================================ actions */
 
-const STATE_LABEL: Record<HealthState, string> = {
-  ok: 'Operational',
-  degraded: 'Attention required',
-  failed: 'Failed',
-  unavailable: 'Unavailable',
-};
-
-/** A task, and the permission required to perform it. */
-interface Task {
+interface Action {
   to: string;
   label: string;
-  detail: string;
-  permission?: string;
+  icon: IconName;
+  permission: string;
 }
 
-const SALES: Task[] = [
-  {
-    to: '/sales?new=quotation',
-    label: 'Prepare a quotation',
-    detail: 'Price an offer and save it for issue.',
-    permission: 'quotation.manage',
-  },
-  {
-    to: '/register',
-    label: 'Record a counter sale',
-    detail: 'Direct sale with payment taken at the counter.',
-    permission: 'pos.operate',
-  },
-  {
-    to: '/sales?tab=quotations',
-    label: 'Issue a quotation or pro forma',
-    detail: 'Send an offer, or render it as a pro forma invoice.',
-    permission: 'quotation.view',
-  },
-  {
-    to: '/sales?tab=orders',
-    label: 'Convert an offer to an order',
-    detail: 'Record acceptance and begin fulfilment.',
-    permission: 'sales_order.manage',
-  },
+const ACTIONS: Action[] = [
+  { to: '/sales?new=quotation', label: 'New quotation', icon: 'sales', permission: 'quotation.manage' },
+  { to: '/register', label: 'Counter sale', icon: 'register', permission: 'pos.operate' },
+  { to: '/purchases?new=order', label: 'New purchase order', icon: 'purchases', permission: 'purchase_order.manage' },
+  { to: '/purchases?tab=receipts', label: 'Receive goods', icon: 'receive', permission: 'goods_receipt.manage' },
+  { to: '/products?new=product', label: 'Add product', icon: 'products', permission: 'product.manage' },
+  { to: '/parties?new=customer', label: 'Add customer', icon: 'parties', permission: 'customer.manage' },
 ];
 
-const OPERATIONS: Task[] = [
-  {
-    to: '/products?new=product',
-    label: 'Register a product',
-    detail: 'Add an item to the catalogue.',
-    permission: 'product.manage',
-  },
-  {
-    to: '/inventory',
-    label: 'Record or adjust stock',
-    detail: 'Opening balances, adjustments and corrections.',
-    permission: 'stock.adjust',
-  },
-  {
-    to: '/inventory?tab=assembly',
-    label: 'Assemble an order',
-    detail: 'Reserve and stage stock for dispatch.',
-    permission: 'stock.view',
-  },
-  {
-    to: '/dispatch',
-    label: 'Dispatch and issue a waybill',
-    detail: 'Release a consignment and render its waybill.',
-    permission: 'dispatch.manage',
-  },
-];
-
-const FINANCE: Task[] = [
-  {
-    to: '/finance?tab=receivables',
-    label: 'Raise an invoice',
-    detail: 'Bill an order, on delivery or in advance.',
-    permission: 'sales_invoice.issue',
-  },
-  {
-    to: '/finance?tab=receivables',
-    label: 'Record a receipt',
-    detail: 'Allocate payment against outstanding invoices.',
-    permission: 'receipt.manage',
-  },
-  {
-    to: '/purchases',
-    label: 'Raise a purchase order',
-    detail: 'Order from a supplier and receive against it.',
-    permission: 'purchase_order.manage',
-  },
-  {
-    to: '/documents',
-    label: 'Retrieve an issued document',
-    detail: 'Quotations, invoices, receipts and waybills.',
-    permission: 'document.view',
-  },
-];
+function greeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
 
 export function Dashboard() {
-  const { actor, business, can } = useSession();
-
-  const permitted = (tasks: Task[]) =>
-    tasks.filter((task) => !task.permission || can(task.permission));
+  const { actor, can } = useSession();
+  const actions = ACTIONS.filter((action) => can(action.permission));
+  const today = new Date().toLocaleDateString(undefined, {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
 
   return (
     <>
-      <ContextBar
-        trail={['Dashboard']}
-        actions={
-          can('business.view') ? (
-            <Link to="/settings" className="button button--secondary button--compact">
-              Settings
-            </Link>
-          ) : null
-        }
-      />
       <WorkSurface>
-        <PageHeading
-          title={`Good day, ${addressAs(actor?.full_name)}`}
-          detail={business?.name ?? ''}
-        />
+        <header className="home-heading">
+          <h1 className="page-heading__title">
+            {greeting()}, {addressAs(actor?.full_name)}
+          </h1>
+          <p className="home-heading__date">{today}</p>
+        </header>
 
-        <Attention />
+        {actions.length > 0 ? (
+          <nav className="launcher" aria-label="Quick actions">
+            {actions.map((action) => {
+              const Icon = Icons[action.icon];
+              return (
+                <Link key={action.to} to={action.to} className="launcher__item">
+                  <span className="launcher__icon">
+                    <Icon />
+                  </span>
+                  <span className="launcher__label">{action.label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+        ) : null}
 
-        <TaskGroup title="Sales" detail="Quotations, counter sales and orders." tasks={permitted(SALES)} />
-        <TaskGroup
-          title="Products and inventory"
-          detail="The catalogue, stock held, and fulfilment."
-          tasks={permitted(OPERATIONS)}
-        />
-        <TaskGroup
-          title="Finance and documents"
-          detail="Billing, collection, procurement and issued documents."
-          tasks={permitted(FINANCE)}
-        />
-
-        {can('health.view') ? <Platform /> : null}
-        {can('audit.view') ? <RecentActivity /> : null}
+        <div className="home-columns">
+          <div className="stack gap-5">
+            <GettingStarted />
+            <ToDo />
+          </div>
+          {can('audit.view') ? <RecentActivity /> : null}
+        </div>
       </WorkSurface>
     </>
   );
 }
 
-/* ================================================================= the tasks */
+/* ======================================================== getting started */
 
-function TaskGroup({ title, detail, tasks }: { title: string; detail: string; tasks: Task[] }) {
-  if (tasks.length === 0) return null;
+const SETUP_KEY = 'nickland.getting-started';
+
+interface Step {
+  key: string;
+  label: string;
+  to: string;
+  action: string;
+  done: boolean;
+  permission: string;
+}
+
+/** A first-day checklist. It ticks itself from the records and leaves once complete. */
+function GettingStarted() {
+  const { can } = useSession();
+  const [hidden, setHidden] = useState(() => {
+    try {
+      return window.localStorage.getItem(SETUP_KEY) === 'hidden';
+    } catch {
+      return false;
+    }
+  });
+
+  const products = useQuery({
+    queryKey: ['home', 'products'],
+    queryFn: () => api.catalogue.search({ limit: 1 }),
+    enabled: !hidden && can('product.view'),
+  });
+  const customers = useQuery({
+    queryKey: ['home', 'customers'],
+    queryFn: () => api.parties.search({ kind: 'customer', limit: 1 }),
+    enabled: !hidden && can('customer.view'),
+  });
+  const suppliers = useQuery({
+    queryKey: ['home', 'suppliers'],
+    queryFn: () => api.parties.search({ kind: 'supplier', limit: 1 }),
+    enabled: !hidden && can('supplier.view'),
+  });
+  const stock = useQuery({
+    queryKey: ['home', 'stock'],
+    queryFn: () => api.inventory.positions(),
+    enabled: !hidden && can('stock.view'),
+  });
+  const sales = useQuery({
+    queryKey: ['quotations', 'summary'],
+    queryFn: () => api.quotations.summary(),
+    enabled: !hidden && can('quotation.view'),
+  });
+
+  if (hidden) return null;
+  const loading = [products, customers, suppliers, stock, sales].some((query) => query.isLoading);
+  if (loading) return null;
+
+  const quoted = Object.values(sales.data?.counts ?? {}).some((count) => count > 0);
+  const steps: Step[] = [
+    {
+      key: 'product',
+      label: 'Add your first product',
+      to: '/products?new=product',
+      action: 'Add product',
+      done: (products.data?.total ?? 0) > 0,
+      permission: 'product.manage',
+    },
+    {
+      key: 'customer',
+      label: 'Add a customer',
+      to: '/parties?new=customer',
+      action: 'Add customer',
+      done: (customers.data?.total ?? 0) > 0,
+      permission: 'customer.manage',
+    },
+    {
+      key: 'supplier',
+      label: 'Add a supplier',
+      to: '/parties?new=supplier',
+      action: 'Add supplier',
+      done: (suppliers.data?.total ?? 0) > 0,
+      permission: 'supplier.manage',
+    },
+    {
+      key: 'stock',
+      label: 'Add the stock you hold',
+      to: '/inventory?new=opening',
+      action: 'Add stock',
+      done: (stock.data ?? []).length > 0,
+      permission: 'stock.adjust',
+    },
+    {
+      key: 'quotation',
+      label: 'Send your first quotation',
+      to: '/sales?new=quotation',
+      action: 'New quotation',
+      done: quoted,
+      permission: 'quotation.manage',
+    },
+  ].filter((step) => can(step.permission));
+
+  const complete = steps.filter((step) => step.done).length;
+  if (steps.length === 0 || complete === steps.length) return null;
+  const next = steps.find((step) => !step.done);
+
+  const dismiss = () => {
+    setHidden(true);
+    try {
+      window.localStorage.setItem(SETUP_KEY, 'hidden');
+    } catch {
+      // Hidden for this visit only.
+    }
+  };
+
   return (
-    <div className="stack gap-4">
-      <SectionHeader title={title} detail={detail} />
-      <div className="tasks">
-        {tasks.map((task) => (
-          <Link key={`${task.to}${task.label}`} to={task.to} className="task">
-            <span className="task__label">{task.label}</span>
-            <span className="task__detail">{task.detail}</span>
-          </Link>
-        ))}
+    <section className="checklist" aria-labelledby="checklist-title">
+      <header className="checklist__head">
+        <h2 id="checklist-title" className="checklist__title">
+          Get started
+        </h2>
+        <span className="checklist__count">
+          {complete} of {steps.length} done
+        </span>
+        <button type="button" className="checklist__dismiss" onClick={dismiss}>
+          Hide
+        </button>
+      </header>
+      <div
+        className="checklist__progress"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={steps.length}
+        aria-valuenow={complete}
+        aria-label="Setup progress"
+      >
+        <span style={{ transform: `scaleX(${complete / steps.length})` }} />
       </div>
-    </div>
+      <ol className="checklist__steps">
+        {steps.map((step) => (
+          <li
+            key={step.key}
+            className="checklist__step"
+            data-done={step.done || undefined}
+            data-next={step === next || undefined}
+          >
+            <span className="checklist__mark" aria-hidden="true">
+              {step.done ? <Icons.check /> : null}
+            </span>
+            <span className="checklist__label">
+              {step.label}
+              {step.done ? <span className="visually-hidden"> (done)</span> : null}
+            </span>
+            {!step.done ? (
+              <Link
+                to={step.to}
+                className={`button button--compact ${step === next ? 'button--primary' : 'button--secondary'}`}
+              >
+                {step.action}
+              </Link>
+            ) : null}
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 
-/* =============================================================== the queues */
+/* ================================================================== to do */
 
-function Queue({
-  label,
-  count,
-  detail,
-  to,
-  tone,
-}: {
+interface Queue {
   label: string;
   count: number;
-  detail: string;
   to: string;
   tone: Tone;
-}) {
-  if (count === 0) return null;
-  return (
-    <Link to={to} className="queue">
-      <StatusChip tone={tone}>{count}</StatusChip>
-      <span className="queue__text">
-        <span className="queue__label">{label}</span>
-        <span className="queue__detail">{detail}</span>
-      </span>
-    </Link>
-  );
 }
 
 /** Outstanding work. A queue holding nothing is not shown. */
-function Attention() {
+function ToDo() {
   const { can } = useSession();
 
   const sales = useQuery({
@@ -225,19 +272,16 @@ function Attention() {
     queryFn: () => api.quotations.summary(),
     enabled: can('quotation.view'),
   });
-
   const orders = useQuery({
     queryKey: ['orders', 'open'],
     queryFn: () => api.orders.list(undefined, 100),
     enabled: can('sales_order.manage'),
   });
-
   const low = useQuery({
     queryKey: ['inventory', 'low-stock'],
     queryFn: () => api.inventory.lowStock(),
     enabled: can('stock.view'),
   });
-
   const invoices = useQuery({
     queryKey: ['receivables', 'open'],
     queryFn: () => api.receivables.invoices({ open_only: true }),
@@ -250,193 +294,94 @@ function Attention() {
   );
   const loading = sales.isLoading || orders.isLoading || low.isLoading || invoices.isLoading;
 
-  const queues = [
-    {
-      label: 'Quotations awaiting approval',
-      count: sales.data?.awaiting_approval ?? 0,
-      detail: 'A discount or margin exceeds its limit.',
-      to: '/sales?tab=quotations',
-      tone: 'warning' as Tone,
-    },
-    {
-      label: 'Quotations in draft',
-      count: counts['draft'] ?? 0,
-      detail: 'Prepared but not yet issued.',
-      to: '/sales?tab=quotations',
-      tone: 'neutral' as Tone,
-    },
-    {
-      label: 'Quotations issued',
-      count: counts['issued'] ?? 0,
-      detail: 'Awaiting the customer’s decision.',
-      to: '/sales?tab=quotations',
-      tone: 'info' as Tone,
-    },
-    {
-      label: 'Requests not yet quoted',
-      count: sales.data?.open_requests ?? 0,
-      detail: 'Enquiries received and not yet priced.',
-      to: '/sales?tab=requests',
-      tone: 'warning' as Tone,
-    },
-    {
-      label: 'Orders in fulfilment',
-      count: inProgress.length,
-      detail: 'Accepted and not yet complete.',
-      to: '/sales?tab=orders',
-      tone: 'info' as Tone,
-    },
-    {
-      label: 'Items at or below reorder level',
-      count: low.data?.length ?? 0,
-      detail: 'Replenishment required.',
-      to: '/inventory',
-      tone: 'warning' as Tone,
-    },
-    {
-      label: 'Invoices outstanding',
-      count: invoices.data?.length ?? 0,
-      detail: 'Amounts due from customers.',
-      to: '/finance?tab=receivables',
-      tone: 'warning' as Tone,
-    },
-  ].filter((queue) => queue.count > 0);
+  const all: Queue[] = [
+    { label: 'Quotations to approve', count: sales.data?.awaiting_approval ?? 0, to: '/sales?tab=quotations', tone: 'warning' },
+    { label: 'Requests to quote', count: sales.data?.open_requests ?? 0, to: '/sales?tab=requests', tone: 'warning' },
+    { label: 'Draft quotations to send', count: counts['draft'] ?? 0, to: '/sales?tab=quotations', tone: 'neutral' },
+    { label: 'Quotations awaiting the customer', count: counts['issued'] ?? 0, to: '/sales?tab=quotations', tone: 'info' },
+    { label: 'Orders to fulfil', count: inProgress.length, to: '/sales?tab=orders', tone: 'info' },
+    { label: 'Products to reorder', count: low.data?.length ?? 0, to: '/inventory', tone: 'warning' },
+    { label: 'Invoices to collect', count: invoices.data?.length ?? 0, to: '/finance?tab=receivables', tone: 'warning' },
+  ];
+  const queues = all.filter((queue) => queue.count > 0);
 
   return (
-    <div className="stack gap-4">
-      <SectionHeader title="Requires attention" detail="Drawn from the records." />
+    <Card title="To do" flush>
       {loading ? (
-        <Card flush>
-          <div style={{ padding: 'var(--space-5)' }}>
-            <Skeleton rows={3} height={18} />
-          </div>
-        </Card>
-      ) : queues.length === 0 ? (
-        <Card>
-          <p className="muted">Nothing is outstanding.</p>
-        </Card>
-      ) : (
-        <div className="queues">
-          {queues.map((queue) => (
-            <Queue key={queue.label} {...queue} />
-          ))}
+        <div className="card__pad">
+          <Skeleton rows={3} height={18} />
         </div>
-      )}
-    </div>
-  );
-}
-
-function Platform() {
-  const health = useQuery({
-    queryKey: ['health', 'detail'],
-    queryFn: api.platform.healthDetail,
-    refetchInterval: 60_000,
-  });
-
-  const unwell = health.data && health.data.state !== 'ok';
-  if (health.isLoading || !health.data) return null;
-
-  return (
-    <div className="stack gap-4">
-      <SectionHeader
-        title="Platform state"
-        detail="Service, database, storage, network, backup and background work."
-        actions={
-          <StatusChip tone={TONE[health.data.state]}>{STATE_LABEL[health.data.state]}</StatusChip>
-        }
-      />
-      {unwell ? (
-        <Card flush>
-          <div className="table-frame">
-            <table className="table table--compact">
-              <thead>
-                <tr>
-                  <th style={{ width: '22%' }}>Check</th>
-                  <th style={{ width: '14%' }}>State</th>
-                  <th>Detail</th>
-                </tr>
-              </thead>
-              <tbody>
-                {health.data.checks
-                  .filter((check) => check.state !== 'ok')
-                  .map((check) => (
-                    <tr key={check.name}>
-                      <td>{check.name}</td>
-                      <td>
-                        <StatusChip tone={TONE[check.state]}>{STATE_LABEL[check.state]}</StatusChip>
-                      </td>
-                      <td className="table__cell--wrap muted">{check.detail}</td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
+      ) : queues.length === 0 ? (
+        <p className="todo__clear">
+          <span className="todo__clear-mark" aria-hidden="true">
+            <Icons.check />
+          </span>
+          All caught up
+        </p>
       ) : (
-        <Card>
-          <p className="muted">
-            All checks passed. <Link to="/settings">Settings</Link> holds the detail and backups.
-          </p>
-        </Card>
+        <ul className="todo">
+          {queues.map((queue) => (
+            <li key={queue.label}>
+              <Link to={queue.to} className="todo__item">
+                <span className={`todo__count todo__count--${queue.tone}`}>{queue.count}</span>
+                <span className="todo__label">{queue.label}</span>
+                <span className="todo__chevron" aria-hidden="true">
+                  <Icons.chevronRight />
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
       )}
-    </div>
+    </Card>
   );
 }
+
+/* ======================================================= recent activity */
 
 function RecentActivity() {
   const audit = useQuery({
     queryKey: ['audit', 'recent'],
-    queryFn: () => api.platform.audit({ limit: 8 }),
+    queryFn: () => api.platform.audit({ limit: 40 }),
   });
+  /* Signing in and out is the trail's business, not the day's work. */
+  const events = (audit.data?.items ?? [])
+    .filter((event) => !/sign_?(in|out)|session/i.test(event.action))
+    .slice(0, 8);
 
   return (
-    <div className="stack gap-4">
-      <SectionHeader
-        title="Recent activity"
-        detail="Drawn from the audit trail, which is append-only."
-        actions={
-          <Link to="/settings/audit" className="button button--plain button--compact">
-            View the full trail
-          </Link>
-        }
-      />
-      <Card flush>
-        {audit.isLoading ? (
-          <div style={{ padding: 'var(--space-5)' }}>
-            <Skeleton rows={5} height={16} />
-          </div>
-        ) : audit.data && audit.data.items.length > 0 ? (
-          <div className="table-frame">
-            <table className="table table--compact">
-              <thead>
-                <tr>
-                  <th style={{ width: '18%' }}>When</th>
-                  <th style={{ width: '16%' }}>Who</th>
-                  <th style={{ width: '24%' }}>Action</th>
-                  <th>Record</th>
-                </tr>
-              </thead>
-              <tbody>
-                {audit.data.items.map((event) => (
-                  <tr key={event.id}>
-                    <td className="muted">{dateTime(event.occurred_at)}</td>
-                    <td>{event.actor_username ?? <span className="muted">System</span>}</td>
-                    <td>{humanise(event.action)}</td>
-                    <td className="table__cell--wrap">
-                      {event.entity_label ?? humanise(event.entity_type)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <EmptyState
-            title="No activity recorded"
-            detail="Entries appear here as records are created and amended."
-          />
-        )}
-      </Card>
-    </div>
+    <Card
+      title="Recent activity"
+      actions={
+        <Link to="/settings/audit" className="button button--plain button--compact">
+          View all
+        </Link>
+      }
+      flush
+    >
+      {audit.isLoading ? (
+        <div className="card__pad">
+          <Skeleton rows={5} height={16} />
+        </div>
+      ) : events.length > 0 ? (
+        <ul className="activity">
+          {events.map((event) => (
+            <li key={event.id} className="activity__item">
+              <span className="activity__what">
+                {humanise(event.action)}
+                <span className="activity__record">
+                  {event.entity_label ?? humanise(event.entity_type)}
+                </span>
+              </span>
+              <span className="activity__when">
+                {event.actor_username ?? 'System'} · {dateTime(event.occurred_at)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <EmptyState title="No activity yet" />
+      )}
+    </Card>
   );
 }

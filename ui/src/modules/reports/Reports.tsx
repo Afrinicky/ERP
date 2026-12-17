@@ -18,13 +18,6 @@ import { Schedules } from "./Schedules";
 
 type View = "reports" | "saved" | "inbox" | "schedules" | "close";
 
-const DETAIL: Record<View, string> = {
-  reports: "Every figure states its period, currency and basis, and exports exactly as shown.",
-  saved: "Reports kept as they were generated, with the notes written beneath them.",
-  inbox: "Scheduled reports delivered to you.",
-  schedules: "Reports generated on a cadence and delivered to the people named.",
-  close: "Month-end close: the checks, the confirmations and the lock.",
-};
 
 export function Reports() {
   const { can } = useSession();
@@ -44,7 +37,7 @@ export function Reports() {
     <>
       <ContextBar trail={["Reports", current.label.replace(/ \(\d+\)$/, "")]} />
       <WorkSurface>
-        <PageHeading title="Reports" detail={DETAIL[view]} />
+        <PageHeading title="Reports" />
         <Tabs items={items} active={view} onChange={setView} />
         {view === "reports" ? <Runner /> : null}
         {view === "saved" ? <Saved /> : null}

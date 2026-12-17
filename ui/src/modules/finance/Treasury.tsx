@@ -51,7 +51,6 @@ export function Treasury() {
     <div className="stack gap-6">
       <Card
         title="Accounts"
-        subtitle="Each has its own ledger account, so each has its own balance and cashbook."
         actions={
           <>
             {can("transfer.manage") ? (
@@ -113,7 +112,7 @@ export function Treasury() {
         )}
       </Card>
 
-      <Card title="Movements" subtitle="Transfers, charges, interest and adjustments." flush>
+      <Card title="Movements" flush>
         {(movements.data ?? []).length === 0 ? (
           <EmptyState title="No money has been moved between accounts." />
         ) : (

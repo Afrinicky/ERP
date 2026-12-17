@@ -126,8 +126,8 @@ export function Designer() {
   if (!canManage) {
     return (
       <EmptyState
-        title="Designing templates requires the template permission."
-        detail="Ask an administrator to grant it, or ask them to make the change."
+        title="You cannot edit templates"
+        detail="Ask an administrator."
       />
     );
   }

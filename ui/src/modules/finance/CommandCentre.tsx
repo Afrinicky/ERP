@@ -242,7 +242,6 @@ export function CommandCentre() {
 
       <Card
         title="Revenue"
-        subtitle="Net of discount, from invoices and register sales in the period."
         flush
       >
         <div className="command__dimensions">

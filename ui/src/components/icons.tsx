@@ -168,6 +168,56 @@ export const Icons = {
       <circle cx="15" cy="18" r="1.2" />
     </Glyph>
   ),
+  chevronDown: () => (
+    <Glyph width="16" height="16">
+      <path d="M6 9l6 6 6-6" />
+    </Glyph>
+  ),
+  chevronRight: () => (
+    <Glyph width="16" height="16">
+      <path d="M9 6l6 6-6 6" />
+    </Glyph>
+  ),
+  back: () => (
+    <Glyph width="16" height="16">
+      <path d="M19 12H5M11 6l-6 6 6 6" />
+    </Glyph>
+  ),
+  check: () => (
+    <Glyph width="14" height="14" strokeWidth="2.2">
+      <path d="M5 12.5l4.5 4.5L19 7.5" />
+    </Glyph>
+  ),
+  info: () => (
+    <Glyph width="14" height="14">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5.5M12 7.6v.01" />
+    </Glyph>
+  ),
+  signOut: () => (
+    <Glyph width="16" height="16">
+      <path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10" />
+    </Glyph>
+  ),
+  more: () => (
+    <Glyph>
+      <circle cx="5" cy="12" r="1.3" />
+      <circle cx="12" cy="12" r="1.3" />
+      <circle cx="19" cy="12" r="1.3" />
+    </Glyph>
+  ),
+  receive: () => (
+    <Glyph>
+      <path d="M12 3v11M7.5 9.5 12 14l4.5-4.5" />
+      <path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" />
+    </Glyph>
+  ),
+  expense: () => (
+    <Glyph>
+      <rect x="3" y="6" width="18" height="13" rx="1.5" />
+      <path d="M3 10h18M7 15h4" />
+    </Glyph>
+  ),
 };
 
 export type IconName = keyof typeof Icons;

@@ -412,7 +412,6 @@ function PlanEditor({
   return (
     <Card
       title="Plan"
-      subtitle="One line for each account or category, column by column."
       actions={
         canEdit ? (
           <div className="row gap-2">

@@ -75,10 +75,7 @@ export function Affiliates() {
     <>
       <ContextBar trail={["Affiliates", "Commission register"]} />
       <WorkSurface>
-        <PageHeading
-          title="Affiliates"
-          detail="What referrers have earned, what is owed to them, and what has been settled."
-        />
+        <PageHeading title="Affiliates" />
 
         <div className="stack gap-6">
           {totals.isPending ? (
@@ -88,29 +85,28 @@ export function Affiliates() {
               <Measure
                 label="Owed"
                 value={money(totals.data.outstanding, currency)}
-                period="Approved or payable, less what has been settled"
+                period="Approved, not yet paid"
               />
               <Measure
                 label="Payable now"
                 value={money(totals.data.payable, currency)}
-                period="The customer has paid; the referrer has not"
+                period="Customer has paid"
               />
               <Measure
                 label="Awaiting approval"
                 value={money(totals.data.accrued, currency)}
-                period="Accrued but not yet reviewed"
+                period="Not yet reviewed"
               />
               <Measure
                 label="Settled"
                 value={money(totals.data.settled, currency)}
-                period="Paid to referrers to date"
+                period="Paid to date"
               />
             </div>
           ) : null}
 
           <Card
             title="Commission register"
-            subtitle="One entitlement per quotation line within a referrer’s arrangement."
             actions={
               <Select
                 aria-label="Filter by state"
@@ -133,8 +129,7 @@ export function Affiliates() {
               </div>
             ) : (register.data ?? []).length === 0 ? (
               <EmptyState
-                title="No commission has accrued."
-                detail="An entitlement arises when a sale is raised against a quotation carrying a referrer."
+                title="No commission yet"
               />
             ) : (
               <div className="table-frame">

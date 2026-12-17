@@ -99,8 +99,7 @@ function Categories() {
         <Skeleton rows={4} />
       ) : (categories.data ?? []).length === 0 ? (
         <EmptyState
-          title="No category recorded"
-          detail="Categories group the catalogue, and a margin policy or a tax default can be set against one."
+          title="No categories yet"
         />
       ) : (
         <div className="table-frame" style={{ border: '1px solid var(--colour-border-default)' }}>

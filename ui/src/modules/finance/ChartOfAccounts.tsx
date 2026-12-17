@@ -127,8 +127,7 @@ export function ChartOfAccounts({
       ) : byGroup.length === 0 ? (
         <Card>
           <EmptyState
-            title="No account matches."
-            detail="Clear the search, or widen the classification."
+            title="No matches"
           />
         </Card>
       ) : (
@@ -378,8 +377,7 @@ function AccountLedgerDialog({ account, onClose }: { account: Account; onClose: 
         <Skeleton rows={8} />
       ) : !ledger.data || ledger.data.movements.length === 0 ? (
         <EmptyState
-          title="Nothing has been posted to this account."
-          detail="It will show every entry against it, with a running balance."
+          title="No entries yet"
         />
       ) : (
         <div className="stack gap-4">

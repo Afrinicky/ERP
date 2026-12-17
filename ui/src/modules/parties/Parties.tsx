@@ -5,7 +5,7 @@
  * record rather than three separate registers.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
@@ -17,6 +17,7 @@ import {
   Checkbox,
   ConfirmDialog,
   Dialog,
+  Disclosure,
   EmptyState,
   Field,
   SectionHeader,
@@ -33,11 +34,19 @@ import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { describe, fieldError } from '@/lib/errors';
 import { money } from '@/lib/format';
 import { useCurrency, useSession } from '@/lib/session';
+import { useInstruction } from '@/lib/view';
 
 type Scope = 'all' | 'customer' | 'supplier' | 'affiliate';
+type Role = Exclude<Scope, 'all'>;
+
+const ROLE_NAME: Record<Role, string> = {
+  customer: 'customer',
+  supplier: 'supplier',
+  affiliate: 'affiliate',
+};
 
 const SCOPES: { id: Scope; label: string }[] = [
-  { id: 'all', label: 'Everyone' },
+  { id: 'all', label: 'All' },
   { id: 'customer', label: 'Customers' },
   { id: 'supplier', label: 'Suppliers' },
   { id: 'affiliate', label: 'Affiliates' },
@@ -72,9 +81,24 @@ export function Parties() {
   const [term, setTerm] = useState('');
   const [includeInactive, setIncludeInactive] = useState(false);
   const [offset, setOffset] = useState(0);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<Role | null>(null);
   const [selected, setSelected] = useState<Party | null>(null);
   const limit = 50;
+
+  /* The "New" menu and the search open a form or a record straight away. */
+  const [asked, forgetAsked] = useInstruction('new');
+  const [opening, forgetOpening] = useInstruction('open');
+  useEffect(() => {
+    if (asked !== 'customer' && asked !== 'supplier') return;
+    forgetAsked();
+    setScope(asked);
+    setCreating(asked);
+  }, [asked, forgetAsked]);
+  useEffect(() => {
+    if (!opening) return;
+    forgetOpening();
+    void api.parties.read(opening).then(setSelected, () => undefined);
+  }, [opening, forgetOpening]);
 
   const parties = useQuery({
     queryKey: ['parties', scope, term, includeInactive, offset],
@@ -92,24 +116,24 @@ export function Parties() {
   const shown = parties.data?.items.length ?? 0;
   const mayAdd =
     can('customer.manage') || can('supplier.manage') || can('affiliate.manage');
+  /* The button names what the current tab holds. */
+  const adding: Role = scope === 'all' ? 'customer' : scope;
+  const addLabel = `Add ${ROLE_NAME[adding]}`;
 
   return (
     <>
       <ContextBar
-        trail={['Customers and Suppliers']}
+        trail={['Customers & suppliers']}
         actions={
           mayAdd ? (
-            <Button tone="primary" size="compact" onClick={() => setCreating(true)}>
-              Add party
+            <Button tone="primary" size="compact" onClick={() => setCreating(adding)}>
+              {addLabel}
             </Button>
           ) : null
         }
       />
       <WorkSurface>
-        <PageHeading
-          title="Customers and Suppliers"
-          detail="One organisation may be a customer, a supplier and an affiliate at once, so each is held as one record carrying its roles."
-        />
+        <PageHeading title="Customers & suppliers" />
 
         <Tabs
           items={SCOPES}
@@ -122,12 +146,12 @@ export function Parties() {
 
         <Card>
           <div className="form-grid">
-            <Field label="Search" hint="Name, code, tax identifier, telephone or contact.">
+            <Field label="Search">
               {() => (
                 <SearchField
-                  label="Search parties"
+                  label="Search customers and suppliers"
                   value={term}
-                  placeholder="Enter name, code or tax identifier"
+                  placeholder="Name, code, telephone or tax number"
                   onChange={(value) => {
                     setTerm(value);
                     setOffset(0);
@@ -137,7 +161,7 @@ export function Parties() {
             </Field>
             <div style={{ alignSelf: 'end', paddingBottom: 'var(--space-2)' }}>
               <Checkbox
-                label="Include withdrawn parties"
+                label="Show withdrawn"
                 checked={includeInactive}
                 onChange={(value) => {
                   setIncludeInactive(value);
@@ -149,7 +173,13 @@ export function Parties() {
         </Card>
 
         <Card
-          title={`${total.toLocaleString('en-GB')} ${total === 1 ? 'party' : 'parties'}`}
+          title={`${total.toLocaleString('en-GB')} ${
+            scope === 'all'
+              ? total === 1
+                ? 'record'
+                : 'records'
+              : `${ROLE_NAME[scope]}${total === 1 ? '' : 's'}`
+          }`}
           subtitle={shown > 0 ? `Showing ${offset + 1} to ${offset + shown}` : undefined}
           flush
           actions={
@@ -241,16 +271,11 @@ export function Parties() {
             </div>
           ) : (
             <EmptyState
-              title={term ? 'No party matches' : 'No parties recorded'}
-              detail={
-                term
-                  ? 'Adjust the search, or clear it to see everyone.'
-                  : 'Add a customer or supplier, or import them under Settings.'
-              }
+              title={term ? 'No matches' : `No ${scope === 'all' ? 'customers or suppliers' : `${ROLE_NAME[scope]}s`} yet`}
               action={
                 mayAdd && !term ? (
-                  <Button tone="primary" onClick={() => setCreating(true)}>
-                    Add party
+                  <Button tone="primary" onClick={() => setCreating(adding)}>
+                    {addLabel}
                   </Button>
                 ) : undefined
               }
@@ -258,7 +283,7 @@ export function Parties() {
           )}
         </Card>
 
-        {creating ? <PartyDialog onClose={() => setCreating(false)} /> : null}
+        {creating ? <PartyDialog role={creating} onClose={() => setCreating(null)} /> : null}
         {selected ? (
           <PartyDetail party={selected} onClose={() => setSelected(null)} />
         ) : null}
@@ -274,16 +299,16 @@ function CreditLimit({ party }: { party: Party }) {
   return <>{money(party.credit_limit, currency)}</>;
 }
 
-function PartyDialog({ onClose }: { onClose: () => void }) {
+function PartyDialog({ role, onClose }: { role: Role; onClose: () => void }) {
   const client = useQueryClient();
   const toast = useToast();
 
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [partyType, setPartyType] = useState('organisation');
-  const [isCustomer, setIsCustomer] = useState(true);
-  const [isSupplier, setIsSupplier] = useState(false);
-  const [isAffiliate, setIsAffiliate] = useState(false);
+  const [isCustomer, setIsCustomer] = useState(role === 'customer');
+  const [isSupplier, setIsSupplier] = useState(role === 'supplier');
+  const [isAffiliate, setIsAffiliate] = useState(role === 'affiliate');
   const [email, setEmail] = useState('');
   const [telephone, setTelephone] = useState('');
   const [taxIdentifier, setTaxIdentifier] = useState('');
@@ -318,18 +343,21 @@ function PartyDialog({ onClose }: { onClose: () => void }) {
       }),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['parties'] });
-      toast.show('success', 'Party added.');
+      toast.show('success', `${name.trim()} added.`);
       onClose();
     },
     onError: setError,
   });
 
   const takesDays = termKind !== 'immediate';
+  const folded = ['code', 'roles', 'days', 'credit_limit', 'tax_exemption_reference'].some(
+    (key) => fieldError(error, key),
+  );
   const ready = name.trim().length > 0 && (isCustomer || isSupplier || isAffiliate);
 
   return (
     <Dialog
-      title="Add party"
+      title={`New ${ROLE_NAME[role]}`}
       size="lg"
       onClose={onClose}
       footer={
@@ -343,7 +371,7 @@ function PartyDialog({ onClose }: { onClose: () => void }) {
             disabled={!ready}
             onClick={() => create.mutate()}
           >
-            Add party
+            {`Add ${ROLE_NAME[role]}`}
           </Button>
         </>
       }
@@ -351,77 +379,18 @@ function PartyDialog({ onClose }: { onClose: () => void }) {
       <div className="stack gap-4">
         {error ? <Alert tone="error">{describe(error).message}</Alert> : null}
 
-        <fieldset className="fieldset">
-          <legend className="fieldset__legend">Roles</legend>
-          {fieldError(error, 'roles') ? (
-            <span className="field__error">{fieldError(error, 'roles')}</span>
-          ) : null}
-          <div className="form-grid">
-            <Checkbox
-              label="Customer"
-              hint="Buys from the business."
-              checked={isCustomer}
-              onChange={setIsCustomer}
+        <Field label="Name" required error={fieldError(error, 'name')}>
+          {(id) => (
+            <TextInput
+              id={id}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              autoFocus
             />
-            <Checkbox
-              label="Supplier"
-              hint="The business buys from them."
-              checked={isSupplier}
-              onChange={setIsSupplier}
-            />
-            <Checkbox
-              label="Affiliate"
-              hint="Introduces customers and earns commission."
-              checked={isAffiliate}
-              onChange={setIsAffiliate}
-            />
-          </div>
-        </fieldset>
-
+          )}
+        </Field>
         <div className="form-grid form-grid--two">
-          <Field label="Name" required error={fieldError(error, 'name')}>
-            {(id) => (
-              <TextInput
-                id={id}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                autoFocus
-              />
-            )}
-          </Field>
-          <Field label="Code" optional hint="Derived from the name when left blank." error={fieldError(error, 'code')}>
-            {(id, describedBy) => (
-              <TextInput
-                id={id}
-                aria-describedby={describedBy}
-                value={code}
-                onChange={(event) => setCode(event.target.value.toUpperCase())}
-                spellCheck={false}
-              />
-            )}
-          </Field>
-          <Field label="Kind">
-            {(id) => (
-              <Select
-                id={id}
-                value={partyType}
-                onChange={(event) => setPartyType(event.target.value)}
-              >
-                <option value="organisation">Organisation</option>
-                <option value="individual">Individual</option>
-              </Select>
-            )}
-          </Field>
-          <Field label="Tax identification number" optional>
-            {(id) => (
-              <TextInput
-                id={id}
-                value={taxIdentifier}
-                onChange={(event) => setTaxIdentifier(event.target.value)}
-              />
-            )}
-          </Field>
-          <Field label="Electronic mail address" optional error={fieldError(error, 'email')}>
+          <Field label="Email" optional error={fieldError(error, 'email')}>
             {(id) => (
               <TextInput
                 id={id}
@@ -440,118 +409,175 @@ function PartyDialog({ onClose }: { onClose: () => void }) {
               />
             )}
           </Field>
-          <Field label="Primary contact" optional>
-            {(id) => (
-              <TextInput
-                id={id}
-                value={contactName}
-                onChange={(event) => setContactName(event.target.value)}
-              />
-            )}
-          </Field>
         </div>
 
-        <fieldset className="fieldset">
-          <legend className="fieldset__legend">Commercial terms</legend>
-          <div className="form-grid form-grid--two">
-            <Field label="Payment terms">
-              {(id) => (
-                <Select
-                  id={id}
-                  value={termKind}
-                  onChange={(event) => setTermKind(event.target.value)}
+        <Disclosure summary="More details" open={folded || undefined}>
+          <div className="stack gap-4">
+            <div className="form-grid form-grid--two">
+              <Field label="Contact person" optional>
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    value={contactName}
+                    onChange={(event) => setContactName(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label="Kind">
+                {(id) => (
+                  <Select
+                    id={id}
+                    value={partyType}
+                    onChange={(event) => setPartyType(event.target.value)}
+                  >
+                    <option value="organisation">Organisation</option>
+                    <option value="individual">Individual</option>
+                  </Select>
+                )}
+              </Field>
+              <Field label="Tax identification number" optional>
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    value={taxIdentifier}
+                    onChange={(event) => setTaxIdentifier(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label="Code" optional hint="Derived from the name when left blank." error={fieldError(error, 'code')}>
+                {(id, describedBy) => (
+                  <TextInput
+                    id={id}
+                    aria-describedby={describedBy}
+                    value={code}
+                    onChange={(event) => setCode(event.target.value.toUpperCase())}
+                    spellCheck={false}
+                  />
+                )}
+              </Field>
+            </div>
+          <fieldset className="fieldset">
+            <legend className="fieldset__legend">Type</legend>
+            {fieldError(error, 'roles') ? (
+              <span className="field__error">{fieldError(error, 'roles')}</span>
+            ) : null}
+            <div className="row gap-5 row--wrap">
+              <Checkbox
+                label="Customer"
+                checked={isCustomer}
+                onChange={setIsCustomer}
+              />
+              <Checkbox
+                label="Supplier"
+                checked={isSupplier}
+                onChange={setIsSupplier}
+              />
+              <Checkbox
+                label="Affiliate"
+                hint="Earns commission on referrals."
+                checked={isAffiliate}
+                onChange={setIsAffiliate}
+              />
+            </div>
+          </fieldset>
+          <fieldset className="fieldset">
+            <legend className="fieldset__legend">Payment and tax</legend>
+            <div className="form-grid form-grid--two">
+              <Field label="Payment terms">
+                {(id) => (
+                  <Select
+                    id={id}
+                    value={termKind}
+                    onChange={(event) => setTermKind(event.target.value)}
+                  >
+                    {TERM_KINDS.map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </Field>
+              {takesDays ? (
+                <Field
+                  label={termKind === 'day_of_month' ? 'Day of the month' : 'Days'}
+                  hint={termKind === 'day_of_month' ? '1 to 28' : undefined}
+                  error={fieldError(error, 'days')}
                 >
-                  {TERM_KINDS.map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
-            {takesDays ? (
+                  {(id, describedBy) => (
+                    <TextInput
+                      id={id}
+                      aria-describedby={describedBy}
+                      numeric
+                      value={termDays}
+                      onChange={(event) => setTermDays(event.target.value.replace(/\D/g, ''))}
+                    />
+                  )}
+                </Field>
+              ) : null}
               <Field
-                label={termKind === 'day_of_month' ? 'Day of the month' : 'Days'}
-                hint={
-                  termKind === 'day_of_month'
-                    ? 'Between 1 and 28, so the term falls in every month.'
-                    : undefined
-                }
-                error={fieldError(error, 'days')}
+                label="Credit limit"
+                optional
+                hint="Leave blank for cash only."
+                error={fieldError(error, 'credit_limit')}
               >
                 {(id, describedBy) => (
                   <TextInput
                     id={id}
                     aria-describedby={describedBy}
                     numeric
-                    value={termDays}
-                    onChange={(event) => setTermDays(event.target.value.replace(/\D/g, ''))}
+                    value={creditLimit}
+                    onChange={(event) => setCreditLimit(event.target.value)}
+                    placeholder="0.00"
                   />
                 )}
               </Field>
-            ) : null}
-            <Field
-              label="Credit limit"
-              optional
-              hint="Left blank, the account is cash only."
-              error={fieldError(error, 'credit_limit')}
-            >
-              {(id, describedBy) => (
-                <TextInput
-                  id={id}
-                  aria-describedby={describedBy}
-                  numeric
-                  value={creditLimit}
-                  onChange={(event) => setCreditLimit(event.target.value)}
-                  placeholder="0.00"
-                />
-              )}
-            </Field>
-            <Field label="Tax treatment">
-              {(id) => (
-                <Select
-                  id={id}
-                  value={taxTreatment}
-                  onChange={(event) => setTaxTreatment(event.target.value)}
-                >
-                  {TAX_TREATMENTS.map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
-            {taxTreatment === 'exempt' ? (
-              <Field
-                label="Exemption certificate"
-                required
-                full
-                hint="An exemption requires supporting evidence."
-                error={fieldError(error, 'tax_exemption_reference')}
-              >
-                {(id, describedBy) => (
-                  <TextInput
+              <Field label="Tax treatment">
+                {(id) => (
+                  <Select
                     id={id}
-                    aria-describedby={describedBy}
-                    value={exemptionReference}
-                    onChange={(event) => setExemptionReference(event.target.value)}
+                    value={taxTreatment}
+                    onChange={(event) => setTaxTreatment(event.target.value)}
+                  >
+                    {TAX_TREATMENTS.map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </Field>
+              {taxTreatment === 'exempt' ? (
+                <Field
+                  label="Exemption certificate"
+                  required
+                  full
+                  error={fieldError(error, 'tax_exemption_reference')}
+                >
+                  {(id, describedBy) => (
+                    <TextInput
+                      id={id}
+                      aria-describedby={describedBy}
+                      value={exemptionReference}
+                      onChange={(event) => setExemptionReference(event.target.value)}
+                    />
+                  )}
+                </Field>
+              ) : null}
+              <Field label="Notes" optional full>
+                {(id) => (
+                  <TextArea
+                    id={id}
+                    rows={2}
+                    value={notes}
+                    onChange={(event) => setNotes(event.target.value)}
                   />
                 )}
               </Field>
-            ) : null}
-            <Field label="Notes" optional full>
-              {(id) => (
-                <TextArea
-                  id={id}
-                  rows={2}
-                  value={notes}
-                  onChange={(event) => setNotes(event.target.value)}
-                />
-              )}
-            </Field>
+            </div>
+          </fieldset>
           </div>
-        </fieldset>
+        </Disclosure>
       </div>
     </Dialog>
   );
@@ -628,7 +654,7 @@ function PartyDetail({ party, onClose }: { party: Party; onClose: () => void }) 
           ) : null}
 
           <dl className="details">
-            <dt>Registered legal name</dt>
+            <dt>Legal name</dt>
             <dd>{party.legal_name ?? <span className="muted">Not recorded</span>}</dd>
             <dt>Tax identification number</dt>
             <dd>{party.tax_identifier ?? <span className="muted">Not recorded</span>}</dd>
@@ -639,7 +665,7 @@ function PartyDetail({ party, onClose }: { party: Party; onClose: () => void }) 
                 ? ` · certificate ${party.tax_exemption_reference}`
                 : ''}
             </dd>
-            <dt>Electronic mail address</dt>
+            <dt>Email</dt>
             <dd>{party.email ?? <span className="muted">Not recorded</span>}</dd>
             <dt>Telephone</dt>
             <dd>{party.telephone ?? <span className="muted">Not recorded</span>}</dd>

@@ -9,7 +9,7 @@
 
 import { useEffect, useState } from "react";
 
-import { Tabs } from "@/components/primitives";
+import { Button, Tabs } from "@/components/primitives";
 import { ContextBar, PageHeading, WorkSurface } from "@/components/shell";
 import { useSession } from "@/lib/session";
 import { useInstruction, useView } from "@/lib/view";
@@ -36,42 +36,13 @@ const NAMES = [
 /** Building a quotation takes the whole surface, so it is a state and not a tab. */
 type Building = { on: true; requestId: string | null } | { on: false };
 
-const VIEWS: { id: View; label: string; detail: string }[] = [
-  {
-    id: "overview",
-    label: "Position",
-    detail:
-      "What is out with customers, what has been won, and what is waiting on you.",
-  },
-  {
-    id: "requests",
-    label: "Requests",
-    detail: "Enquiries received, and what each one is still waiting for.",
-  },
-  {
-    id: "sourcing",
-    label: "Sourcing",
-    detail:
-      "Supplier offers against a request, compared on landed cost rather than list price.",
-  },
-  {
-    id: "quotations",
-    label: "Quotations",
-    detail:
-      "Offers made, their cost build-up, and the terms the customer was given.",
-  },
-  {
-    id: "orders",
-    label: "Orders",
-    detail:
-      "What each customer has agreed to, where every line stands, and the purchase orders serving it.",
-  },
-  {
-    id: "policy",
-    label: "Pricing policy",
-    detail:
-      "The margin, discount limits and instalment terms every quotation is priced by.",
-  },
+const VIEWS: { id: View; label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "requests", label: "Requests" },
+  { id: "sourcing", label: "Supplier prices" },
+  { id: "quotations", label: "Quotations" },
+  { id: "orders", label: "Orders" },
+  { id: "policy", label: "Pricing rules" },
 ];
 
 export function Sales() {
@@ -111,23 +82,25 @@ export function Sales() {
 
   return (
     <>
-      <ContextBar trail={["Sales", current.label]} />
+      <ContextBar
+        trail={["Sales", current.label]}
+        actions={
+          mayQuote ? (
+            <Button tone="primary" size="compact" onClick={() => setBuilding({ on: true, requestId: null })}>
+              New quotation
+            </Button>
+          ) : null
+        }
+      />
       <WorkSurface>
-        <PageHeading title="Sales" detail={current.detail} />
+        <PageHeading title="Sales" />
         <Tabs
           items={VIEWS.map(({ id, label }) => ({ id, label }))}
           active={view}
           onChange={(next) => open(next)}
         />
         {view === "overview" ? (
-          <SalesOverview
-            onOpen={(next) => open(next as View)}
-            onNewQuotation={
-              can("quotation.manage")
-                ? () => setBuilding({ on: true, requestId: null })
-                : undefined
-            }
-          />
+          <SalesOverview onOpen={(next) => open(next as View)} />
         ) : null}
         {view === "requests" ? (
           <Requests

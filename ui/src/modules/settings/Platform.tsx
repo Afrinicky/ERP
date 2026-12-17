@@ -83,7 +83,6 @@ export function BackupSettings() {
     <div className="settings__panel">
       <SectionHeader
         title="Backup and restore"
-        detail="The database and the attachment store are backed up together and verified on completion."
         actions={
           can('backup.manage') ? (
             <Button tone="primary" size="compact" busy={run.isPending} onClick={() => run.mutate()}>
@@ -180,7 +179,6 @@ export function BackupSettings() {
         ) : (
           <EmptyState
             title="No backups taken"
-            detail="A verified backup is required before the business transacts in earnest."
             action={
               can('backup.manage') ? (
                 <Button tone="primary" onClick={() => run.mutate()} busy={run.isPending}>
@@ -221,7 +219,6 @@ export function SystemHealth() {
     <div className="settings__panel">
       <SectionHeader
         title="System health"
-        detail="Service, database, schema, storage, network, backup and background work."
         actions={
           health.data ? (
             <StatusChip tone={TONE[health.data.state]}>
@@ -302,7 +299,6 @@ export function AuditTrail() {
     return (
       <EmptyState
         title="The audit trail is restricted"
-        detail="You do not hold the permission to read the audit trail."
       />
     );
   }
@@ -314,7 +310,6 @@ export function AuditTrail() {
     <div className="settings__panel">
       <SectionHeader
         title="Audit trail"
-        detail="Append-only. Every entry records who acted, when, on what, and the values before and after."
       />
 
       <Card>
@@ -436,7 +431,6 @@ export function AuditTrail() {
         ) : (
           <EmptyState
             title="No entries match"
-            detail="Adjust the filters, or clear them to see the whole trail."
           />
         )}
       </Card>

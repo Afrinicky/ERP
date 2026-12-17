@@ -158,8 +158,7 @@ function TrialBalanceView({ asAt, basis }: { asAt: string; basis: AccountingBasi
       >
         {balance.rows.length === 0 ? (
           <EmptyState
-            title="No account carries a balance."
-            detail="The trial balance fills as entries are posted."
+            title="No balances yet"
           />
         ) : (
           <div className="table-frame">
@@ -399,7 +398,6 @@ function CashFlowView({ start, end }: { start: string; end: string }) {
   return (
     <Card
       title={`Cash flow, ${formatDate(statement.starts_on)} to ${formatDate(statement.ends_on)}`}
-      subtitle="Each cash movement is classified by what the money was for, not by the account it moved through."
       actions={
         <StatusChip tone={statement.reconciles ? 'ok' : 'error'}>
           {statement.reconciles ? 'Reconciles' : 'Does not reconcile'}

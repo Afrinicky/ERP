@@ -63,7 +63,6 @@ export function Receipts({
       {canReceive ? (
         <Card
           title="Receive against an order"
-          subtitle="Issued orders with something still to arrive."
         >
           {receivable.isPending ? (
             <Skeleton rows={2} />
@@ -88,7 +87,6 @@ export function Receipts({
 
       <Card
         title={`${receipts.data?.length ?? 0} receipts`}
-        subtitle="Posted as they are recorded: goods on the floor are goods in the ledger."
         flush
       >
         {receipts.isPending ? (

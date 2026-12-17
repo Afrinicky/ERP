@@ -219,7 +219,6 @@ export function Forecast() {
           </div>
           <Card
             title="What it is made of"
-            subtitle="Each expected receipt and payment, by date."
             flush
           >
             {data.items.length === 0 ? (
@@ -524,7 +523,7 @@ function Planned() {
   });
   if (!items.data || items.data.length === 0) return null;
   return (
-    <Card title="Planned items" subtitle="Expected money that no record yet holds." flush>
+    <Card title="Planned items" flush>
       <table className="table">
         <tbody>
           {items.data.map((item) => (

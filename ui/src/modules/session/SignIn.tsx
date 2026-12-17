@@ -118,10 +118,6 @@ export function SignIn() {
             </div>
           </Card>
         </form>
-
-        <p className="caption" style={{ paddingTop: 'var(--space-4)', textAlign: 'center' }}>
-          Core workflows operate without an internet connection.
-        </p>
       </div>
     </div>
   );

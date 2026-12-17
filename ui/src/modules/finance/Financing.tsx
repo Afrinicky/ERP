@@ -313,7 +313,6 @@ function Overview({ onShow }: { onShow: (view: View) => void }) {
 
       <Card
         title="Debt service"
-        subtitle="Loan instalments falling due, against the cash and bank balance today."
         actions={
           <Select
             aria-label="Window"
@@ -342,7 +341,7 @@ function Overview({ onShow }: { onShow: (view: View) => void }) {
         <Composition title="What we owe" rows={data.payables_by_kind} />
       </div>
 
-      <Card title="Ageing" subtitle="By due date, each side apart." flush>
+      <Card title="Ageing" flush>
         <table className="table">
           <thead>
             <tr>
@@ -384,7 +383,6 @@ function Overview({ onShow }: { onShow: (view: View) => void }) {
       <div className="debt__pair">
         <Card
           title="Maturity of loans"
-          subtitle="Principal still to be repaid, by when it falls due."
           flush
         >
           {maturity.isPending ? (
@@ -414,7 +412,6 @@ function Overview({ onShow }: { onShow: (view: View) => void }) {
         </Card>
         <Card
           title="Six months"
-          subtitle="Collected, paid, and loan balances at each month end."
           flush
         >
           <table className="table">
@@ -985,7 +982,7 @@ function AgreementView({
         </Card>
       </div>
 
-      <Card title="Transactions" subtitle="Each repayment as it was split." flush>
+      <Card title="Transactions" flush>
         {data.transactions.length === 0 ? (
           <EmptyState title="Nothing recorded yet." />
         ) : (
@@ -1234,7 +1231,6 @@ function Register({
   return (
     <Card
       title={side === "receivable" ? "Owed to the business" : "Owed by the business"}
-      subtitle="Each debt from the record that creates it, once."
       flush
     >
       <div className="filter-bar filter-bar--four">
@@ -1360,7 +1356,6 @@ function Calendar({ onOpen }: { onOpen: (id: string) => void }) {
   return (
     <Card
       title="Money expected in and out"
-      subtitle="Instalments, invoices, tax and other debts by the date they fall due. Anything already overdue is shown today."
       actions={
         <Select aria-label="Horizon" value={days} onChange={(event) => setDays(event.target.value)}>
           <option value="7">Next 7 days</option>

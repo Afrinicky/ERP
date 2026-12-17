@@ -72,7 +72,6 @@ export function Orders({
     <div className="stack gap-5">
       <Card
         title={`${orders.data?.length ?? 0} orders`}
-        subtitle="Converted from accepted quotations. The position is read from the lines."
         actions={
           <Select
             aria-label="Filter by state"
@@ -94,8 +93,7 @@ export function Orders({
           </div>
         ) : (orders.data ?? []).length === 0 ? (
           <EmptyState
-            title="No orders yet."
-            detail="An order appears here when an accepted quotation is converted."
+            title="No orders yet"
           />
         ) : (
           <div className="table-frame">
@@ -340,9 +338,7 @@ function NextStep({ order }: { order: SalesOrder }) {
   return (
     <Card
       title="Fulfilment"
-      subtitle={
-        settled ? "Delivered, invoiced and settled." : "Read from dispatch and receivables."
-      }
+      subtitle={settled ? "Delivered, invoiced and settled" : undefined}
       actions={
         next ? (
           <Link to={next.to} className="button button--primary button--compact">
@@ -394,9 +390,7 @@ function CostVariance({ orderId }: { orderId: string }) {
     <Card
       title="Cost variance"
       subtitle={
-        known
-          ? "Quoted landed cost against what procurement actually cost. Internal."
-          : `Known for ${data.lines_known} of ${data.lines.length} lines; the rest await the supplier's invoice. Internal.`
+        known ? "Internal" : `Known for ${data.lines_known} of ${data.lines.length} lines · Internal`
       }
       flush
     >

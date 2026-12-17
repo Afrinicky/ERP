@@ -75,7 +75,6 @@ export function Invoices({
     <div className="stack gap-5">
       <Card
         title={`${invoices.data?.length ?? 0} supplier invoices`}
-        subtitle="Matched against the order and the receipts. Posted only once every variance is answered."
         actions={
           <div className="row gap-2">
             <Select
@@ -195,11 +194,7 @@ function InvoiceDetail({
       {invoice.variances.length > 0 ? (
         <Card
           title="Three-way match"
-          subtitle={
-            pending.length
-              ? "A difference between order, receipt and invoice. The invoice posts once each is answered."
-              : "Every variance has been answered."
-          }
+          subtitle={pending.length ? `${pending.length} to answer` : "All answered"}
           flush
         >
           <div className="table-frame">

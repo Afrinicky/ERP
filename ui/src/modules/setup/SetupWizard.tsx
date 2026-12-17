@@ -22,15 +22,15 @@ import {
   TextInput,
 } from '@/components/primitives';
 import { describe, fieldError } from '@/lib/errors';
-import { installTheme } from '@/lib/session';
+import { installTheme, useSession } from '@/lib/session';
 import { PRESETS } from '@/tokens';
 
 type Step = 'business' | 'appearance' | 'administrator';
 
 const STEPS: { id: Step; label: string }[] = [
   { id: 'business', label: 'Business' },
-  { id: 'appearance', label: 'Appearance' },
-  { id: 'administrator', label: 'Administrator' },
+  { id: 'appearance', label: 'Colours' },
+  { id: 'administrator', label: 'Your sign-in' },
 ];
 
 const TIMEZONES = [
@@ -58,6 +58,7 @@ const MONTHS = [
 ];
 
 export function SetupWizard({ onComplete }: { onComplete: () => void }) {
+  const { signIn } = useSession();
   const status = useQuery({ queryKey: ['setup'], queryFn: api.setup.status });
 
   const [step, setStep] = useState<Step>('business');
@@ -124,6 +125,8 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
     setBusy(true);
     try {
       await api.setup.provision(form);
+      /* The owner has just chosen the password: sign them straight in rather than ask again. */
+      await signIn(form.administrator_username, form.administrator_password).catch(() => undefined);
       onComplete();
     } catch (caught) {
       setError(caught);
@@ -157,7 +160,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
           </span>
           <span className="brand-lockup__text">
             <span className="brand-lockup__product">Nickland ERP</span>
-            <span className="brand-lockup__edition">Initial configuration</span>
+            <span className="brand-lockup__edition">Set up your business</span>
           </span>
         </div>
 
@@ -179,7 +182,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
 
         {error ? (
           <div style={{ paddingBottom: 'var(--space-4)' }}>
-            <Alert tone="error" title="This configuration was not accepted">
+            <Alert tone="error" title="Setup could not finish">
               {describe(error).message}
             </Alert>
           </div>
@@ -187,8 +190,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
 
         {step === 'business' ? (
           <Card
-            title="Business particulars"
-            subtitle="These appear on every document the business issues."
+            title="Your business"
             footer={
               <Button tone="primary" disabled={!businessReady} onClick={() => setStep('appearance')}>
                 Continue
@@ -201,12 +203,10 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                 required
                 full
                 error={fieldError(error, 'business_name')}
-                hint="As it should appear on documents."
               >
-                {(id, describedBy) => (
+                {(id) => (
                   <TextInput
                     id={id}
-                    aria-describedby={describedBy}
                     value={form.business_name}
                     onChange={(event) => set('business_name', event.target.value)}
                     autoFocus
@@ -214,7 +214,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                 )}
               </Field>
 
-              <Field label="Registered legal name" optional>
+              <Field label="Legal name" optional>
                 {(id) => (
                   <TextInput
                     id={id}
@@ -234,7 +234,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                 )}
               </Field>
 
-              <Field label="Electronic mail address" optional>
+              <Field label="Email" optional>
                 {(id) => (
                   <TextInput
                     id={id}
@@ -258,7 +258,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
               <Field
                 label="Base currency"
                 required
-                hint="All accounting is conducted in this currency. It cannot be changed later."
+                note="Cannot be changed later."
                 error={fieldError(error, 'base_currency')}
               >
                 {(id, describedBy) => (
@@ -297,7 +297,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                 )}
               </Field>
 
-              <Field label="Financial year commences" required>
+              <Field label="Financial year starts in" required>
                 {(id) => (
                   <Select
                     id={id}
@@ -320,8 +320,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
 
         {step === 'appearance' ? (
           <Card
-            title="Appearance"
-            subtitle="The house palette is chosen. Any may be amended afterwards under Settings."
+            title="Colours"
             footer={
               <>
                 <Button tone="plain" onClick={() => setStep('business')}>
@@ -376,7 +375,6 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                         ) : null}
                       </span>
                       <span className="preset-card__detail">{preset.description}</span>
-                      <span className="preset-card__source">{preset.source}</span>
                     </button>
                   );
                 })}
@@ -387,8 +385,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
 
         {step === 'administrator' ? (
           <Card
-            title="Administrator account"
-            subtitle="This account holds every permission. Further users are created afterwards."
+            title="Your sign-in"
             footer={
               <>
                 <Button tone="plain" onClick={() => setStep('appearance')} disabled={busy}>
@@ -400,7 +397,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                   disabled={!administratorReady}
                   onClick={() => void submit()}
                 >
-                  Complete configuration
+                  Finish setup
                 </Button>
               </>
             }
@@ -411,7 +408,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                   <Field
                     label="Setup code"
                     required
-                    hint="Shown on the host computer when its service started, and written to its log. It confirms that the person setting up the business is at the host."
+                    hint="Shown on the computer running Nickland when it started, and in its log."
                   >
                     {(id, describedBy) => (
                       <TextInput
@@ -446,7 +443,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
               <Field
                 label="Username"
                 required
-                hint="Three to thirty-two characters."
+                note="3 to 32 characters"
                 error={fieldError(error, 'username')}
               >
                 {(id, describedBy) => (
@@ -462,7 +459,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                 )}
               </Field>
 
-              <Field label="Electronic mail address" optional>
+              <Field label="Email" optional>
                 {(id) => (
                   <TextInput
                     id={id}
@@ -476,7 +473,11 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
               <Field
                 label="Password"
                 required
-                hint={status.data?.password_requirements.join(' · ')}
+                note={
+                  status.data
+                    ? [...status.data.password_requirements, 'Not a common password'].join(' · ')
+                    : undefined
+                }
                 error={fieldError(error, 'password')}
               >
                 {(id, describedBy) => (
@@ -503,13 +504,6 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                 )}
               </Field>
 
-              <div className="form-grid__full">
-                <Alert tone="info" title="What this creates">
-                  One business with a primary branch and a default store, the two roles
-                  (administrator and sales person), a numbering sequence for each document
-                  type, and this administrator account.
-                </Alert>
-              </div>
             </div>
           </Card>
         ) : null}

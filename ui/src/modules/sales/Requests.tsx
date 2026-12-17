@@ -103,7 +103,6 @@ export function Requests({
     <div className="stack gap-5">
       <Card
         title={`${requests.data?.total ?? 0} requests`}
-        subtitle="Every enquiry received, newest first."
         actions={
           <div className="row gap-2">
             <Select
@@ -133,8 +132,7 @@ export function Requests({
           </div>
         ) : (requests.data?.items ?? []).length === 0 ? (
           <EmptyState
-            title="No request has been recorded."
-            detail="A request is the customer’s enquiry in their own words. Recording it first means the quotation answers what was asked."
+            title="No requests yet"
           />
         ) : (
           <div className="table-frame">

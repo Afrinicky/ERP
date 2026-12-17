@@ -88,7 +88,6 @@ export function TaxOverview() {
         ) : open.length === 0 ? (
           <EmptyState
             title="Nothing is owed."
-            detail="An obligation appears here as soon as a transaction is assessed against a rule."
           />
         ) : (
           <div className="table-frame">

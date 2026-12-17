@@ -116,46 +116,76 @@ interface FieldProps {
   label: string;
   children: (id: string, describedBy: string | undefined) => ReactNode;
   hint?: string;
+  /** A rule the operator needs before typing, such as a password policy: always shown. */
+  note?: string;
   error?: string | null;
   required?: boolean;
+  /** Accepted for clarity at the call site; an optional field is simply unmarked. */
   optional?: boolean;
   full?: boolean;
 }
 
 /**
  * A labelled field. The label is persistent; placeholder text is never the only label.
- * Validation sits next to the field and is announced to assistive technology.
+ * A required field carries an asterisk; an optional one carries nothing. Guidance is
+ * held behind an information button beside the label, so the form reads as a list of
+ * labels and controls, and the guidance is there for whoever wants it. Assistive
+ * technology reads it with the control either way. Validation sits next to the field.
  */
 export function Field({
   label,
   children,
   hint,
+  note,
   error,
   required,
-  optional,
   full,
 }: FieldProps) {
   const id = useId();
   const hintId = `${id}-hint`;
+  const noteId = `${id}-note`;
   const errorId = `${id}-error`;
-  const describedBy = [hint ? hintId : null, error ? errorId : null]
+  const [guided, setGuided] = useState(false);
+  const describedBy = [hint ? hintId : null, note ? noteId : null, error ? errorId : null]
     .filter(Boolean)
     .join(' ');
 
   return (
     <div className={`field${full ? ' form-grid__full' : ''}`}>
-      <label className="field__label" htmlFor={id}>
-        {label}
-        {required ? (
-          <span className="field__required" aria-hidden="true">
-            required
-          </span>
+      <div className="field__label-row">
+        <label className="field__label" htmlFor={id}>
+          {label}
+          {required ? (
+            <>
+              <span className="field__required" aria-hidden="true">
+                *
+              </span>
+              <span className="visually-hidden"> (required)</span>
+            </>
+          ) : null}
+        </label>
+        {hint ? (
+          <button
+            type="button"
+            className="field__info"
+            aria-label={`About ${label}`}
+            aria-expanded={guided}
+            aria-controls={hintId}
+            title={hint}
+            onClick={() => setGuided((current) => !current)}
+          >
+            <Icons.info />
+          </button>
         ) : null}
-        {optional ? <span className="field__optional">optional</span> : null}
-      </label>
+      </div>
       {children(id, describedBy || undefined)}
-      {hint && !error ? (
-        <span className="field__hint" id={hintId}>
+      {note ? (
+        <span className="field__note" id={noteId}>
+          {note}
+        </span>
+      ) : null}
+      {hint ? (
+        <span className="field__hint" id={hintId} hidden={!guided || Boolean(error)}>
           {hint}
         </span>
       ) : null}
@@ -233,9 +263,17 @@ interface CheckboxProps {
   disabled?: boolean;
 }
 
+/**
+ * A sentence is an explanation and is offered on hover; a fragment ("3 required") is
+ * information and stays in view.
+ */
+function explains(text: string | undefined): boolean {
+  return Boolean(text && text.trim().endsWith('.'));
+}
+
 export function Checkbox({ label, hint, checked, onChange, disabled }: CheckboxProps) {
   return (
-    <label className="choice">
+    <label className="choice" title={explains(hint) ? hint : undefined}>
       <input
         type="checkbox"
         checked={checked}
@@ -244,7 +282,7 @@ export function Checkbox({ label, hint, checked, onChange, disabled }: CheckboxP
       />
       <span className="choice__body">
         <span className="choice__label">{label}</span>
-        {hint ? <span className="choice__hint">{hint}</span> : null}
+        {hint && !explains(hint) ? <span className="choice__hint">{hint}</span> : null}
       </span>
     </label>
   );
@@ -445,15 +483,22 @@ export function Dialog({
   size?: 'sm' | 'md' | 'lg';
 }) {
   const panel = useRef<HTMLDivElement>(null);
-  const invoker = useRef<Element | null>(null);
+  /* Read during the first render, before a field inside can take focus with autoFocus. */
+  const invoker = useRef<Element | null>(document.activeElement);
   const titleId = useId();
 
   useEffect(() => {
-    invoker.current = document.activeElement;
-    const first = panel.current?.querySelector<HTMLElement>(
-      'input, select, textarea, button, [tabindex]:not([tabindex="-1"])',
-    );
-    first?.focus();
+    /* A field that asked for focus keeps it; otherwise the first field, then the first control. */
+    if (!panel.current?.contains(document.activeElement)) {
+      const first =
+        panel.current?.querySelector<HTMLElement>(
+          '.dialog__body :is(input:not([type="hidden"]), select, textarea)',
+        ) ??
+        panel.current?.querySelector<HTMLElement>(
+          'input, select, textarea, button, [tabindex]:not([tabindex="-1"])',
+        );
+      first?.focus();
+    }
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
@@ -828,7 +873,11 @@ export function RadioGroup<T extends string>({
       <legend className="radio-group__legend">{legend}</legend>
       <div className={`radio-group__options${inline ? ' radio-group__options--inline' : ''}`}>
         {options.map((option) => (
-          <label className="choice" key={option.value}>
+          <label
+            className="choice"
+            key={option.value}
+            title={explains(option.hint) ? option.hint : undefined}
+          >
             <input
               type="radio"
               name={name}
@@ -839,7 +888,9 @@ export function RadioGroup<T extends string>({
             />
             <span className="choice__body">
               <span className="choice__label">{option.label}</span>
-              {option.hint ? <span className="choice__hint">{option.hint}</span> : null}
+              {option.hint && !explains(option.hint) ? (
+                <span className="choice__hint">{option.hint}</span>
+              ) : null}
             </span>
           </label>
         ))}

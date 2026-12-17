@@ -32,9 +32,8 @@ import {
   Alert,
   Button,
   Card,
-  EmptyState,
+  Disclosure,
   Field,
-  SectionHeader,
   Select,
   Skeleton,
   TextArea,
@@ -45,7 +44,7 @@ import {
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { difference, isNegative, isZero } from '@/lib/decimal';
 import { describe, fieldError } from '@/lib/errors';
-import { money, percent, quantity as showQuantity } from '@/lib/format';
+import { editable, money, percent, quantity as showQuantity } from '@/lib/format';
 import { useCurrency, useSession } from '@/lib/session';
 
 /** A line as the form holds it: text, because every amount crosses as a string. */
@@ -274,7 +273,7 @@ export function QuotationBuilder({
           return {
             ...row,
             supply: 'supplier',
-            unitCost: offer.comparable_unit_cost,
+            unitCost: editable(offer.comparable_unit_cost),
             costSource: `${offer.supplier_name}, offer ${offer.reference}`,
             supplier: parties.get(offer.supplier_id) ?? null,
             offerLineId: offer.supplier_quotation_line_id,
@@ -325,7 +324,7 @@ export function QuotationBuilder({
         held: position.available,
         stockQuantity: wanted,
         ...(position.unit_cost
-          ? { unitCost: position.unit_cost, costSource: `Stock at ${position.warehouse}` }
+          ? { unitCost: editable(position.unit_cost), costSource: `Stock at ${position.warehouse}` }
           : {}),
       });
       return;
@@ -350,7 +349,7 @@ export function QuotationBuilder({
           leadTimeDays: preferred.lead_time_days === null ? '' : String(preferred.lead_time_days),
           ...(preferred.last_price
             ? {
-                unitCost: preferred.last_price,
+                unitCost: editable(preferred.last_price),
                 costSource: `${preferred.supplier_name ?? 'Supplier'}, ${
                   preferred.price_recorded_on ?? 'date not recorded'
                 }`,
@@ -363,7 +362,7 @@ export function QuotationBuilder({
       // No supplier link is an ordinary state, not a failure.
     }
     if (position?.unit_cost) {
-      amend(key, { unitCost: position.unit_cost, costSource: `Stock at ${position.warehouse}` });
+      amend(key, { unitCost: editable(position.unit_cost), costSource: `Stock at ${position.warehouse}` });
     }
   };
 
@@ -536,207 +535,200 @@ export function QuotationBuilder({
         }
       />
       <WorkSurface>
-        <PageHeading
-          title={requestId ? 'Quote a request' : 'New quotation'}
-          detail="Every figure is the service’s, recalculated as the form is filled in. Nothing is recorded until the quotation is saved."
-        />
+        <PageHeading title={requestId ? 'Quote a request' : 'New quotation'} />
 
         {request.data ? (
-          <Alert tone="info" title={`Quoting on request ${request.data.number}`}>
-            The customer’s own words and quantities are carried across, and any line a
-            supplier has quoted on is costed from the best offer on file. The quotation
-            will be linked to the request.
-          </Alert>
+          <Alert tone="info" title={`From request ${request.data.number}`} />
         ) : null}
 
         {save.isError ? <Alert tone="error">{describe(save.error).message}</Alert> : null}
 
-        {/* ----------------------------------------------------------- customer */}
-        <Card title="Customer">
-          <div className="form-grid">
-            <PartyFinder
-              label="Customer"
-              kind="customer"
-              selected={customer}
-              onSelect={setCustomer}
-              autoFocus={!requestId}
-              error={fieldError(save.error, 'customer_id')}
-            />
-            <Field label="Their reference" optional hint="The customer’s own enquiry number.">
-              {(id) => (
-                <TextInput
-                  id={id}
-                  value={reference}
-                  onChange={(event) => setReference(event.target.value)}
+        <div className="builder-layout">
+          <div className="builder-layout__main">
+            <Card title="Customer">
+              <div className="form-grid">
+                <PartyFinder
+                  label="Customer"
+                  kind="customer"
+                  selected={customer}
+                  onSelect={setCustomer}
+                  autoFocus={!requestId}
+                  error={fieldError(save.error, 'customer_id')}
                 />
-              )}
-            </Field>
-            <Field
-              label="Valid until"
-              optional
-              hint="The quotation expires after this date."
-              error={fieldError(save.error, 'valid_until')}
-            >
-              {(id) => (
-                <TextInput
-                  id={id}
-                  type="date"
-                  value={validUntil}
-                  onChange={(event) => setValidUntil(event.target.value)}
-                />
-              )}
-            </Field>
-          </div>
-          {customer?.credit_on_hold ? (
-            <Alert tone="warning" title={`${customer.name} is on credit hold`}>
-              {customer.credit_hold_reason ??
-                'Quoting is allowed; an order against it will be refused until the hold is lifted.'}
-            </Alert>
-          ) : null}
-        </Card>
-
-        {/* -------------------------------------------------------------- lines */}
-        <Card
-          title="Items"
-          subtitle="Each line is priced from its cost. Leave the margin blank to use the pricing policy."
-          actions={
-            <Button
-              tone="secondary"
-              size="compact"
-              onClick={() => setLines((rows) => [...rows, blankLine()])}
-            >
-              Add a line
-            </Button>
-          }
-        >
-          <div className="stack gap-4">
-            {lines.map((line, index) => (
-              <LineEditor
-                key={line.key}
-                line={line}
-                index={index}
-                units={units.data ?? []}
-                warehouses={warehouses.data ?? []}
-                priced={pricedAt(sendable.indexOf(line))}
-                pricing={preview.isFetching}
-                removable={lines.length > 1}
-                onChange={(patch) => amend(line.key, patch)}
-                onTake={(product) => void take(line.key, product)}
-                onRemove={() =>
-                  setLines((rows) => rows.filter((row) => row.key !== line.key))
-                }
-              />
-            ))}
-          </div>
-        </Card>
-
-        {/* ------------------------------------------------------------ charges */}
-        <Charges charges={charges} onChange={setCharges} />
-
-        {/* -------------------------------------------------------------- terms */}
-        <Card title="Terms" subtitle="Validity and payment, as stated to the customer.">
-          <div className="form-grid">
-            <Field
-              label="Discount on the whole quotation"
-              optional
-              hint="A percentage off every line, applied after each line’s own discount."
-            >
-              {(id) => (
-                <TextInput
-                  id={id}
-                  numeric
-                  value={documentDiscount}
-                  onChange={(event) => setDocumentDiscount(event.target.value)}
-                  placeholder="0"
-                />
-              )}
-            </Field>
-            <Field label="Terms" optional full>
-              {(id) => (
-                <TextArea
-                  id={id}
-                  rows={2}
-                  value={terms}
-                  onChange={(event) => setTerms(event.target.value)}
-                  placeholder="Delivery, payment and validity terms as the customer should read them."
-                />
-              )}
-            </Field>
-            <Field label="Note to the customer" optional full>
-              {(id) => (
-                <TextArea
-                  id={id}
-                  rows={2}
-                  value={notes}
-                  onChange={(event) => setNotes(event.target.value)}
-                />
-              )}
-            </Field>
-          </div>
-        </Card>
-
-        {/* ------------------------------------------------------------- totals */}
-        <Card title="What the customer pays">
-          {!ready ? (
-            <EmptyState
-              title="Not yet priceable"
-              detail="Select a customer, then give a line a description, a quantity and a cost."
-            />
-          ) : preview.isError ? (
-            <Alert tone="error" title="The quotation cannot be priced as entered">
-              {describe(preview.error).message}
-            </Alert>
-          ) : !priced ? (
-            <Skeleton rows={3} height={24} />
-          ) : (
-            <div className="stack gap-4">
-              <div className="measure-row">
-                <TotalDisplay
-                  label="Net of discount"
-                  value={money(priced.net_total, currency)}
-                  compact
-                />
-                <TotalDisplay
-                  label="Tax"
-                  value={money(priced.tax_total, currency)}
-                  compact
-                />
-                <TotalDisplay
-                  label="Total payable"
-                  value={money(priced.total_payable, currency)}
-                  tone="due"
-                />
+                <Field label="Their reference" optional>
+                  {(id) => (
+                    <TextInput
+                      id={id}
+                      value={reference}
+                      onChange={(event) => setReference(event.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field
+                  label="Valid until"
+                  optional
+                  error={fieldError(save.error, 'valid_until')}
+                >
+                  {(id) => (
+                    <TextInput
+                      id={id}
+                      type="date"
+                      value={validUntil}
+                      onChange={(event) => setValidUntil(event.target.value)}
+                    />
+                  )}
+                </Field>
               </div>
-              {!isZero(priced.discount_total) ? (
-                <p className="caption">
-                  Discount allowed: {money(priced.discount_total, currency)}.
-                </p>
-              ) : null}
-              {priced.requires_approval ? (
-                <Alert tone="warning" title="Approval is required before this quotation may be issued">
-                  {priced.approval_reason ?? 'The discount exceeds your limit.'}
+              {customer?.credit_on_hold ? (
+                <Alert tone="warning" title={`${customer.name} is on credit hold`}>
+                  {customer.credit_hold_reason ??
+                    'Quoting is allowed; an order against it will be refused until the hold is lifted.'}
                 </Alert>
               ) : null}
-              {can('costing.view') && preview.data?.costing ? (
-                <Margin preview={preview.data} />
-              ) : null}
-            </div>
-          )}
-        </Card>
+            </Card>
 
-        <div className="row row--end gap-3">
-          <Button tone="plain" onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button
-            tone="primary"
-            size="transactional"
-            busy={save.isPending}
-            disabled={!ready}
-            onClick={() => save.mutate()}
-          >
-            Save as draft
-          </Button>
+            <Card
+              title="Items"
+              actions={
+                <Button
+                  tone="secondary"
+                  size="compact"
+                  onClick={() => setLines((rows) => [...rows, blankLine()])}
+                >
+                  Add item
+                </Button>
+              }
+            >
+              <div className="stack gap-4">
+                {lines.map((line, index) => (
+                  <LineEditor
+                    key={line.key}
+                    line={line}
+                    index={index}
+                    units={units.data ?? []}
+                    warehouses={warehouses.data ?? []}
+                    priced={pricedAt(sendable.indexOf(line))}
+                    pricing={preview.isFetching}
+                    removable={lines.length > 1}
+                    onChange={(patch) => amend(line.key, patch)}
+                    onTake={(product) => void take(line.key, product)}
+                    onRemove={() =>
+                      setLines((rows) => rows.filter((row) => row.key !== line.key))
+                    }
+                  />
+                ))}
+              </div>
+            </Card>
+
+            <Card title="Charges and terms">
+              <div className="stack gap-3">
+                <Disclosure
+                  summary={
+                    charges.length > 0
+                      ? `Delivery and other charges (${charges.length})`
+                      : 'Delivery and other charges'
+                  }
+                >
+                  <Charges charges={charges} onChange={setCharges} />
+                </Disclosure>
+                <Disclosure summary="Discount, terms and note">
+                  <div className="form-grid">
+                    <Field
+                      label="Discount on everything (%)"
+                      optional
+                    >
+                      {(id) => (
+                        <TextInput
+                          id={id}
+                          numeric
+                          value={documentDiscount}
+                          onChange={(event) => setDocumentDiscount(event.target.value)}
+                          placeholder="0"
+                        />
+                      )}
+                    </Field>
+                    <Field label="Terms" optional full>
+                      {(id) => (
+                        <TextArea
+                          id={id}
+                          rows={2}
+                          value={terms}
+                          onChange={(event) => setTerms(event.target.value)}
+                        />
+                      )}
+                    </Field>
+                    <Field label="Note to the customer" optional full>
+                      {(id) => (
+                        <TextArea
+                          id={id}
+                          rows={2}
+                          value={notes}
+                          onChange={(event) => setNotes(event.target.value)}
+                        />
+                      )}
+                    </Field>
+                  </div>
+                </Disclosure>
+              </div>
+            </Card>
+          </div>
+
+          <aside className="builder-layout__aside">
+            <Card title="Summary">
+              <div className="stack gap-4">
+                {!ready ? (
+                  <p className="caption">Choose a customer and add an item with its cost.</p>
+                ) : preview.isError ? (
+                  <Alert tone="error" title="Cannot price this yet">
+                    {describe(preview.error).message}
+                  </Alert>
+                ) : !priced ? (
+                  <Skeleton rows={3} height={24} />
+                ) : (
+                  <>
+                    <dl className="summary-list">
+                      <div>
+                        <dt>Subtotal</dt>
+                        <dd>{money(priced.net_total, currency)}</dd>
+                      </div>
+                      {!isZero(priced.discount_total) ? (
+                        <div>
+                          <dt>Discount</dt>
+                          <dd>{money(priced.discount_total, currency)}</dd>
+                        </div>
+                      ) : null}
+                      <div>
+                        <dt>Tax</dt>
+                        <dd>{money(priced.tax_total, currency)}</dd>
+                      </div>
+                    </dl>
+                    <TotalDisplay
+                      label="Total"
+                      value={money(priced.total_payable, currency)}
+                      tone="due"
+                    />
+                    {priced.requires_approval ? (
+                      <Alert tone="warning" title="Needs approval before sending">
+                        {priced.approval_reason ?? 'The discount exceeds your limit.'}
+                      </Alert>
+                    ) : null}
+                    {can('costing.view') && preview.data?.costing ? (
+                      <Margin preview={preview.data} />
+                    ) : null}
+                  </>
+                )}
+                <Button
+                  tone="primary"
+                  size="transactional"
+                  busy={save.isPending}
+                  disabled={!ready}
+                  onClick={() => save.mutate()}
+                >
+                  Save as draft
+                </Button>
+              </div>
+            </Card>
+          </aside>
         </div>
       </WorkSurface>
     </>
@@ -769,6 +761,8 @@ function LineEditor({
   onRemove: () => void;
 }) {
   const currency = useCurrency();
+  /* A stock line with no warehouse cannot be priced: show the folded fields. */
+  const attention = line.supply !== 'supplier' && !line.warehouseId;
 
   return (
     <div className="builder-line">
@@ -794,16 +788,16 @@ function LineEditor({
       <div className="form-grid">
         <div className="form-grid__full">
           <Field
-            label="Find a catalogue item"
+            label="Product"
             optional
-            hint="Leave blank and enter a description below for an item not in the catalogue."
+            hint="Not in the list? Type a description instead."
           >
-            {() => <ProductFinder onSelect={onTake} sellableOnly />}
+            {() => <ProductFinder label="Product" onSelect={onTake} sellableOnly />}
           </Field>
         </div>
 
         <div className="form-grid__full">
-          <Field label="Description" required hint="As it will appear on the quotation.">
+          <Field label="Description" required>
             {(id) => (
               <TextInput
                 id={id}
@@ -825,116 +819,10 @@ function LineEditor({
           )}
         </Field>
 
-        <Field label="Unit">
-          {(id) => (
-            <Select
-              id={id}
-              value={line.unitId ?? ''}
-              onChange={(event) => onChange({ unitId: event.target.value || null })}
-            >
-              <option value="">Not stated</option>
-              {units.map((unit) => (
-                <option key={unit.id} value={unit.id}>
-                  {unit.name} ({unit.code})
-                </option>
-              ))}
-            </Select>
-          )}
-        </Field>
-
-        <Field
-          label="Supplied from"
-          hint={
-            line.held === null
-              ? 'Stock is reserved on conversion; an ordered line goes to procurement.'
-              : `${showQuantity(line.held)} free at ${
-                  warehouses.find((item) => item.id === line.warehouseId)?.name ?? 'the warehouse'
-                }.`
-          }
-        >
-          {(id, describedBy) => (
-            <Select
-              id={id}
-              aria-describedby={describedBy}
-              value={line.supply}
-              onChange={(event) =>
-                onChange({ supply: event.target.value as LineForm['supply'] })
-              }
-            >
-              <option value="stock">Stock held</option>
-              <option value="supplier">Ordered from a supplier</option>
-              <option value="both">Part stock, rest ordered</option>
-            </Select>
-          )}
-        </Field>
-
-        {line.supply === 'stock' || line.supply === 'both' ? (
-          <Field label="Warehouse" required>
-            {(id) => (
-              <Select
-                id={id}
-                value={line.warehouseId ?? ''}
-                onChange={(event) => onChange({ warehouseId: event.target.value || null })}
-              >
-                <option value="">Choose a warehouse</option>
-                {warehouses.map((warehouse) => (
-                  <option key={warehouse.id} value={warehouse.id}>
-                    {warehouse.name}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </Field>
-        ) : null}
-
-        {line.supply === 'both' ? (
-          <Field label="From stock" required hint="The remainder is ordered.">
-            {(id) => (
-              <TextInput
-                id={id}
-                numeric
-                value={line.stockQuantity}
-                onChange={(event) => onChange({ stockQuantity: event.target.value })}
-              />
-            )}
-          </Field>
-        ) : null}
-
-        {line.supply !== 'stock' ? (
-          <>
-            <div className="form-grid__full">
-              <PartyFinder
-                label="Supplier"
-                kind="supplier"
-                required={false}
-                selected={line.supplier}
-                hint={
-                  line.offerLineId
-                    ? 'Priced from a recorded offer against this request.'
-                    : 'Name them to have the order routed to procurement on conversion.'
-                }
-                onSelect={(party) => onChange({ supplier: party, offerLineId: null })}
-              />
-            </div>
-
-            <Field label="Lead time (days)" optional hint="What the supplier quoted.">
-              {(id) => (
-                <TextInput
-                  id={id}
-                  numeric
-                  value={line.leadTimeDays}
-                  placeholder="—"
-                  onChange={(event) => onChange({ leadTimeDays: event.target.value })}
-                />
-              )}
-            </Field>
-          </>
-        ) : null}
-
         <Field
           label="Unit cost"
           required
-          hint={line.costSource ? `From ${line.costSource}` : 'What this costs you, per unit.'}
+          hint={line.costSource ? `From ${line.costSource}` : undefined}
         >
           {(id, describedBy) => (
             <TextInput
@@ -954,7 +842,7 @@ function LineEditor({
           hint={
             line.askingPrice.trim() && priced
               ? `Priced at ${money(priced.unit_net_price, currency)} a unit.`
-              : 'Per unit. The service finds the margin that reaches it.'
+              : 'Per unit. Leave blank to price by margin.'
           }
         >
           {(id, describedBy) => (
@@ -968,85 +856,190 @@ function LineEditor({
             />
           )}
         </Field>
-
-        <Field
-          label="Margin"
-          optional
-          hint={
-            line.askingPrice.trim()
-              ? 'A price to charge is set, so the service works the margin out.'
-              : line.marginRate
-                ? `${percent(Number(line.marginRate), 2)} ${
-                    line.marginMethod === 'markup_on_cost' ? 'on cost' : 'of the price'
-                  }`
-                : 'Blank uses the pricing policy.'
-          }
-        >
-          {(id, describedBy) => (
-            <TextInput
-              id={id}
-              aria-describedby={describedBy}
-              numeric
-              value={line.marginRate}
-              placeholder="policy"
-              disabled={Boolean(line.askingPrice.trim())}
-              onChange={(event) => onChange({ marginRate: event.target.value })}
-            />
-          )}
-        </Field>
-
-        <Field label="Margin method">
-          {(id) => (
-            <Select
-              id={id}
-              value={line.marginMethod}
-              onChange={(event) =>
-                onChange({ marginMethod: event.target.value as LineForm['marginMethod'] })
-              }
-            >
-              <option value="markup_on_cost">Markup on cost</option>
-              <option value="target_gross_margin">Target gross margin</option>
-            </Select>
-          )}
-        </Field>
-
-        <Field label="Discount" optional hint="Applied to this line only.">
-          {(id) => (
-            <TextInput
-              id={id}
-              numeric
-              value={line.discountValue}
-              onChange={(event) => onChange({ discountValue: event.target.value })}
-            />
-          )}
-        </Field>
-
-        <Field label="Discount kind">
-          {(id) => (
-            <Select
-              id={id}
-              value={line.discountMethod}
-              onChange={(event) =>
-                onChange({ discountMethod: event.target.value as LineForm['discountMethod'] })
-              }
-            >
-              <option value="percentage">Percentage</option>
-              <option value="amount">Amount per unit</option>
-            </Select>
-          )}
-        </Field>
-
-        <Field label="Specification" optional full>
-          {(id) => (
-            <TextInput
-              id={id}
-              value={line.specification}
-              onChange={(event) => onChange({ specification: event.target.value })}
-              placeholder="Model, pack size or anything the customer stipulated."
-            />
-          )}
-        </Field>
       </div>
+
+      <Disclosure summary="More options" open={attention || undefined}>
+        <div className="form-grid">
+            <Field label="Unit">
+              {(id) => (
+                <Select
+                  id={id}
+                  value={line.unitId ?? ''}
+                  onChange={(event) => onChange({ unitId: event.target.value || null })}
+                >
+                  <option value="">Not stated</option>
+                  {units.map((unit) => (
+                    <option key={unit.id} value={unit.id}>
+                      {unit.name} ({unit.code})
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+
+            <Field
+              label="Supplied from"
+              hint={
+                line.held === null
+                  ? undefined
+                  : `${showQuantity(line.held)} free at ${
+                      warehouses.find((item) => item.id === line.warehouseId)?.name ?? 'the warehouse'
+                    }`
+              }
+            >
+              {(id, describedBy) => (
+                <Select
+                  id={id}
+                  aria-describedby={describedBy}
+                  value={line.supply}
+                  onChange={(event) =>
+                    onChange({ supply: event.target.value as LineForm['supply'] })
+                  }
+                >
+                  <option value="stock">Stock held</option>
+                  <option value="supplier">Ordered from a supplier</option>
+                  <option value="both">Part stock, rest ordered</option>
+                </Select>
+              )}
+            </Field>
+
+            {line.supply === 'stock' || line.supply === 'both' ? (
+              <Field label="Warehouse" required>
+                {(id) => (
+                  <Select
+                    id={id}
+                    value={line.warehouseId ?? ''}
+                    onChange={(event) => onChange({ warehouseId: event.target.value || null })}
+                  >
+                    <option value="">Choose a warehouse</option>
+                    {warehouses.map((warehouse) => (
+                      <option key={warehouse.id} value={warehouse.id}>
+                        {warehouse.name}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </Field>
+            ) : null}
+
+            {line.supply === 'both' ? (
+              <Field label="From stock" required hint="The rest is ordered">
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    numeric
+                    value={line.stockQuantity}
+                    onChange={(event) => onChange({ stockQuantity: event.target.value })}
+                  />
+                )}
+              </Field>
+            ) : null}
+
+            {line.supply !== 'stock' ? (
+              <>
+                <div className="form-grid__full">
+                  <PartyFinder
+                    label="Supplier"
+                    kind="supplier"
+                    required={false}
+                    selected={line.supplier}
+                    hint={line.offerLineId ? 'From the supplier’s offer' : undefined}
+                    onSelect={(party) => onChange({ supplier: party, offerLineId: null })}
+                  />
+                </div>
+
+                <Field label="Lead time (days)" optional>
+                  {(id) => (
+                    <TextInput
+                      id={id}
+                      numeric
+                      value={line.leadTimeDays}
+                      placeholder="—"
+                      onChange={(event) => onChange({ leadTimeDays: event.target.value })}
+                    />
+                  )}
+                </Field>
+              </>
+            ) : null}
+
+            <Field
+              label="Margin (%)"
+              optional
+              hint={
+                line.askingPrice.trim()
+                  ? 'Worked out from the price'
+                  : line.marginRate
+                    ? `${percent(Number(line.marginRate), 2)} ${
+                        line.marginMethod === 'markup_on_cost' ? 'on cost' : 'of the price'
+                      }`
+                    : 'Blank uses your pricing rules'
+              }
+            >
+              {(id, describedBy) => (
+                <TextInput
+                  id={id}
+                  aria-describedby={describedBy}
+                  numeric
+                  value={line.marginRate}
+                  placeholder="Auto"
+                  disabled={Boolean(line.askingPrice.trim())}
+                  onChange={(event) => onChange({ marginRate: event.target.value })}
+                />
+              )}
+            </Field>
+
+            <Field label="Margin method">
+              {(id) => (
+                <Select
+                  id={id}
+                  value={line.marginMethod}
+                  onChange={(event) =>
+                    onChange({ marginMethod: event.target.value as LineForm['marginMethod'] })
+                  }
+                >
+                  <option value="markup_on_cost">Markup on cost</option>
+                  <option value="target_gross_margin">Target gross margin</option>
+                </Select>
+              )}
+            </Field>
+
+            <Field label="Discount" optional>
+              {(id) => (
+                <TextInput
+                  id={id}
+                  numeric
+                  value={line.discountValue}
+                  onChange={(event) => onChange({ discountValue: event.target.value })}
+                />
+              )}
+            </Field>
+
+            <Field label="Discount type">
+              {(id) => (
+                <Select
+                  id={id}
+                  value={line.discountMethod}
+                  onChange={(event) =>
+                    onChange({ discountMethod: event.target.value as LineForm['discountMethod'] })
+                  }
+                >
+                  <option value="percentage">Percentage</option>
+                  <option value="amount">Amount per unit</option>
+                </Select>
+              )}
+            </Field>
+
+            <Field label="Specification" optional full>
+              {(id) => (
+                <TextInput
+                  id={id}
+                  value={line.specification}
+                  onChange={(event) => onChange({ specification: event.target.value })}
+                />
+              )}
+            </Field>
+        </div>
+      </Disclosure>
 
       {priced ? (
         <dl className="builder-line__figures">
@@ -1099,21 +1092,8 @@ function Charges({
     ]);
 
   return (
-    <Card
-      title="Charges to recover"
-      subtitle="Freight, clearing, duty and the like, apportioned across the lines before margin."
-      actions={
-        <Button tone="secondary" size="compact" onClick={add}>
-          Add a charge
-        </Button>
-      }
-    >
-      {charges.length === 0 ? (
-        <EmptyState
-          title="No charges recorded"
-          detail="Add a charge where a cost of delivery belongs in the price."
-        />
-      ) : (
+    <div className="stack gap-4">
+      {charges.length > 0 ? (
         <div className="stack gap-4">
           {charges.map((charge) => (
             <div key={charge.key} className="form-grid">
@@ -1160,7 +1140,7 @@ function Charges({
                 )}
               </Field>
               <Field
-                label="Apportion"
+                label="Split across items"
                 hint={
                   ALLOCATION_METHODS.find(([value]) => value === charge.method)?.[2] ?? undefined
                 }
@@ -1212,43 +1192,42 @@ function Charges({
                   className="text-button"
                   onClick={() => onChange(charges.filter((item) => item.key !== charge.key))}
                 >
-                  Remove this charge
+                  Remove
                 </button>
               </div>
             </div>
           ))}
         </div>
-      )}
-    </Card>
+      ) : null}
+      <div>
+        <Button tone="secondary" size="compact" onClick={add}>
+          Add a charge
+        </Button>
+      </div>
+    </div>
   );
 }
 
 /* ==================================================================== margin */
 
-/** The internal view of the preview. Behind ``costing.view``, per PRD 14. */
+/** The internal view of the preview, behind ``costing.view``. */
 function Margin({ preview }: { preview: QuotationPreview }) {
   const currency = useCurrency();
   const costing = preview.costing!;
   return (
-    <div className="stack gap-3">
-      <SectionHeader
-        title="Your side of it"
-        detail="Not shown on anything the customer receives."
-      />
-      <div className="measure-row">
-        <TotalDisplay
-          label="Landed cost"
-          value={money(costing.landed_cost_total, currency)}
-          compact
-        />
-        <TotalDisplay label="Margin" value={money(costing.margin_total, currency)} compact />
-        <TotalDisplay
-          label="Contribution"
-          value={money(costing.contribution_after_commission, currency)}
-          caption="After commission"
-          compact
-        />
+    <dl className="summary-list summary-list--internal">
+      <div>
+        <dt>Your cost</dt>
+        <dd>{money(costing.landed_cost_total, currency)}</dd>
       </div>
-    </div>
+      <div>
+        <dt>Margin</dt>
+        <dd>{money(costing.margin_total, currency)}</dd>
+      </div>
+      <div>
+        <dt>After commission</dt>
+        <dd>{money(costing.contribution_after_commission, currency)}</dd>
+      </div>
+    </dl>
   );
 }

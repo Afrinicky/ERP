@@ -17,6 +17,7 @@ import {
   Card,
   Checkbox,
   Dialog,
+  Disclosure,
   EmptyState,
   Field,
   SearchField,
@@ -63,6 +64,12 @@ export function Products() {
     forget();
     if (mayManage) setCreating(true);
   }, [asked, forget, mayManage]);
+  const [opening, forgetOpening] = useInstruction('open');
+  useEffect(() => {
+    if (!opening) return;
+    forgetOpening();
+    void api.catalogue.read(opening).then(setSelected, () => undefined);
+  }, [opening, forgetOpening]);
   const limit = 50;
 
   const units = useQuery({ queryKey: ['units'], queryFn: () => api.catalogue.units() });
@@ -115,14 +122,11 @@ export function Products() {
         }
       />
       <WorkSurface>
-        <PageHeading
-          title="Products"
-          detail="What the business sells and buys. A product recorded here is described only; quantities held are recorded against a warehouse under Inventory."
-        />
+        <PageHeading title="Products" />
 
         <Card>
           <div className="form-grid">
-            <Field label="Search" hint="SKU, name, barcode, manufacturer or model.">
+            <Field label="Search">
               {() => (
                 <SearchField
                   label="Search the catalogue"
@@ -155,7 +159,7 @@ export function Products() {
                 </Select>
               )}
             </Field>
-            <Field label="Classification" optional>
+            <Field label="Type" optional>
               {(id) => (
                 <Select
                   id={id}
@@ -165,7 +169,7 @@ export function Products() {
                     setOffset(0);
                   }}
                 >
-                  <option value="">Every classification</option>
+                  <option value="">All types</option>
                   {Object.entries(CLASS_LABEL).map(([value, label]) => (
                     <option key={value} value={value}>
                       {label}
@@ -176,7 +180,7 @@ export function Products() {
             </Field>
             <div style={{ alignSelf: 'end', paddingBottom: 'var(--space-2)' }}>
               <Checkbox
-                label="Include withdrawn products"
+                label="Show withdrawn"
                 checked={includeInactive}
                 onChange={(value) => {
                   setIncludeInactive(value);
@@ -223,7 +227,7 @@ export function Products() {
                   <tr>
                     <th style={{ width: '14%' }}>SKU</th>
                     <th>Name</th>
-                    <th style={{ width: '14%' }}>Classification</th>
+                    <th style={{ width: '14%' }}>Type</th>
                     <th style={{ width: '12%' }}>Category</th>
                     <th style={{ width: '8%' }}>Unit</th>
                     <th style={{ width: '10%' }}>Tracking</th>
@@ -270,12 +274,7 @@ export function Products() {
             </div>
           ) : (
             <EmptyState
-              title={term ? 'No product matches' : 'The catalogue is empty'}
-              detail={
-                term
-                  ? 'Adjust the search, or clear it to see the whole catalogue.'
-                  : 'Add a product, or import a catalogue under Settings.'
-              }
+              title={term ? 'No matches' : 'No products yet'}
               action={
                 can('product.manage') && !term ? (
                   <Button tone="primary" onClick={() => setCreating(true)}>
@@ -327,10 +326,14 @@ function ProductDialog({
   const toast = useToast();
   const each = units.find((unit) => unit.code === 'ea') ?? units[0];
 
-  const [sku, setSku] = useState('');
   const [name, setName] = useState('');
+  /* The SKU follows the name until it is typed over. */
+  const [typedSku, setTypedSku] = useState<string | null>(null);
+  const sku = typedSku ?? suggestSku(name);
   const [itemClass, setItemClass] = useState<Product['item_class']>('stocked');
-  const [stockUnit, setStockUnit] = useState(each?.id ?? '');
+  /* The units may still be loading when the form opens: fall back to the default once they arrive. */
+  const [chosenUnit, setStockUnit] = useState('');
+  const stockUnit = chosenUnit || each?.id || '';
   const [categoryId, setCategoryId] = useState('');
   const [manufacturer, setManufacturer] = useState('');
   const [modelCode, setModelCode] = useState('');
@@ -362,17 +365,18 @@ function ProductDialog({
       }),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['products'] });
-      toast.show('success', 'Product added.');
+      toast.show('success', `${name.trim()} added.`);
       onClose();
     },
     onError: setError,
   });
 
+  const folded = Boolean(fieldError(error, 'barcode'));
   const ready = sku.trim().length >= 3 && name.trim().length > 0 && Boolean(stockUnit);
 
   return (
     <Dialog
-      title="Add product"
+      title="New product"
       size="lg"
       onClose={onClose}
       footer={
@@ -395,10 +399,20 @@ function ProductDialog({
         {error ? <Alert tone="error">{describe(error).message}</Alert> : null}
 
         <div className="form-grid form-grid--two">
+          <Field label="Name" required full error={fieldError(error, 'name')}>
+            {(id) => (
+              <TextInput
+                id={id}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                autoFocus
+              />
+            )}
+          </Field>
           <Field
             label="SKU"
             required
-            hint="Three to forty characters. Identifies the product on import."
+            hint="3 to 40 characters"
             error={fieldError(error, 'sku')}
           >
             {(id, describedBy) => (
@@ -406,21 +420,24 @@ function ProductDialog({
                 id={id}
                 aria-describedby={describedBy}
                 value={sku}
-                onChange={(event) => setSku(event.target.value.toUpperCase())}
+                onChange={(event) => setTypedSku(event.target.value.toUpperCase())}
                 spellCheck={false}
-                autoFocus
               />
             )}
           </Field>
-
-          <Field label="Name" required error={fieldError(error, 'name')}>
+          <Field label="List price" optional>
             {(id) => (
-              <TextInput id={id} value={name} onChange={(event) => setName(event.target.value)} />
+              <TextInput
+                id={id}
+                numeric
+                value={listPrice}
+                onChange={(event) => setListPrice(event.target.value)}
+                placeholder="0.00"
+              />
             )}
           </Field>
-
           <Field
-            label="Classification"
+            label="Type"
             required
             hint={CLASS_HINT[itemClass]}
             error={fieldError(error, 'item_class')}
@@ -442,12 +459,10 @@ function ProductDialog({
               </Select>
             )}
           </Field>
-
-          <Field label="Stock unit" required hint="The unit stock is held and valued in.">
-            {(id, describedBy) => (
+          <Field label="Unit" required>
+            {(id) => (
               <Select
                 id={id}
-                aria-describedby={describedBy}
                 value={stockUnit}
                 onChange={(event) => setStockUnit(event.target.value)}
               >
@@ -459,129 +474,77 @@ function ProductDialog({
               </Select>
             )}
           </Field>
-
-          <Field label="Category" optional>
-            {(id) => (
-              <Select
-                id={id}
-                value={categoryId}
-                onChange={(event) => setCategoryId(event.target.value)}
-              >
-                <option value="">Uncategorised</option>
-                {categories.map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {'— '.repeat(category.depth)}
-                    {category.name}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </Field>
-
-          <Field label="Indicative price" optional hint="The quotation engine computes the actual one.">
-            {(id, describedBy) => (
-              <TextInput
-                id={id}
-                aria-describedby={describedBy}
-                numeric
-                value={listPrice}
-                onChange={(event) => setListPrice(event.target.value)}
-                placeholder="0.00"
-              />
-            )}
-          </Field>
-
-          <Field label="Manufacturer" optional>
-            {(id) => (
-              <TextInput
-                id={id}
-                value={manufacturer}
-                onChange={(event) => setManufacturer(event.target.value)}
-              />
-            )}
-          </Field>
-
-          <Field label="Model" optional>
-            {(id) => (
-              <TextInput
-                id={id}
-                value={modelCode}
-                onChange={(event) => setModelCode(event.target.value)}
-              />
-            )}
-          </Field>
-
-          <Field label="Description" optional full>
-            {(id) => (
-              <TextArea
-                id={id}
-                rows={2}
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-              />
-            )}
-          </Field>
         </div>
 
-        <fieldset className="fieldset">
-          <legend className="fieldset__legend">Barcode</legend>
-          <div className="form-grid form-grid--two">
-            <Field
-              label="Barcode"
-              optional
-              hint="Checked against its symbology before it is accepted."
-              error={fieldError(error, 'barcode')}
-            >
-              {(id, describedBy) => (
-                <TextInput
-                  id={id}
-                  aria-describedby={describedBy}
-                  numeric
-                  value={barcode}
-                  onChange={(event) => setBarcode(event.target.value)}
-                  spellCheck={false}
-                />
-              )}
-            </Field>
-            <Field label="Symbology">
-              {(id) => (
-                <Select
-                  id={id}
-                  value={barcodeKind}
-                  onChange={(event) => setBarcodeKind(event.target.value)}
-                >
-                  {[
-                    ['ean_13', 'EAN-13'],
-                    ['ean_8', 'EAN-8'],
-                    ['upc_a', 'UPC-A'],
-                    ['itf_14', 'ITF-14'],
-                    ['code_128', 'CODE-128'],
-                    ['code_39', 'CODE-39'],
-                    ['internal', 'Internal'],
-                  ].map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
-          </div>
-        </fieldset>
-
-        {holdsStock ? (
-          <fieldset className="fieldset">
-            <legend className="fieldset__legend">Stock handling</legend>
+        <Disclosure summary="More details" open={folded || undefined}>
+          <div className="stack gap-4">
             <div className="form-grid form-grid--two">
-              <Field label="Tracking" hint="Batch or serial identification of individual units.">
-                {(id, describedBy) => (
+              <Field label="Category" optional>
+                {(id) => (
                   <Select
                     id={id}
-                    aria-describedby={describedBy}
-                    value={tracking}
-                    onChange={(event) => setTracking(event.target.value)}
+                    value={categoryId}
+                    onChange={(event) => setCategoryId(event.target.value)}
                   >
-                    {Object.entries(TRACKING_LABEL).map(([value, label]) => (
+                    <option value="">Uncategorised</option>
+                    {categories.map((category) => (
+                      <option key={category.id} value={category.id}>
+                        {'— '.repeat(category.depth)}
+                        {category.name}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </Field>
+              <Field label="Manufacturer" optional>
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    value={manufacturer}
+                    onChange={(event) => setManufacturer(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label="Model" optional>
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    value={modelCode}
+                    onChange={(event) => setModelCode(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field
+                label="Barcode"
+                optional
+                error={fieldError(error, 'barcode')}
+              >
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    numeric
+                    value={barcode}
+                    onChange={(event) => setBarcode(event.target.value)}
+                    spellCheck={false}
+                  />
+                )}
+              </Field>
+              <Field label="Barcode type">
+                {(id) => (
+                  <Select
+                    id={id}
+                    value={barcodeKind}
+                    onChange={(event) => setBarcodeKind(event.target.value)}
+                  >
+                    {[
+                      ['ean_13', 'EAN-13'],
+                      ['ean_8', 'EAN-8'],
+                      ['upc_a', 'UPC-A'],
+                      ['itf_14', 'ITF-14'],
+                      ['code_128', 'CODE-128'],
+                      ['code_39', 'CODE-39'],
+                      ['internal', 'Internal'],
+                    ].map(([value, label]) => (
                       <option key={value} value={value}>
                         {label}
                       </option>
@@ -589,21 +552,62 @@ function ProductDialog({
                   </Select>
                 )}
               </Field>
-              <div style={{ alignSelf: 'end', paddingBottom: 'var(--space-2)' }}>
-                <Checkbox
-                  label="Requires an expiry date"
-                  checked={requiresExpiry}
-                  onChange={setRequiresExpiry}
-                />
-              </div>
+              <Field label="Description" optional full>
+                {(id) => (
+                  <TextArea
+                    id={id}
+                    rows={2}
+                    value={description}
+                    onChange={(event) => setDescription(event.target.value)}
+                  />
+                )}
+              </Field>
             </div>
-          </fieldset>
-        ) : (
-          <Alert tone="info" title={`${CLASS_LABEL[itemClass]} items hold no stock`}>
-            {CLASS_HINT[itemClass]} Tracking and expiry do not apply.
-          </Alert>
-        )}
+            {holdsStock ? (
+              <fieldset className="fieldset">
+                <legend className="fieldset__legend">Stock handling</legend>
+                <div className="form-grid form-grid--two">
+                  <Field label="Tracking" hint="Batch or serial numbers">
+                    {(id, describedBy) => (
+                      <Select
+                        id={id}
+                        aria-describedby={describedBy}
+                        value={tracking}
+                        onChange={(event) => setTracking(event.target.value)}
+                      >
+                        {Object.entries(TRACKING_LABEL).map(([value, label]) => (
+                          <option key={value} value={value}>
+                            {label}
+                          </option>
+                        ))}
+                      </Select>
+                    )}
+                  </Field>
+                  <div style={{ alignSelf: 'end', paddingBottom: 'var(--space-2)' }}>
+                    <Checkbox
+                      label="Has an expiry date"
+                      checked={requiresExpiry}
+                      onChange={setRequiresExpiry}
+                    />
+                  </div>
+                </div>
+              </fieldset>
+            ) : null}
+          </div>
+        </Disclosure>
       </div>
     </Dialog>
   );
+}
+
+/** A readable SKU from the product name: the first letters of its first words. */
+function suggestSku(name: string): string {
+  return name
+    .toUpperCase()
+    .replace(/[^A-Z0-9 ]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 3)
+    .map((word) => word.slice(0, 3))
+    .join('-');
 }
