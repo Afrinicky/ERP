@@ -40,6 +40,7 @@ import type {
   BudgetSummary,
   Business,
   BusinessDirectory,
+  DeletedBusiness,
   CashClassRecord,
   CashFlow,
   CashForecast,
@@ -277,6 +278,7 @@ export class ServiceUnreachableError extends Error {
 let businessKey: string | null = readChosenBusiness();
 let sessionToken: string | null = readStoredToken(businessKey);
 let onUnauthenticated: (() => void) | null = null;
+let onBusinessGone: (() => void) | null = null;
 
 function readChosenBusiness(): string | null {
   // A window opened for another business is told which in its address.
@@ -461,6 +463,11 @@ export function setUnauthenticatedHandler(handler: (() => void) | null): void {
   onUnauthenticated = handler;
 }
 
+/** Called when a request finds its business gone from the installation: deleted elsewhere. */
+export function setBusinessGoneHandler(handler: (() => void) | null): void {
+  onBusinessGone = handler;
+}
+
 /**
  * Fetch markup rather than JSON, for the designer's preview.
  *
@@ -634,6 +641,7 @@ async function request<T>(
       },
     );
     if (error.isUnauthenticated && onUnauthenticated) onUnauthenticated();
+    if (error.code === 'business_unknown' && onBusinessGone) onBusinessGone();
     throw error;
   }
 
@@ -645,6 +653,8 @@ export const api = {
     list: () => request<BusinessDirectory>('GET', '/businesses'),
     add: () => request<{ key: string }>('POST', '/businesses'),
     remove: (key: string) => request<void>('DELETE', `/businesses/${key}`),
+    deleted: () => request<DeletedBusiness[]>('GET', '/businesses/deleted'),
+    restore: (file: string) => request<{ key: string }>('POST', '/businesses/restore', { file }),
   },
 
   setup: {
@@ -664,6 +674,12 @@ export const api = {
   business: {
     get: () => request<Business>('GET', '/business'),
     amend: (changes: Partial<Business>) => request<Business>('PATCH', '/business', changes),
+    /** Delete the business signed in to, after a final backup. ADR-0011. */
+    delete: (password: string, confirmName: string) =>
+      request<{ backup: string }>('POST', '/business/deletion', {
+        password,
+        confirm_name: confirmName,
+      }),
     branches: (includeInactive = false) =>
       request<Branch[]>('GET', '/branches', undefined, { include_inactive: includeInactive }),
     createBranch: (payload: {

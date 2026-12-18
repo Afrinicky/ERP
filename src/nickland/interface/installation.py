@@ -11,7 +11,9 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
+from nickland.application.services import retirement
 from nickland.application.services.directory import BusinessCard, describe_business
 from nickland.domain.errors import (
     BusinessNotChosenError,
@@ -23,6 +25,7 @@ from nickland.interface.runtime import Runtime, issue_setup_code
 from nickland.persistence.engine import create_database_engine, create_session_factory
 from nickland.persistence.schema import ensure_current, is_current
 from nickland.platform.businesses import PRIMARY_KEY, BusinessRegistry, RegisteredBusiness
+from nickland.platform.clock import Clock
 from nickland.platform.config import DeploymentMode, Settings
 from nickland.platform.logging import get_logger
 
@@ -46,6 +49,9 @@ class Installation:
         self.local_token = primary.local_token
         self._runtimes: dict[str, Runtime] = {PRIMARY_KEY: primary}
         self._lock = threading.RLock()
+        self._seen: float | None = None
+        """When the list was last read; unread at first, so a first business deleted
+        before this start is never served."""
 
     @property
     def settings(self) -> Settings:
@@ -56,8 +62,8 @@ class Installation:
         return self._registry
 
     @property
-    def primary(self) -> Runtime:
-        return self._runtimes[PRIMARY_KEY]
+    def clock(self) -> Clock:
+        return self._clock
 
     @property
     def lan_host(self) -> bool:
@@ -76,10 +82,12 @@ class Installation:
         one; with several, it must say which.
         """
         if not key:
-            if len(self._registry.entries()) > 1:
+            entries = self._registry.entries()
+            if len(entries) > 1:
                 raise BusinessNotChosenError("Choose a business first.")
-            return self.primary
+            key = entries[0].key
         with self._lock:
+            self.forget_removed()
             cached = self._runtimes.get(key)
             if cached is not None:
                 return cached
@@ -155,6 +163,75 @@ class Installation:
         self._discard(key)
         logger.info("Business %s removed before it was set up", key)
 
+    def delete(self, key: str, *, name: str, deleted_by: str) -> Path:
+        """Delete a business that has been set up, after a verified final backup.
+
+        Returns the final backup, kept under ``deleted-businesses/``. The caller has
+        confirmed who asks and recorded the deletion, and holds no connection to the
+        business's database, which is closed here before its files are deleted.
+        """
+        if not self.can_add:
+            raise ManagedOnHostError(
+                "A business on the host computer is deleted there, with "
+                "nickland-host business remove."
+            )
+        runtime = self.runtime(key)
+        if runtime.engine.dialect.name != "sqlite":
+            raise ConflictError(
+                "This business is kept on a PostgreSQL server, and is deleted by whoever "
+                "looks after that server."
+            )
+        # Taken outside the lock, which every request takes to find its business: a large
+        # business's backup holds up no other. Its sessions are already ended, so nothing
+        # is written to it meanwhile.
+        archive = retirement.take_final_backup(
+            runtime.session_factory,
+            runtime.engine,
+            runtime.settings,
+            runtime.clock,
+            destination=self._registry.deleted_directory,
+            key=key,
+            name=name,
+            deleted_by=deleted_by,
+        )
+        with self._lock:
+            self._runtimes.pop(key, None)
+            runtime.engine.dispose()
+            complete = self._registry.remove(key)
+            self._seen = self._registry.signature()
+        logger.warning("Business %s deleted. Its final backup is %s", key, archive)
+        if not complete:
+            logger.warning("Business %s: files still open are deleted at the next start", key)
+        return archive
+
+    def deleted(self) -> list[retirement.DeletedBusiness]:
+        """The deleted businesses whose final backups are kept, to bring one back."""
+        if not self.can_add:
+            return []
+        return retirement.deleted_businesses(self._registry.deleted_directory)
+
+    def restore(self, file: str) -> str:
+        """Bring a deleted business back, as a business of its own, from its final backup.
+
+        Returns its key. The backup then sits among the business's own backups.
+        """
+        if not self.can_add:
+            raise ManagedOnHostError(
+                "A business is restored on the host computer, with nickland-host business restore."
+            )
+        archive = retirement.final_backup(self._registry.deleted_directory, file)
+        entry = self._registry.add()
+        try:
+            retirement.unpack(archive, entry.folder, postgres_bin=self._settings.postgres_bin)
+            runtime = self.runtime(entry.key)
+            name = retirement.record_restored(runtime.session_factory, runtime.clock, archive)
+        except Exception:
+            self._discard(entry.key)
+            raise
+        retirement.keep_beside(archive, runtime.settings.backup_directory)
+        logger.info("Business %s (%s) restored from %s", entry.key, name, archive.name)
+        return entry.key
+
     def dispose(self) -> None:
         with self._lock:
             for runtime in self._runtimes.values():
@@ -168,6 +245,19 @@ class Installation:
             if runtime is not None:
                 runtime.engine.dispose()
             self._registry.remove(key)
+            self._seen = self._registry.signature()
+
+    def forget_removed(self) -> None:
+        """Close the runtime of a business taken off the list by another process, as
+        nickland-host business remove takes one off a running host's list."""
+        signature = self._registry.signature()
+        if signature == self._seen:
+            return
+        self._seen = signature
+        listed = {entry.key for entry in self._registry.entries()}
+        for key in [key for key in self._runtimes if key not in listed]:
+            self._runtimes.pop(key).engine.dispose()
+            logger.info("Business %s is no longer on the list and was closed", key)
 
     def _build(self, entry: RegisteredBusiness) -> Runtime:
         settings = self._registry.settings_for(entry)
@@ -202,6 +292,7 @@ class Installation:
             clock=self._clock,
             local_token=self.local_token,
             setup_code_digest=entry.setup_code_digest,
+            key=entry.key,
         )
         if self.lan_host and not runtime.setup_code_required and self._setup_required(runtime):
             # Added by hand rather than with nickland-host business add, so no code was

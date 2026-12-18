@@ -247,6 +247,33 @@ class IdentityService:
 
     # -- password ---------------------------------------------------------------------
 
+    def confirm_password(self, actor: Actor, password: str) -> None:
+        """Confirm the acting user's own password before an action that cannot be undone.
+
+        A wrong password counts toward lockout, as at sign-in, so an unattended session
+        cannot be used to guess it.
+        """
+        user = self._require_user(actor.business_id, actor.user_id)
+        if verify_password(password, user.password_hash):
+            user.failed_attempts = 0
+            return
+        now = self._clock.now()
+        user.failed_attempts += 1
+        locked_until = self.terms(actor.business_id).lockout.lock_until(user.failed_attempts, now)
+        if locked_until is not None:
+            user.locked_until = locked_until
+            user.failed_attempts = 0
+            self._audit.record(
+                actor,
+                AuditAction.ACCOUNT_LOCKED,
+                entity_type="user",
+                entity_id=user.id,
+                entity_label=user.username,
+                context={"locked_until": locked_until, "device": actor.device},
+            )
+        self._persist_failure()
+        raise ValidationError("The password is incorrect.", field="password")
+
     def change_password(self, actor: Actor, *, current_password: str, new_password: str) -> None:
         """Change the acting user's own password."""
         user = self._require_user(actor.business_id, actor.user_id)

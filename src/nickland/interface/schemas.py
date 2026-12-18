@@ -48,6 +48,28 @@ class BusinessAddedReply(Reply):
     key: str
 
 
+class DeleteBusinessContract(Contract):
+    password: str = Field(min_length=1, max_length=1024)
+    confirm_name: str = Field(min_length=1, max_length=200)
+    """The business's name, typed out."""
+
+
+class BusinessDeletedReply(Reply):
+    backup: str
+    """The final backup's file, in the installation's deleted-businesses folder."""
+
+
+class DeletedBusinessReply(Reply):
+    file: str
+    name: str
+    deleted_at: datetime | None
+    deleted_by: str | None
+
+
+class RestoreBusinessContract(Contract):
+    file: str = Field(min_length=1, max_length=255)
+
+
 # -- setup -----------------------------------------------------------------------------
 
 

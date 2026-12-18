@@ -39,6 +39,14 @@ export interface BusinessDirectory {
   can_add: boolean;
 }
 
+/** A deleted business whose final backup is kept, so it can be brought back. */
+export interface DeletedBusiness {
+  file: string;
+  name: string;
+  deleted_at: string | null;
+  deleted_by: string | null;
+}
+
 export interface SetupStatus {
   setup_required: boolean;
   presets: Preset[];

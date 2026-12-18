@@ -812,6 +812,38 @@ a.breadcrumb__link:hover {
   list-style: none;
 }
 
+.deleted-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.deleted-list__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-top: var(--border-hairline) solid var(--colour-border-subtle);
+}
+
+.deleted-list__item:first-child {
+  border-top: 0;
+}
+
+.deleted-list__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.deleted-list__name {
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .business-list__alert {
   padding: var(--space-4) var(--space-4) var(--space-2);
 }

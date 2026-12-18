@@ -119,6 +119,7 @@ SCHEDULE_INTERVAL_SECONDS = 60
 
 
 BACKUP_CHECK_SECONDS = 900
+LIST_CHECK_SECONDS = 5
 
 
 def _for_each_business(
@@ -154,7 +155,7 @@ async def _run_report_schedules(installation: Installation) -> None:
         with unit_of_work(runtime.session_factory) as session:
             return run_schedules(session, clock=runtime.clock)
 
-    clock = installation.primary.clock
+    clock = installation.clock
     register("Scheduled reports", SCHEDULE_INTERVAL_SECONDS)
     await asyncio.sleep(15)
     while True:
@@ -167,11 +168,22 @@ async def _run_report_schedules(installation: Installation) -> None:
         await asyncio.sleep(SCHEDULE_INTERVAL_SECONDS)
 
 
+async def _watch_the_list(installation: Installation) -> None:
+    """Close a business taken off the list by another process within seconds, so its
+    database is free to be dropped."""
+    while True:
+        await asyncio.sleep(LIST_CHECK_SECONDS)
+        try:
+            await asyncio.to_thread(installation.forget_removed)
+        except Exception:
+            logger.exception("The list of businesses could not be read")
+
+
 async def _run_backups(installation: Installation) -> None:
     """A verified backup of each business whenever its last is older than the interval."""
     from nickland.application.workers import beat, register
 
-    clock = installation.primary.clock
+    clock = installation.clock
     register("Scheduled backups", BACKUP_CHECK_SECONDS)
     await asyncio.sleep(60)
     while True:
@@ -247,12 +259,14 @@ def create_application(
             active.environment.value,
         )
         registry = BusinessRegistry(active)
+        registry.purge_leftovers()
         for entry in registry.entries():
             _apply_staged_restore(registry.settings_for(entry))
         runners = (
             [
                 asyncio.create_task(_run_report_schedules(installation)),
                 asyncio.create_task(_run_backups(installation)),
+                asyncio.create_task(_watch_the_list(installation)),
             ]
             if active.environment is not Environment.TEST
             else []
@@ -307,6 +321,7 @@ def create_application(
 
     for router in (
         businesses.router,
+        businesses.current,
         setup.router,
         session.router,
         users.router,

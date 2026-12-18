@@ -12,6 +12,7 @@ import {
   forgetBusiness,
   getBusinessKey,
   ServiceError,
+  setBusinessGoneHandler,
   ServiceUnreachableError,
 } from '@/api/client';
 import { Alert, Button, Card, Skeleton, ToastProvider } from '@/components/primitives';
@@ -134,6 +135,17 @@ function BusinessGate() {
     switchBusiness();
   }, [currentKey, switchBusiness]);
 
+  const leaveDeleted = useCallback(() => {
+    if (currentKey) forgetBusiness(currentKey);
+    switchBusiness();
+  }, [currentKey, switchBusiness]);
+
+  // Deleted from another window, or on the host: back to the list.
+  useEffect(() => {
+    setBusinessGoneHandler(leaveDeleted);
+    return () => setBusinessGoneHandler(null);
+  }, [leaveDeleted]);
+
   const value = useMemo<BusinessesState | null>(
     () =>
       current && businesses
@@ -143,10 +155,11 @@ function BusinessGate() {
             canAdd: directory.data?.can_add ?? false,
             switchBusiness,
             cancelNew,
+            leaveDeleted,
             refresh: () => void refresh(),
           }
         : null,
-    [current, businesses, directory.data?.can_add, switchBusiness, cancelNew, refresh],
+    [current, businesses, directory.data?.can_add, switchBusiness, cancelNew, leaveDeleted, refresh],
   );
 
   if (directory.isLoading) return <Starting />;
@@ -167,16 +180,10 @@ function BusinessGate() {
 function Entry() {
   const client = useQueryClient();
   const { status } = useSession();
-  const { switchBusiness, refresh } = useBusinesses();
+  const { refresh } = useBusinesses();
   const [provisioned, setProvisioned] = useState(false);
 
   const setup = useQuery({ queryKey: ['setup'], queryFn: api.setup.status, retry: 1 });
-
-  // The business was taken off the installation from elsewhere: back to the list.
-  const gone = setup.error instanceof ServiceError && setup.error.code === 'business_unknown';
-  useEffect(() => {
-    if (gone) switchBusiness();
-  }, [gone, switchBusiness]);
 
   if (setup.isLoading || status === 'resolving') {
     return <Starting />;

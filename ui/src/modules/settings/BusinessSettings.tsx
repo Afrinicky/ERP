@@ -19,6 +19,7 @@ import {
   TextInput,
   useToast,
 } from '@/components/primitives';
+import { useBusinesses } from '@/lib/businesses';
 import { describe, fieldError } from '@/lib/errors';
 import { dateTime } from '@/lib/format';
 import { useSession } from '@/lib/session';
@@ -30,6 +31,7 @@ const MONTHS = [
 
 export function BusinessSettings() {
   const { can, refresh } = useSession();
+  const { canAdd } = useBusinesses();
   const client = useQueryClient();
   const toast = useToast();
 
@@ -262,7 +264,105 @@ export function BusinessSettings() {
       </Card>
 
       <Locations />
+
+      {editable && canAdd ? <DeleteBusiness name={current.trading_name || current.name} /> : null}
     </div>
+  );
+}
+
+/*
+ * Deleting the business: its administrator types its name and their password. The service
+ * keeps a verified final backup before anything is deleted, and the business can be
+ * brought back from it on the list of businesses (ADR-0011).
+ */
+function DeleteBusiness({ name }: { name: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Card title="Delete business">
+      <div className="row row--between gap-4">
+        <p className="muted">Its users and records are deleted. A final backup is kept.</p>
+        <Button tone="destructive" onClick={() => setOpen(true)}>
+          Delete business
+        </Button>
+      </div>
+      {open ? <DeleteBusinessDialog name={name} onClose={() => setOpen(false)} /> : null}
+    </Card>
+  );
+}
+
+function DeleteBusinessDialog({ name, onClose }: { name: string; onClose: () => void }) {
+  const { leaveDeleted } = useBusinesses();
+  const toast = useToast();
+  const [typed, setTyped] = useState('');
+  const [password, setPassword] = useState('');
+
+  const deletion = useMutation({
+    mutationFn: () => api.business.delete(password, typed.trim()),
+    onSuccess: () => {
+      toast.show('success', `${name} deleted.`);
+      leaveDeleted();
+    },
+  });
+  const ready = typed.trim() === name && password.length > 0;
+
+  return (
+    <Dialog
+      title={`Delete ${name}`}
+      size="sm"
+      onClose={onClose}
+      footer={
+        <>
+          <Button tone="plain" onClick={onClose} disabled={deletion.isPending}>
+            Cancel
+          </Button>
+          <Button
+            tone="destructive"
+            busy={deletion.isPending}
+            disabled={!ready}
+            onClick={() => deletion.mutate()}
+          >
+            Delete business
+          </Button>
+        </>
+      }
+    >
+      <div className="stack gap-4">
+        {deletion.error && !describe(deletion.error).field ? (
+          <Alert tone="error">{describe(deletion.error).message}</Alert>
+        ) : null}
+        <Field
+          label={`Type ${name} to confirm`}
+          required
+          error={fieldError(deletion.error, 'confirm_name')}
+        >
+          {(id, describedBy) => (
+            <TextInput
+              id={id}
+              aria-describedby={describedBy}
+              value={typed}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => setTyped(event.target.value)}
+            />
+          )}
+        </Field>
+        <Field label="Your password" required error={fieldError(deletion.error, 'password')}>
+          {(id, describedBy) => (
+            <TextInput
+              id={id}
+              type="password"
+              aria-describedby={describedBy}
+              value={password}
+              autoComplete="current-password"
+              onChange={(event) => setPassword(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && ready && !deletion.isPending) deletion.mutate();
+              }}
+            />
+          )}
+        </Field>
+      </div>
+    </Dialog>
   );
 }
 

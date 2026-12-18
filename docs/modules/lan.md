@@ -67,6 +67,20 @@ with their keys.
 `upgrade` and `backup` act on every business, and `--business <key>` limits them to one.
 `transfer` and `drill` act on the first business unless `--business` names another.
 
+`nickland-host business remove <key>` deletes a business. It asks for the business's
+name, or takes `--confirm-name`. It records the deletion in the business's own audit
+trail and ends every session in it. Then it takes a final backup, verifies it and keeps it
+in `deleted-businesses/` in the data directory. Nothing is deleted unless the backup
+verifies. The business then leaves the list, the running host closes its database
+within seconds, and the schema owner drops it. If something else still holds the
+database, the command says so and leaves it to be dropped by hand; `--admin-url` gives a
+superuser connection that can end other sessions. The first business is the database
+`NICKLAND_DATABASE_URL` names, and is not removed this way.
+
+`nickland-host business restore <archive>` brings a deleted business back from its final
+backup into a new database, with its own users and records, and lists it again. `business
+list` shows the final backups kept. Workstations cannot delete or restore a business.
+
 ## Clients
 
 Each client sets `NICKLAND_DEPLOYMENT_MODE=lan_client`, `NICKLAND_HOST_URL`

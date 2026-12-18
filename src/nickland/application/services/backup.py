@@ -338,53 +338,7 @@ class BackupService:
         return destination, tables
 
     def _verify(self, archive: Path) -> tuple[bool, str]:
-        """Verify the archive: its members, the database within it, and every attachment
-        against the digest recorded when it was taken."""
-        try:
-            with zipfile.ZipFile(archive) as bundle:
-                damaged = bundle.testzip()
-                if damaged is not None:
-                    return False, f"Archive member is corrupt: {damaged}"
-                names = set(bundle.namelist())
-                recorded = (
-                    json.loads(bundle.read("manifest.json")) if "manifest.json" in names else {}
-                )
-                for relative, expected in (recorded.get("attachments") or {}).items():
-                    stored = f"attachments/{relative}"
-                    if stored not in names:
-                        return False, f"Attachment missing from the archive: {relative}"
-                    if hashlib.sha256(bundle.read(stored)).hexdigest() != expected:
-                        return False, f"Attachment altered in the archive: {relative}"
-                with tempfile.TemporaryDirectory() as staging:
-                    if "database/nickland.dump" in names:
-                        extracted = Path(staging) / "nickland.dump"
-                        with (
-                            bundle.open("database/nickland.dump") as member,
-                            extracted.open("wb") as out,
-                        ):
-                            shutil.copyfileobj(member, out)
-                        objects = pgtools.list_contents(
-                            extracted, directory=self._settings.postgres_bin
-                        )
-                        return True, f"Dump readable: {objects} objects listed."
-                    if "database/nickland.db" not in names:
-                        return False, "Archive does not contain a database."
-                    extracted = Path(staging) / "nickland.db"
-                    with bundle.open("database/nickland.db") as member, extracted.open("wb") as out:
-                        shutil.copyfileobj(member, out)
-                    connection = sqlite3.connect(f"file:{extracted}?mode=ro", uri=True)
-                    try:
-                        result = connection.execute("PRAGMA integrity_check").fetchone()[0]
-                        if result != "ok":
-                            return False, f"Integrity check reported: {result}"
-                        tables = connection.execute(
-                            "SELECT COUNT(*) FROM sqlite_master WHERE type='table'"
-                        ).fetchone()[0]
-                    finally:
-                        connection.close()
-            return True, f"Integrity check passed. {tables} tables present."
-        except Exception as error:
-            return False, f"Verification failed: {error}"
+        return verify_archive(archive, postgres_bin=self._settings.postgres_bin)
 
     # -- the restore drill ----------------------------------------------------------------
 
@@ -508,6 +462,52 @@ class BackupService:
                 return connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
         except Exception:
             return None
+
+
+def verify_archive(archive: Path, *, postgres_bin: Path | None = None) -> tuple[bool, str]:
+    """Verify the archive: its members, the database within it, and every attachment
+    against the digest recorded when it was taken."""
+    try:
+        with zipfile.ZipFile(archive) as bundle:
+            damaged = bundle.testzip()
+            if damaged is not None:
+                return False, f"Archive member is corrupt: {damaged}"
+            names = set(bundle.namelist())
+            recorded = json.loads(bundle.read("manifest.json")) if "manifest.json" in names else {}
+            for relative, expected in (recorded.get("attachments") or {}).items():
+                stored = f"attachments/{relative}"
+                if stored not in names:
+                    return False, f"Attachment missing from the archive: {relative}"
+                if hashlib.sha256(bundle.read(stored)).hexdigest() != expected:
+                    return False, f"Attachment altered in the archive: {relative}"
+            with tempfile.TemporaryDirectory() as staging:
+                if "database/nickland.dump" in names:
+                    extracted = Path(staging) / "nickland.dump"
+                    with (
+                        bundle.open("database/nickland.dump") as member,
+                        extracted.open("wb") as out,
+                    ):
+                        shutil.copyfileobj(member, out)
+                    objects = pgtools.list_contents(extracted, directory=postgres_bin)
+                    return True, f"Dump readable: {objects} objects listed."
+                if "database/nickland.db" not in names:
+                    return False, "Archive does not contain a database."
+                extracted = Path(staging) / "nickland.db"
+                with bundle.open("database/nickland.db") as member, extracted.open("wb") as out:
+                    shutil.copyfileobj(member, out)
+                connection = sqlite3.connect(f"file:{extracted}?mode=ro", uri=True)
+                try:
+                    result = connection.execute("PRAGMA integrity_check").fetchone()[0]
+                    if result != "ok":
+                        return False, f"Integrity check reported: {result}"
+                    tables = connection.execute(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type='table'"
+                    ).fetchone()[0]
+                finally:
+                    connection.close()
+        return True, f"Integrity check passed. {tables} tables present."
+    except Exception as error:
+        return False, f"Verification failed: {error}"
 
 
 def _database_statement(engine: Engine, template: str, name: str) -> None:
