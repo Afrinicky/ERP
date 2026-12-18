@@ -106,6 +106,30 @@ export interface SignInResult {
   actor: Actor;
 }
 
+export type PaymentAccountKind = 'bank' | 'mobile_money' | 'other';
+
+/** Where the business is paid, as printed on its documents. */
+export interface PaymentAccount {
+  id: string;
+  kind: PaymentAccountKind;
+  provider: string;
+  account_name: string | null;
+  account_number: string | null;
+  branch: string | null;
+  swift: string | null;
+  currency_code: string | null;
+  note: string | null;
+  print_by_default: boolean;
+  position: number;
+  is_active: boolean;
+}
+
+/** Which payment details one document prints; ``payment_account_ids`` left out is the defaults. */
+export interface PaymentChoice {
+  payment_account_ids?: string[] | null;
+  extra_payment_details?: { label: string; value: string }[];
+}
+
 export interface Business {
   id: string;
   name: string;

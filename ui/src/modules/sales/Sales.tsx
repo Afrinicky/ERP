@@ -7,7 +7,7 @@
  * on are the same screen, read with different rights.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { Button, Tabs } from "@/components/primitives";
@@ -61,18 +61,29 @@ const VIEWS: { id: View; label: string }[] = [
 
 export function Sales() {
   const { can } = useSession();
-  const [view, setView] = useView<View>(NAMES, "overview");
-  const [focused, setFocused] = useState<string | null>(null);
+  const [view] = useView<View>(NAMES, "overview");
   const [parameters, setParameters] = useSearchParams();
+  /* The record a view is opened on is in the address too, so coming back to the
+     page after adding a supplier or a product lands on the same record. */
+  const focused = parameters.get("focus");
   const [asked, forget] = useInstruction("new");
   const current = VIEWS.find((item) => item.id === view) ?? VIEWS[0]!;
   const mayQuote = can("quotation.manage");
   const mode = mayQuote ? modeOf(parameters.get("build"), parameters.get("customer")) : null;
 
-  const open = (next: View, requestId?: string) => {
-    setFocused(requestId ?? null);
-    setView(next);
-  };
+  const open = (next: View, id?: string | null) =>
+    setParameters(
+      (currentParameters) => {
+        const changed = new URLSearchParams(currentParameters);
+        if (next === "overview") changed.delete("tab");
+        else changed.set("tab", next);
+        if (id) changed.set("focus", id);
+        else changed.delete("focus");
+        return changed;
+      },
+      { replace: true },
+    );
+  const setFocused = (id: string | null) => open(view, id);
 
   /** Open the builder; ``build`` is new, request:<id>, edit:<id> or copy:<id>. */
   const build = (what: string) =>
@@ -98,7 +109,10 @@ export function Sales() {
           const next = new URLSearchParams(currentParameters);
           next.delete("build");
           next.delete("customer");
-          if (focus) next.set("tab", "quotations");
+          if (focus) {
+            next.set("tab", "quotations");
+            next.set("focus", focus);
+          }
           return next;
         },
         { replace: true },
@@ -108,10 +122,7 @@ export function Sales() {
         key={parameters.get("build") ?? ""}
         mode={mode}
         onCancel={() => leave()}
-        onSaved={(quotation) => {
-          setFocused(quotation.id);
-          leave(quotation.id);
-        }}
+        onSaved={(quotation) => leave(quotation.id)}
       />
     );
   }
@@ -141,6 +152,8 @@ export function Sales() {
         {view === "requests" ? (
           <Requests
             canManage={can("rfq.manage")}
+            focusId={focused}
+            onFocus={setFocused}
             onSource={(requestId) => open("sourcing", requestId)}
             onQuote={
               can("quotation.manage")

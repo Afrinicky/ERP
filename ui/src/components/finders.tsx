@@ -248,3 +248,88 @@ export function ProductFinder({
     </div>
   );
 }
+
+/**
+ * An item on a document line: what the customer will read, with the catalogue
+ * searched as it is typed. Choosing a match takes the catalogue item; carrying on
+ * typing keeps the words as a description of something not catalogued; or the item
+ * can be added to the catalogue there and then.
+ */
+export function ItemInput({
+  description,
+  sku,
+  productId,
+  onType,
+  onTake,
+  onAddProduct,
+  label = 'Item',
+  placeholder = 'Type an item or search the catalogue',
+}: {
+  description: string;
+  sku: string | null;
+  productId: string | null;
+  onType: (description: string) => void;
+  onTake: (product: Product) => void;
+  onAddProduct?: (typed: string) => void;
+  label?: string;
+  placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const settled = useSettled(description);
+  const frame = useDismiss(() => setOpen(false));
+
+  const term = settled.trim();
+  const results = useQuery({
+    queryKey: ['products', 'finder', term, true],
+    queryFn: () => api.catalogue.search({ term, sellable_only: true, limit: 6 }),
+    enabled: open && term.length >= 2,
+    staleTime: 30_000,
+  });
+
+  return (
+    <div className="quote-item finder" ref={frame}>
+      <div className="quote-item__field">
+        {sku ? <span className="quote-item__sku">{sku}</span> : null}
+        <input
+          className="input quote-input quote-input--item"
+          aria-label={label}
+          value={description}
+          placeholder={placeholder}
+          autoComplete="off"
+          onFocus={() => setOpen(true)}
+          onChange={(event) => {
+            onType(event.target.value);
+            setOpen(true);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' || event.key === 'Tab') setOpen(false);
+          }}
+        />
+      </div>
+      {open && term.length >= 2 && !productId ? (
+        <PickerList empty={results.isPending ? 'Searching…' : undefined}>
+          {(results.data?.items ?? []).map((product) => (
+            <PickerOption
+              key={product.id}
+              label={product.name}
+              secondary={product.sku}
+              onSelect={() => {
+                setOpen(false);
+                onTake(product);
+              }}
+            />
+          ))}
+          {onAddProduct && !results.isPending ? (
+            <PickerAction
+              label={`Add “${term}” as a new product`}
+              onSelect={() => {
+                setOpen(false);
+                onAddProduct(term);
+              }}
+            />
+          ) : null}
+        </PickerList>
+      ) : null}
+    </div>
+  );
+}

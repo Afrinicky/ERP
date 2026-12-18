@@ -8,6 +8,7 @@ import uuid
 
 from fastapi import APIRouter, Query, Response
 
+from nickland.application.services.payment_accounts import PaymentChoice
 from nickland.domain.documents import PageFormat
 from nickland.domain.errors import ValidationError
 from nickland.interface.dependencies import (
@@ -26,6 +27,7 @@ from nickland.interface.document_schemas import (
     TemplateReply,
     ThermalPreviewReply,
 )
+from nickland.interface.schemas import ExtraPaymentContract
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -192,13 +194,14 @@ def issue(
     in the sequence. A reprint afterwards serves these bytes and never re-renders.
     """
     page = PageFormat(payload.page) if payload.page else None
+    payment = payment_choice(payload.payment_account_ids, payload.extra_payment_details)
     if payload.source_type == "quotation":
         issued = documents.issue_from_quotation(
-            actor, payload.type_code, payload.source_id, page=page
+            actor, payload.type_code, payload.source_id, page=page, payment=payment
         )
     elif payload.source_type == "sales_invoice":
         issued = documents.issue_from_invoice(
-            actor, payload.source_id, type_code=payload.type_code, page=page
+            actor, payload.source_id, type_code=payload.type_code, page=page, payment=payment
         )
     else:
         raise ValidationError(
@@ -283,3 +286,15 @@ def acknowledge(
 
 
 __all__ = ["router"]
+
+
+def payment_choice(
+    account_ids: list[uuid.UUID] | None, extra: list[ExtraPaymentContract]
+) -> PaymentChoice | None:
+    """The operator's choice of payment details, or ``None`` for the defaults."""
+    if account_ids is None and not extra:
+        return None
+    return PaymentChoice(
+        account_ids=tuple(account_ids) if account_ids is not None else None,
+        extra=tuple((item.label, item.value) for item in extra),
+    )

@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import Field
 
-from nickland.interface.schemas import Contract, Reply
+from nickland.interface.schemas import Contract, ExtraPaymentContract, Reply
 
 
 class TemplateReply(Reply):
@@ -264,6 +264,9 @@ class IssueContract(Contract):
     source_type: str = Field(default="quotation", max_length=32)
     source_id: uuid.UUID
     page: str | None = Field(default=None, max_length=12)
+    payment_account_ids: list[uuid.UUID] | None = None
+    """The payment details to print; left out, the business's defaults."""
+    extra_payment_details: list[ExtraPaymentContract] = Field(default_factory=list)
 
 
 class AcknowledgeContract(Contract):

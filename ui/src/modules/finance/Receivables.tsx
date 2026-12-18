@@ -10,7 +10,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
-import type { CustomerDeposit, SalesInvoice } from "@/api/types";
+import type { CustomerDeposit, PaymentChoice, SalesInvoice } from "@/api/types";
+import { GenerateDocumentDialog } from "@/components/payment";
 import {
   Alert,
   Button,
@@ -815,6 +816,7 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
   const [kind, setKind] = useState<"contact" | "promise" | "dispute" | "resolved">("contact");
   const [promisedOn, setPromisedOn] = useState("");
   const [creditQuantities, setCreditQuantities] = useState<Record<string, string>>({});
+  const [generating, setGenerating] = useState(false);
 
   const refresh = () => {
     void queries.invalidateQueries({ queryKey: ["receivables"] });
@@ -849,11 +851,12 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
   });
   /* Rendered by the service from the invoice, then opened. */
   const onPaper = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (choice: PaymentChoice) => {
       const issued = await api.documents.issue({
         type_code: "invoice",
         source_type: "sales_invoice",
         source_id: invoiceId,
+        ...choice,
       });
       const url = await api.documents.file(issued.id);
       window.open(url, "_blank", "noreferrer");
@@ -861,9 +864,11 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
       return issued;
     },
     onSuccess: (issued) => {
+      setGenerating(false);
       void queries.invalidateQueries({ queryKey: ["documents"] });
       toast.show("success", `Invoice ${issued.number} rendered. A copy is kept under Documents.`);
     },
+    onError: (error) => toast.show("error", describe(error).message),
   });
   const writeOff = useMutation({
     mutationFn: () => api.receivables.writeOff(invoiceId, text),
@@ -872,8 +877,20 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
       toast.show("success", "Written off.");
     },
   });
-  const failure = note.error ?? credit.error ?? writeOff.error ?? onPaper.error;
+  const failure = note.error ?? credit.error ?? writeOff.error;
   const data = invoice.data;
+
+  // One modal at a time: choosing what the invoice prints replaces the record, and returns to it.
+  if (data && generating) {
+    return (
+      <GenerateDocumentDialog
+        title={`Invoice ${data.number}`}
+        busy={onPaper.isPending}
+        onClose={() => setGenerating(false)}
+        onGenerate={(choice) => onPaper.mutate(choice)}
+      />
+    );
+  }
 
   return (
     <Dialog title={data ? `Invoice ${data.number}` : "Invoice"} size="lg" onClose={onClose}>
@@ -943,8 +960,7 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
               {can("document.issue") ? (
                 <Button
                   tone="primary"
-                  busy={onPaper.isPending}
-                  onClick={() => onPaper.mutate()}
+                  onClick={() => setGenerating(true)}
                 >
                   Invoice PDF
                 </Button>

@@ -1233,7 +1233,7 @@ class QuotationService:
 
         if quotation.request_fk is not None:
             request = self._db.get(QuotationRequest, quotation.request_fk)
-            if request is not None and request.state in {"open", "sourcing"}:
+            if request is not None and request.state in {"draft", "open", "sourcing"}:
                 request.state = "quoted"
         self._db.flush()
 

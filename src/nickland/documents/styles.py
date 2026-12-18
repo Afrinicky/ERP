@@ -272,6 +272,16 @@ body {{ margin: 0; }}
 .block dd {{ margin: 0; }}
 .block p {{ margin: 0 0 1mm; font-size: 8.5pt; }}
 
+.payment {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2.5mm 4mm;
+  font-size: 8.5pt;
+}}
+
+.payment__entry span {{ display: block; }}
+.payment__name {{ font-weight: 700; }}
+
 .standout {{
   padding: 2mm 3mm;
   font-size: 8.5pt;

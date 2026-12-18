@@ -10,7 +10,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
-import type { Quotation, SalesOrder } from "@/api/types";
+import type { PaymentChoice, Quotation, SalesOrder } from "@/api/types";
+import { GenerateDocumentDialog } from "@/components/payment";
 import {
   Alert,
   Button,
@@ -39,6 +40,11 @@ import { STATE_TONE } from "./SalesOverview";
 const ON_PAPER = ["issued", "accepted", "expired", "superseded"];
 /** The states in which a quotation is still the business's own, to edit or delete. */
 const EDITABLE = ["draft", "pending_approval"];
+
+interface Paper {
+  quotation: Quotation;
+  typeCode: "quotation" | "pro_forma";
+}
 
 export function Quotations({
   canSeeCosting,
@@ -76,6 +82,7 @@ export function Quotations({
   const [revising, setRevising] = useState<Quotation | null>(null);
   const [accepting, setAccepting] = useState<Quotation | null>(null);
   const [removing, setRemoving] = useState<Quotation | null>(null);
+  const [generating, setGenerating] = useState<Paper | null>(null);
 
   const remove = useMutation({
     mutationFn: (quotation: Quotation) => api.quotations.remove(quotation.id),
@@ -108,18 +115,18 @@ export function Quotations({
     mutationFn: async ({
       quotation,
       typeCode,
-    }: {
-      quotation: Quotation;
-      typeCode: "quotation" | "pro_forma";
-    }) => {
+      choice,
+    }: Paper & { choice: PaymentChoice }) => {
       const issued = await api.documents.issue({
         type_code: typeCode,
         source_type: "quotation",
         source_id: quotation.id,
+        ...choice,
       });
       return api.documents.file(issued.id);
     },
     onSuccess: (url) => {
+      setGenerating(null);
       window.open(url, "_blank", "noreferrer");
       // Revoked once the viewer holds it; a blob URL left behind keeps the whole
       // document in memory for the life of the tab.
@@ -215,7 +222,7 @@ export function Quotations({
             tone="secondary"
             size="compact"
             busy={paperBusy(quotation, "quotation")}
-            onClick={() => onPaper.mutate({ quotation, typeCode: "quotation" })}
+            onClick={() => setGenerating({ quotation, typeCode: "quotation" })}
           >
             Quotation PDF
           </Button>
@@ -223,7 +230,7 @@ export function Quotations({
             tone="secondary"
             size="compact"
             busy={paperBusy(quotation, "pro_forma")}
-            onClick={() => onPaper.mutate({ quotation, typeCode: "pro_forma" })}
+            onClick={() => setGenerating({ quotation, typeCode: "pro_forma" })}
           >
             Pro forma
           </Button>
@@ -409,12 +416,12 @@ export function Quotations({
                           canIssueDocument &&
                             ON_PAPER.includes(item.state) && {
                               label: "Quotation PDF",
-                              onSelect: () => onPaper.mutate({ quotation: item, typeCode: "quotation" }),
+                              onSelect: () => setGenerating({ quotation: item, typeCode: "quotation" }),
                             },
                           canIssueDocument &&
                             ON_PAPER.includes(item.state) && {
                               label: "Pro forma",
-                              onSelect: () => onPaper.mutate({ quotation: item, typeCode: "pro_forma" }),
+                              onSelect: () => setGenerating({ quotation: item, typeCode: "pro_forma" }),
                             },
                           onCopy ? { label: "Clone", onSelect: () => onCopy(item.id) } : null,
                           canManage &&
@@ -473,6 +480,14 @@ export function Quotations({
           busy={remove.isPending}
           onConfirm={() => remove.mutate(removing)}
           onClose={() => setRemoving(null)}
+        />
+      ) : null}
+      {generating ? (
+        <GenerateDocumentDialog
+          title={`${generating.typeCode === "pro_forma" ? "Pro forma" : "Quotation"} for ${generating.quotation.number}`}
+          busy={onPaper.isPending}
+          onClose={() => setGenerating(null)}
+          onGenerate={(choice) => onPaper.mutate({ ...generating, choice })}
         />
       ) : null}
     </div>

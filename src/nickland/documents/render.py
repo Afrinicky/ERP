@@ -333,14 +333,22 @@ def _banking(context: DocumentContext, options: TemplateOptions) -> str:
         return ""
     if not context.banking and not context.mobile_money:
         return ""
-    rows: list[str] = []
-    for account in context.banking:
-        rows.append(f"<dt>{_e(_bank_label(account))}</dt><dd>{_e(_bank_value(account))}</dd>")
-    for label, value in context.mobile_money:
-        rows.append(f"<dt>{_e(label)}</dt><dd>{_e(value)}</dd>")
+    # One entry to a cell, each detail on its own line: an account number split across
+    # lines is one a customer mistypes.
+    entries = [(_bank_label(account), _bank_lines(account)) for account in context.banking]
+    entries += [
+        (label, [part.strip() for part in value.split(" · ") if part.strip()])
+        for label, value in context.mobile_money
+    ]
+    cells = "".join(
+        f'<div class="payment__entry"><span class="payment__name">{_e(label)}</span>'
+        + "".join(f"<span>{_e(line)}</span>" for line in lines)
+        + "</div>"
+        for label, lines in entries
+    )
     return (
-        '<section class="block"><p class="block__heading">Banking</p>'
-        f"<dl>{''.join(rows)}</dl></section>"
+        '<section class="block"><p class="block__heading">Payment details</p>'
+        f'<div class="payment">{cells}</div></section>'
     )
 
 
@@ -353,11 +361,13 @@ def _bank_label(account: BankAccount) -> str:
     return " ".join(parts)
 
 
-def _bank_value(account: BankAccount) -> str:
-    parts = [part for part in (account.account_name, account.account_number) if part]
+def _bank_lines(account: BankAccount) -> list[str]:
+    lines = [part for part in (account.account_name, account.account_number) if part]
     if account.swift:
-        parts.append(f"SWIFT {account.swift}")
-    return " · ".join(parts)
+        lines.append(f"SWIFT {account.swift}")
+    if account.note:
+        lines.append(account.note)
+    return lines
 
 
 def _terms(context: DocumentContext, options: TemplateOptions) -> str:

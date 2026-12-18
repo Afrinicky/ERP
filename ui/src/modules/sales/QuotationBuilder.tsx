@@ -34,7 +34,7 @@ import type {
   StockWarehouse,
   Unit,
 } from '@/api/types';
-import { PartyFinder } from '@/components/finders';
+import { ItemInput, PartyFinder } from '@/components/finders';
 import { Icons } from '@/components/icons';
 import {
   Alert,
@@ -43,9 +43,6 @@ import {
   Disclosure,
   EmptyState,
   Field,
-  PickerAction,
-  PickerList,
-  PickerOption,
   SearchField,
   Select,
   Skeleton,
@@ -1081,9 +1078,17 @@ function LineRow({
       <tr className={`quote-row${showing ? ' quote-row--open' : ''}`} data-line={line.key}>
         <td className="quote-table__index">{index + 1}</td>
         <td className="quote-table__item">
-          <ItemCell
-            line={line}
-            onChange={onChange}
+          <ItemInput
+            description={line.description}
+            sku={line.sku}
+            productId={line.productId}
+            onType={(description) =>
+              onChange(
+                description.trim() === ''
+                  ? { description, productId: null, sku: null }
+                  : { description },
+              )
+            }
             onTake={onTake}
             onAddProduct={onAddProduct}
           />
@@ -1298,101 +1303,6 @@ function LineRow({
         </tr>
       ) : null}
     </Fragment>
-  );
-}
-
-/**
- * The item on a line: what the customer will read, with the catalogue searched as it
- * is typed. Choosing a match fills in the cost and the supplier; carrying on typing
- * keeps the words as a description of something not catalogued; or the item can be
- * added to the catalogue there and then.
- */
-function ItemCell({
-  line,
-  onChange,
-  onTake,
-  onAddProduct,
-}: {
-  line: LineForm;
-  onChange: (changes: Partial<LineForm>) => void;
-  onTake: (product: Product) => void;
-  onAddProduct: (typed: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [settled, setSettled] = useState(line.description);
-  const frame = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setSettled(line.description), 200);
-    return () => window.clearTimeout(timer);
-  }, [line.description]);
-  useEffect(() => {
-    function onPointerDown(event: PointerEvent) {
-      if (frame.current && !frame.current.contains(event.target as Node)) setOpen(false);
-    }
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, []);
-
-  const term = settled.trim();
-  const results = useQuery({
-    queryKey: ['products', 'finder', term, true],
-    queryFn: () => api.catalogue.search({ term, sellable_only: true, limit: 6 }),
-    enabled: open && term.length >= 2,
-    staleTime: 30_000,
-  });
-
-  return (
-    <div className="quote-item finder" ref={frame}>
-      <div className="quote-item__field">
-        {line.sku ? <span className="quote-item__sku">{line.sku}</span> : null}
-        <input
-          className="input quote-input quote-input--item"
-          aria-label="Item"
-          value={line.description}
-          placeholder="Type an item or search the catalogue"
-          autoComplete="off"
-          onFocus={() => setOpen(true)}
-          onChange={(event) => {
-            const value = event.target.value;
-            onChange(
-              value.trim() === '' ? { description: value, productId: null, sku: null } : { description: value },
-            );
-            setOpen(true);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape' || event.key === 'Tab') setOpen(false);
-          }}
-        />
-      </div>
-      {open && term.length >= 2 && !line.productId ? (
-        <PickerList
-          empty={
-            results.isPending ? 'Searching…' : undefined
-          }
-        >
-          {(results.data?.items ?? []).map((product) => (
-            <PickerOption
-              key={product.id}
-              label={product.name}
-              secondary={product.sku}
-              onSelect={() => {
-                setOpen(false);
-                onTake(product);
-              }}
-            />
-          ))}
-          {!results.isPending ? (
-            <PickerAction
-              label={`Add “${term}” as a new product`}
-              onSelect={() => {
-                setOpen(false);
-                onAddProduct(term);
-              }}
-            />
-          ) : null}
-        </PickerList>
-      ) : null}
-    </div>
   );
 }
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
 from nickland.application.services.sourcing import (
     RequestDraft,
@@ -104,6 +104,14 @@ def set_request_state(
 ) -> RequestReply:
     request = sourcing.set_request_state(actor, request_id, body.state, reason=body.reason)
     return _request(actor, parties, request)
+
+
+@router.delete("/requests/{request_id}", status_code=204, summary="Delete a request")
+def delete_request(
+    actor: ActorDependency, sourcing: SourcingDependency, request_id: uuid.UUID
+) -> Response:
+    sourcing.delete_request(actor, request_id)
+    return Response(status_code=204)
 
 
 @router.get(

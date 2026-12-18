@@ -19,6 +19,7 @@ import {
   TextInput,
   useToast,
 } from '@/components/primitives';
+import { PaymentAccountsCard } from '@/components/payment';
 import { useBusinesses } from '@/lib/businesses';
 import { describe, fieldError } from '@/lib/errors';
 import { dateTime } from '@/lib/format';
@@ -262,6 +263,8 @@ export function BusinessSettings() {
           </Field>
         </div>
       </Card>
+
+      <PaymentAccountsCard editable={editable} />
 
       <Locations />
 

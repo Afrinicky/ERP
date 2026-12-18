@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session as DbSession
 
 from nickland.application.context import AnyActor
 from nickland.application.services.documents import DocumentRecordService, options_of
+from nickland.application.services.payment_accounts import PaymentAccountService, PaymentChoice
 from nickland.documents.render import (
     RenderedDocument,
     render_html,
@@ -28,7 +29,7 @@ from nickland.documents.render import (
 )
 from nickland.domain.documents import DocumentContext, DocumentKind, PageFormat
 from nickland.domain.errors import NotFoundError, ValidationError
-from nickland.domain.templates import TemplateDefinition
+from nickland.domain.templates import Section, SectionKind, TemplateDefinition
 from nickland.persistence.document_models import IssuedDocument
 from nickland.platform.clock import Clock, SystemClock
 
@@ -134,6 +135,7 @@ class DocumentRenderService:
         quotation_id: uuid.UUID,
         *,
         page: PageFormat | None = None,
+        payment: PaymentChoice | None = None,
     ) -> IssuedDocument:
         """Put a quotation on paper: pro forma, quotation or invoice. PRD §6.6.
 
@@ -171,6 +173,7 @@ class DocumentRenderService:
             source_type="quotation",
             source_id=quotation_id,
             party_id=quotation.customer_fk,
+            payment=payment,
         )
 
     def issue_from_invoice(
@@ -180,6 +183,7 @@ class DocumentRenderService:
         *,
         type_code: str = "invoice",
         page: PageFormat | None = None,
+        payment: PaymentChoice | None = None,
     ) -> IssuedDocument:
         """Render a sales invoice as a document, at the figures posted. PRD §6.6.
 
@@ -216,6 +220,7 @@ class DocumentRenderService:
             source_type="sales_invoice",
             source_id=invoice_id,
             party_id=invoice.customer_fk,
+            payment=payment,
         )
         invoice.document_fk = issued.id
         self._db.flush()
@@ -231,8 +236,13 @@ class DocumentRenderService:
         source_type: str | None = None,
         source_id: uuid.UUID | None = None,
         party_id: uuid.UUID | None = None,
+        payment: PaymentChoice | None = None,
     ) -> IssuedDocument:
-        """Render a document and keep what was produced."""
+        """Render a document and keep what was produced.
+
+        ``payment`` is what the operator chose to print in the payment details block.
+        Left out, a document the customer pays against prints the business's defaults.
+        """
         business_id = _business_of(actor)
         document_type = self._records.type_by_code(business_id, type_code)
         if document_type is None:
@@ -241,6 +251,20 @@ class DocumentRenderService:
         template = self._records.published_template(document_type)
         options = options_of(template.definition)
         definition = TemplateDefinition.from_dict(template.definition)
+
+        if payment is None and context.kind in CARRIED_KINDS:
+            # The waybill travels with the goods to the person who will pay.
+            payment = PaymentChoice()
+        if payment is not None or context.kind in PAYABLE_KINDS:
+            block = PaymentAccountService(self._db, clock=self._clock).block(business_id, payment)
+            if block:
+                context.banking = block.banking
+                context.mobile_money = block.other
+            if payment is not None:
+                # What the operator chose is printed, on a waybill as on an invoice.
+                options = replace(options, show_banking=bool(block))
+                if block:
+                    definition = _with_payment_section(definition)
         stock = page or (definition.page.page if definition.sections else options.page)
         rendered = render_pdf(context, page=stock, options=options, definition=definition)
 
@@ -258,7 +282,12 @@ class DocumentRenderService:
         )
 
     def issue_for_shipment(
-        self, actor: AnyActor, shipment_id: uuid.UUID, kind: DocumentKind
+        self,
+        actor: AnyActor,
+        shipment_id: uuid.UUID,
+        kind: DocumentKind,
+        *,
+        payment: PaymentChoice | None = None,
     ) -> IssuedDocument:
         """A shipment's pick list, packing list, waybill or delivery note. PRD §6.9.
 
@@ -279,6 +308,7 @@ class DocumentRenderService:
             source_type="shipment",
             source_id=shipment.id,
             party_id=shipment.customer_fk,
+            payment=payment,
         )
         dispatch.record_document(shipment, kind, issued)
         return issued
@@ -323,6 +353,34 @@ class DocumentRenderService:
             media_type=issued.media_type,
             filename=f"{issued.kind}-{safe}.pdf",
         )
+
+
+PAYABLE_KINDS = frozenset(
+    {DocumentKind.QUOTATION, DocumentKind.PRO_FORMA, DocumentKind.INVOICE, DocumentKind.STATEMENT}
+)
+"""The documents a customer pays against, which print the payment details unasked."""
+
+CARRIED_KINDS = frozenset({DocumentKind.WAYBILL, DocumentKind.DELIVERY_NOTE})
+"""Documents that go with the goods, which print the default payment details too."""
+
+
+def _with_payment_section(definition: TemplateDefinition) -> TemplateDefinition:
+    """A designed template without a payment details section gains one, before the notes."""
+    if not definition.sections or any(
+        section.kind is SectionKind.BANKING for section in definition.sections
+    ):
+        return definition
+    sections = list(definition.sections)
+    at = next(
+        (
+            index
+            for index, section in enumerate(sections)
+            if section.kind in {SectionKind.NOTES, SectionKind.SIGNATURES}
+        ),
+        len(sections),
+    )
+    sections.insert(at, Section(id="banking", kind=SectionKind.BANKING, title="Payment details"))
+    return replace(definition, sections=tuple(sections))
 
 
 def _business_of(actor: AnyActor) -> uuid.UUID:

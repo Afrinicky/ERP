@@ -13,6 +13,7 @@ import {
   Button,
   Checkbox,
   Dialog,
+  Disclosure,
   Field,
   RadioGroup,
   Select,
@@ -24,6 +25,7 @@ import {
 import { describe } from "@/lib/errors";
 import { editable, quantity } from "@/lib/format";
 import { useSession } from "@/lib/session";
+import { usePaymentChoice } from "@/components/payment";
 import { SignaturePad, type SignaturePadHandle } from "@/modules/documents/ReceiptDialog";
 
 // -- dispatch ---------------------------------------------------------------------------
@@ -55,9 +57,11 @@ export function DispatchDetailsDialog({
   const [packages, setPackages] = useState(String(shipment.package_count || 1));
   const [override, setOverride] = useState("");
   const [expired, setExpired] = useState(false);
+  const payment = usePaymentChoice();
 
   const send = useMutation({
     mutationFn: async () => {
+      const choice = await payment.resolve();
       const next = await api.dispatch.dispatch(shipment.id, {
         mode,
         package_count: Number(packages),
@@ -68,8 +72,8 @@ export function DispatchDetailsDialog({
         tracking_reference: tracking || null,
         override_reason: override || null,
       });
-      // The waybill leaves with the goods.
-      await api.dispatch.issueDocument(shipment.id, "waybill");
+      // The waybill leaves with the goods, with the payment details for whoever pays.
+      await api.dispatch.issueDocument(shipment.id, "waybill", choice);
       return api.dispatch.shipment(next.id);
     },
     onSuccess: (next) => {
@@ -106,8 +110,8 @@ export function DispatchDetailsDialog({
             tone="primary"
             size="counter"
             onClick={() => send.mutate()}
-            busy={send.isPending}
-            disabled={!ready}
+            busy={send.isPending || payment.saving}
+            disabled={!ready || payment.loading}
           >
             Dispatch and issue waybill
           </Button>
@@ -206,6 +210,7 @@ export function DispatchDetailsDialog({
             )
           ) : null}
         </div>
+        <Disclosure summary="Payment details on the waybill">{payment.fields}</Disclosure>
       </div>
     </Dialog>
   );

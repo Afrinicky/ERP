@@ -254,6 +254,61 @@ class BusinessReply(Reply):
     setup_completed_at: datetime | None
 
 
+class PaymentAccountContract(Contract):
+    kind: str = Field(default="bank", max_length=16)
+    provider: str = Field(min_length=1, max_length=120)
+    account_name: str | None = Field(default=None, max_length=160)
+    account_number: str | None = Field(default=None, max_length=60)
+    branch: str | None = Field(default=None, max_length=120)
+    swift: str | None = Field(default=None, max_length=20)
+    currency_code: str | None = Field(default=None, max_length=3)
+    note: str | None = Field(default=None, max_length=300)
+    print_by_default: bool = True
+
+
+class AmendPaymentAccountContract(Contract):
+    kind: str | None = Field(default=None, max_length=16)
+    provider: str | None = Field(default=None, min_length=1, max_length=120)
+    account_name: str | None = Field(default=None, max_length=160)
+    account_number: str | None = Field(default=None, max_length=60)
+    branch: str | None = Field(default=None, max_length=120)
+    swift: str | None = Field(default=None, max_length=20)
+    currency_code: str | None = Field(default=None, max_length=3)
+    note: str | None = Field(default=None, max_length=300)
+    print_by_default: bool | None = None
+    position: int | None = None
+    is_active: bool | None = None
+
+
+class PaymentAccountReply(Reply):
+    id: uuid.UUID
+    kind: str
+    provider: str
+    account_name: str | None
+    account_number: str | None
+    branch: str | None
+    swift: str | None
+    currency_code: str | None
+    note: str | None
+    print_by_default: bool
+    position: int
+    is_active: bool
+
+
+class ExtraPaymentContract(Contract):
+    """A payment detail printed on one document only."""
+
+    label: str = Field(max_length=120)
+    value: str = Field(max_length=300)
+
+
+class PaymentChoiceContract(Contract):
+    """Which payment details one document prints. Left out, the defaults."""
+
+    payment_account_ids: list[uuid.UUID] | None = None
+    extra_payment_details: list[ExtraPaymentContract] = Field(default_factory=list)
+
+
 class AmendBusinessContract(Contract):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     legal_name: str | None = Field(default=None, max_length=200)

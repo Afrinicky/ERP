@@ -114,6 +114,8 @@ import type {
   Page,
   PageFormatCode,
   PageFormatInfo,
+  PaymentAccount,
+  PaymentChoice,
   PaletteField,
   Party,
   PartyStatement,
@@ -675,6 +677,16 @@ export const api = {
   business: {
     get: () => request<Business>('GET', '/business'),
     amend: (changes: Partial<Business>) => request<Business>('PATCH', '/business', changes),
+    paymentAccounts: (includeInactive = false) =>
+      request<PaymentAccount[]>('GET', '/business/payment-accounts', undefined, {
+        include_inactive: includeInactive,
+      }),
+    addPaymentAccount: (payload: Partial<PaymentAccount>) =>
+      request<PaymentAccount>('POST', '/business/payment-accounts', payload),
+    amendPaymentAccount: (id: string, changes: Partial<PaymentAccount>) =>
+      request<PaymentAccount>('PATCH', `/business/payment-accounts/${id}`, changes),
+    removePaymentAccount: (id: string) =>
+      request<void>('DELETE', `/business/payment-accounts/${id}`),
     /** Delete the business signed in to, after a final backup. ADR-0011. */
     delete: (password: string, confirmName: string) =>
       request<{ backup: string }>('POST', '/business/deletion', {
@@ -1039,12 +1051,14 @@ export const api = {
       request<ThermalPreview>('GET', `/documents/types/${typeId}/preview/thermal`, undefined, {
         width,
       }),
-    issue: (payload: {
-      type_code: string;
-      source_type?: string;
-      source_id: string;
-      page?: string | null;
-    }) => request<IssuedDocument>('POST', '/documents/issue', payload),
+    issue: (
+      payload: {
+        type_code: string;
+        source_type?: string;
+        source_id: string;
+        page?: string | null;
+      } & PaymentChoice,
+    ) => request<IssuedDocument>('POST', '/documents/issue', payload),
     issued: (kind?: string, limit = 50) =>
       request<IssuedDocument[]>('GET', '/documents/issued', undefined, { kind, limit }),
     file: (documentId: string) => requestFile(`/documents/issued/${documentId}/file`),
@@ -1845,7 +1859,13 @@ export const api = {
     issueDocument: (
       shipmentId: string,
       kind: 'pick_list' | 'packing_list' | 'waybill' | 'delivery_note',
-    ) => request<IssuedDocument>('POST', `/dispatch/shipments/${shipmentId}/documents/${kind}`),
+      payment?: PaymentChoice,
+    ) =>
+      request<IssuedDocument>(
+        'POST',
+        `/dispatch/shipments/${shipmentId}/documents/${kind}`,
+        payment,
+      ),
   },
 
   designer: {
@@ -2033,6 +2053,8 @@ export const api = {
       request<QuotationRequest>('GET', `/sourcing/requests/${requestId}`),
     createRequest: (payload: Record<string, unknown>) =>
       request<QuotationRequest>('POST', '/sourcing/requests', payload),
+    deleteRequest: (requestId: string) =>
+      request<void>('DELETE', `/sourcing/requests/${requestId}`),
     setRequestState: (requestId: string, state: string, reason?: string) =>
       request<QuotationRequest>('POST', `/sourcing/requests/${requestId}/state`, {
         state,

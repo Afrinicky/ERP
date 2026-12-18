@@ -4,17 +4,25 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
+from nickland.application.services.payment_accounts import PaymentAccountDraft
 from nickland.domain.organisation import DOCUMENT_KIND_LABELS, DocumentKind
-from nickland.interface.dependencies import ActorDependency, OrganisationDependency
+from nickland.interface.dependencies import (
+    ActorDependency,
+    OrganisationDependency,
+    PaymentAccountDependency,
+)
 from nickland.interface.schemas import (
     AmendBusinessContract,
+    AmendPaymentAccountContract,
     AmendSequenceContract,
     BranchReply,
     BusinessReply,
     CreateBranchContract,
     CreateWarehouseContract,
+    PaymentAccountContract,
+    PaymentAccountReply,
     SequenceReply,
     WarehouseReply,
 )
@@ -35,6 +43,64 @@ def amend_business(
 ) -> BusinessReply:
     changes = contract.model_dump(exclude_unset=True)
     return BusinessReply.model_validate(organisation.amend_business(actor, changes))
+
+
+@router.get(
+    "/business/payment-accounts",
+    response_model=list[PaymentAccountReply],
+    summary="Where the business is paid",
+)
+def payment_accounts(
+    actor: ActorDependency,
+    accounts: PaymentAccountDependency,
+    include_inactive: bool = False,
+) -> list[PaymentAccountReply]:
+    return [
+        PaymentAccountReply.model_validate(item)
+        for item in accounts.accounts(actor, include_inactive=include_inactive)
+    ]
+
+
+@router.post(
+    "/business/payment-accounts",
+    response_model=PaymentAccountReply,
+    status_code=201,
+    summary="Add a payment account",
+)
+def add_payment_account(
+    contract: PaymentAccountContract,
+    actor: ActorDependency,
+    accounts: PaymentAccountDependency,
+) -> PaymentAccountReply:
+    created = accounts.create(actor, PaymentAccountDraft(**contract.model_dump()))
+    return PaymentAccountReply.model_validate(created)
+
+
+@router.patch(
+    "/business/payment-accounts/{account_id}",
+    response_model=PaymentAccountReply,
+    summary="Amend a payment account",
+)
+def amend_payment_account(
+    account_id: uuid.UUID,
+    contract: AmendPaymentAccountContract,
+    actor: ActorDependency,
+    accounts: PaymentAccountDependency,
+) -> PaymentAccountReply:
+    changes = contract.model_dump(exclude_unset=True)
+    return PaymentAccountReply.model_validate(accounts.amend(actor, account_id, changes))
+
+
+@router.delete(
+    "/business/payment-accounts/{account_id}",
+    status_code=204,
+    summary="Remove a payment account",
+)
+def remove_payment_account(
+    account_id: uuid.UUID, actor: ActorDependency, accounts: PaymentAccountDependency
+) -> Response:
+    accounts.remove(actor, account_id)
+    return Response(status_code=204)
 
 
 @router.get("/branches", response_model=list[BranchReply], summary="List branches")

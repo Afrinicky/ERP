@@ -98,6 +98,7 @@ interface Creation {
 }
 
 const CREATIONS: Creation[] = [
+  { to: '/sales?tab=requests&new=request', label: 'Customer request', icon: 'sales', permission: 'rfq.manage' },
   { to: '/sales?new=quotation', label: 'Quotation', icon: 'sales', permission: 'quotation.manage' },
   { to: '/register', label: 'Counter sale', icon: 'register', permission: 'pos.operate' },
   { to: '/purchases?new=order', label: 'Purchase order', icon: 'purchases', permission: 'purchase_order.manage' },

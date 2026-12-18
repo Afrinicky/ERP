@@ -7,7 +7,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
-import type { DocumentLink, Shipment } from "@/api/types";
+import type { DocumentLink, PaymentChoice, Shipment } from "@/api/types";
+import { GenerateDocumentDialog } from "@/components/payment";
 import {
   Alert,
   Button,
@@ -28,6 +29,9 @@ import { STATE_TONE } from "./Dispatch";
 import { DeliveryDialog, DispatchDetailsDialog, ReturnDialog } from "./Steps";
 
 type DocumentKindName = "pick_list" | "packing_list" | "waybill" | "delivery_note";
+
+/* The papers that travel with the goods to the person who pays, so they carry payment details. */
+const CARRIED: DocumentKindName[] = ["waybill", "delivery_note"];
 
 const DOCUMENTS: { kind: DocumentKindName; label: string; after: Shipment["state"][] }[] = [
   {
@@ -73,6 +77,7 @@ export function ShipmentDialog({
   const [step, setStep] = useState<"dispatch" | "deliver" | null>(null);
   const [returning, setReturning] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [generating, setGenerating] = useState<DocumentKindName | null>(null);
   const [reason, setReason] = useState("");
 
   const shipment = useQuery({
@@ -102,14 +107,17 @@ export function ShipmentDialog({
     },
   });
   const issue = useMutation({
-    mutationFn: async (kind: DocumentKindName) => {
-      const issued = await api.dispatch.issueDocument(shipmentId, kind);
+    mutationFn: async ({ kind, choice }: { kind: DocumentKindName; choice?: PaymentChoice }) => {
+      const issued = await api.dispatch.issueDocument(shipmentId, kind, choice);
       const url = await api.documents.file(issued.id);
       window.open(url, "_blank", "noreferrer");
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       return issued;
     },
-    onSuccess: () => void shipment.refetch(),
+    onSuccess: () => {
+      setGenerating(null);
+      void shipment.refetch();
+    },
     onError: (error) => toast.show("error", describe(error).message),
   });
 
@@ -117,6 +125,16 @@ export function ShipmentDialog({
   const failure = pack.error ?? cancel.error;
 
   // One modal at a time: a step replaces the shipment record, and returns to it.
+  if (data && generating) {
+    return (
+      <GenerateDocumentDialog
+        title={`${generating === "waybill" ? "Waybill" : "Delivery note"} for ${data.number}`}
+        busy={issue.isPending}
+        onClose={() => setGenerating(null)}
+        onGenerate={(choice) => issue.mutate({ kind: generating, choice })}
+      />
+    );
+  }
   if (data && step === "dispatch") {
     return <DispatchDetailsDialog shipment={data} onClose={() => setStep(null)} onDone={refresh} />;
   }
@@ -265,8 +283,12 @@ export function ShipmentDialog({
                       tone="secondary"
                       size="touch"
                       disabled={!available || !can("waybill.issue")}
-                      busy={issue.isPending && issue.variables === entry.kind}
-                      onClick={() => issue.mutate(entry.kind)}
+                      busy={issue.isPending && issue.variables?.kind === entry.kind}
+                      onClick={() =>
+                        CARRIED.includes(entry.kind)
+                          ? setGenerating(entry.kind)
+                          : issue.mutate({ kind: entry.kind })
+                      }
                     >
                       {issued
                         ? `${entry.label} ${issued.number}`
