@@ -1800,6 +1800,8 @@ export interface SalesOrder {
   id: string;
   number: string;
   quotation_fk: string;
+  quotation_number: string | null;
+  request_fk: string | null;
   acceptance_fk: string | null;
   customer_fk: string;
   customer_name: string | null;
@@ -2470,6 +2472,7 @@ export interface Shipment {
   number: string;
   order_id: string;
   order_number: string | null;
+  customer_id: string | null;
   customer: string | null;
   /** Where a delivery goes when no other place is named. */
   customer_address: string | null;
@@ -2790,6 +2793,7 @@ export interface SalesInvoice {
   origin: 'sales_order' | 'pos_sale';
   customer_id: string;
   customer: string | null;
+  order_id: string | null;
   order_number: string | null;
   issued_on: string;
   due_on: string;
@@ -2828,6 +2832,7 @@ export interface CustomerDeposit {
   number: string;
   customer_id: string;
   customer: string | null;
+  order_id: string | null;
   order_number: string | null;
   received_on: string;
   amount: string;

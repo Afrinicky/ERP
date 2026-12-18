@@ -63,6 +63,7 @@ def _reply(reports: InventoryReportDependency, shipment: Shipment) -> ShipmentRe
         number=shipment.number,
         order_id=shipment.sales_order_fk,
         order_number=reports.order_number(shipment.sales_order_fk),
+        customer_id=shipment.customer_fk,
         customer=reports.party_name(shipment.customer_fk),
         customer_address=reports.party_address(shipment.customer_fk),
         warehouse=reports.warehouse_code(shipment.warehouse_fk),

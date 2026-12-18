@@ -34,7 +34,8 @@ import {
 } from "@/components/primitives";
 import { PartyFinder, ProductFinder } from "@/components/finders";
 import { useDetour, useResume } from "@/lib/detour";
-import { liveParameters } from "@/lib/view";
+import { liveParameters, useInstruction } from "@/lib/view";
+import { RecordLink, Related } from "@/components/links";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
@@ -145,10 +146,25 @@ export function PurchaseOrders({
     onError: (error) => toast.show("error", describe(error).message),
   });
 
-  const open = (orders.data ?? []).find((item) => item.id === openId) ?? null;
+  /* ?open=<id> arrives from a record that names this purchase order: show it. */
+  const [opening, forgetOpening] = useInstruction("open");
+  useEffect(() => {
+    if (!opening) return;
+    forgetOpening();
+    setOpenId(opening);
+  }, [opening, forgetOpening]);
+  const inList = (orders.data ?? []).find((item) => item.id === openId) ?? null;
+  const single = useQuery({
+    queryKey: ["purchases", "orders", "one", openId],
+    queryFn: () => api.purchases.order(openId!),
+    enabled: openId !== null && orders.isSuccess && inList === null,
+  });
+  const open = inList ?? (single.data?.id === openId ? single.data : null) ?? null;
 
   return (
     <div className="stack gap-5">
+      {/* The order opened sits above the list, as an order does in Sales. */}
+      {open ? <OrderLines order={open} /> : null}
       <Card
         title={`${orders.data?.length ?? 0} purchase orders`}
         actions={
@@ -212,9 +228,19 @@ export function PurchaseOrders({
                 {(orders.data ?? []).map((item) => (
                   <tr key={item.id} className={item.id === openId ? "table__row--on" : undefined}>
                     <td className="numeric">{item.number ?? <span className="caption">Draft</span>}</td>
-                    <td>{item.supplier_name ?? "—"}</td>
+                    <td>
+                      <RecordLink kind="party" id={item.supplier_fk}>
+                        {item.supplier_name ?? "—"}
+                      </RecordLink>
+                    </td>
                     <td className="caption">
-                      {item.sales_order_number ?? humanise(item.purpose)}
+                      {item.sales_order_fk ? (
+                        <RecordLink kind="order" id={item.sales_order_fk}>
+                          {item.sales_order_number ?? "Order"}
+                        </RecordLink>
+                      ) : (
+                        humanise(item.purpose)
+                      )}
                     </td>
                     <td>{formatDate(item.ordered_on)}</td>
                     <td>{item.expected_on ? formatDate(item.expected_on) : "—"}</td>
@@ -286,7 +312,6 @@ export function PurchaseOrders({
         )}
       </Card>
 
-      {open ? <OrderLines order={open} /> : null}
       {raising ? <RaiseDialog restored={raising} onClose={() => setRaising(null)} /> : null}
       {cancelling ? (
         <CancelDialog order={cancelling} onClose={() => setCancelling(null)} />
@@ -298,13 +323,27 @@ export function PurchaseOrders({
 function OrderLines({ order }: { order: PurchaseOrder }) {
   const currency = useCurrency();
   return (
-    <Card
-      title={order.number ?? "Draft purchase order"}
-      subtitle={`${order.supplier_name ?? "Supplier"} · ${order.currency_code}${
-        order.supplier_reference ? ` · their ref ${order.supplier_reference}` : ""
-      }`}
-      flush
-    >
+    <Card title={order.number ?? "Draft purchase order"} flush>
+      <div className="card__related">
+        <Related
+          items={[
+            [
+              "Supplier",
+              <RecordLink kind="party" id={order.supplier_fk}>
+                {order.supplier_name ?? "Supplier"}
+              </RecordLink>,
+            ],
+            order.sales_order_fk !== null && [
+              "For order",
+              <RecordLink kind="order" id={order.sales_order_fk}>
+                {order.sales_order_number ?? "Order"}
+              </RecordLink>,
+            ],
+            ["Currency", order.currency_code],
+            order.supplier_reference !== null && ["Their reference", order.supplier_reference],
+          ]}
+        />
+      </div>
       <div className="table-frame">
         <table className="table table--compact">
           <thead>

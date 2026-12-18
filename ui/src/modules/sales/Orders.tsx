@@ -7,7 +7,7 @@
  * a sales officer reads the order and the proprietor reads what it is costing.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -28,7 +28,8 @@ import {
 } from "@/components/primitives";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
-import { useCurrency } from "@/lib/session";
+import { useCurrency, useSession } from "@/lib/session";
+import { RecordLink, RecordLinks, Related, RequestLink } from "@/components/links";
 
 import { OrderSteps } from "./OrderSteps";
 
@@ -97,8 +98,19 @@ export function Orders({
     queryFn: () => api.orders.list(undefined, 200),
   });
 
+  /* A link from another record names the order to open, whether or not it is listed. */
+  useEffect(() => {
+    if (focusId) setOpenId(focusId);
+  }, [focusId]);
+  const inList = (orders.data ?? []).find((item) => item.id === openId) ?? null;
+  const single = useQuery({
+    queryKey: ["sales", "orders", "one", openId],
+    queryFn: () => api.orders.read(openId!),
+    enabled: openId !== null && orders.isSuccess && inList === null,
+  });
+
   const listed = (orders.data ?? []).filter((item) => shows(item, show));
-  const open = (orders.data ?? []).find((item) => item.id === openId) ?? null;
+  const open = inList ?? (single.data?.id === openId ? single.data : null) ?? null;
 
   return (
     <div className="stack gap-5">
@@ -157,7 +169,11 @@ export function Orders({
                         <span className="cell-note">Their ref {item.customer_reference}</span>
                       ) : null}
                     </td>
-                    <td>{item.customer_name ?? "—"}</td>
+                    <td>
+                      <RecordLink kind="party" id={item.customer_fk}>
+                        {item.customer_name ?? "—"}
+                      </RecordLink>
+                    </td>
                     <td>{formatDate(item.ordered_on)}</td>
                     <td>{item.required_by ? formatDate(item.required_by) : "—"}</td>
                     <td className="numeric">{money(item.total_payable, currency)}</td>
@@ -207,11 +223,6 @@ function OrderDetail({
       <OrderSteps order={order} />
       <Card
         title={order.number}
-        subtitle={`${order.customer_name ?? "Customer"} · ${humanise(order.payment_plan)} · ${
-          order.purchase_order_numbers.length
-            ? `served by ${order.purchase_order_numbers.join(", ")}`
-            : "no purchase order raised yet"
-        }`}
         actions={
           canManage && live ? (
             <Button tone="plain" size="compact" onClick={onCancel}>
@@ -221,6 +232,9 @@ function OrderDetail({
         }
         flush
       >
+        <div className="card__related">
+          <OrderRelated order={order} />
+        </div>
         <div className="table-frame">
           <table className="table table--compact">
             <thead>
@@ -291,6 +305,80 @@ function OrderDetail({
 
       {canSeeCosting ? <CostVariance orderId={order.id} /> : null}
     </div>
+  );
+}
+
+/**
+ * What the order is tied to, each opening its own record: the customer, the quotation
+ * and request it came from, and what has been raised for it since.
+ *
+ * The queries are the ones the progress card makes, so naming them costs nothing.
+ */
+function OrderRelated({ order }: { order: SalesOrder }) {
+  const { can } = useSession();
+  const purchases = useQuery({
+    queryKey: ["purchases", "for-order", order.id],
+    queryFn: () => api.purchases.orders({ sales_order_id: order.id, limit: 50 }),
+    enabled: can("purchase_order.view"),
+  });
+  const shipments = useQuery({
+    queryKey: ["dispatch", "shipments", order.id],
+    queryFn: () => api.dispatch.shipments({ order_id: order.id }),
+    enabled: can("dispatch.view"),
+  });
+  const invoices = useQuery({
+    queryKey: ["receivables", "invoices", order.id],
+    queryFn: () => api.receivables.invoices({ order_id: order.id }),
+    enabled: can("receivable.view"),
+  });
+  const raised = (purchases.data ?? []).filter((item) => item.state !== "cancelled");
+  const sent = (shipments.data ?? []).filter((item) => item.state !== "cancelled");
+  return (
+    <Related
+      items={[
+        [
+          "Customer",
+          <RecordLink kind="party" id={order.customer_fk}>
+            {order.customer_name ?? "Customer"}
+          </RecordLink>,
+        ],
+        [
+          "Quotation",
+          <RecordLink kind="quotation" id={order.quotation_fk}>
+            {order.quotation_number ?? "Quotation"}
+          </RecordLink>,
+        ],
+        order.request_fk !== null && [
+          "Request",
+          <RequestLink id={order.request_fk} />,
+        ],
+        ["Payment", humanise(order.payment_plan)],
+        can("purchase_order.view") && [
+          "Purchase orders",
+          <RecordLinks
+            kind="purchaseOrder"
+            items={raised.map((item) => ({ id: item.id, label: item.number ?? "Draft" }))}
+            empty="None yet"
+          />,
+        ],
+        can("dispatch.view") && [
+          "Shipments",
+          <RecordLinks
+            kind="shipment"
+            items={sent.map((item) => ({ id: item.id, label: item.number }))}
+            empty="None yet"
+          />,
+        ],
+        can("receivable.view") && [
+          "Invoices",
+          <RecordLinks
+            kind="invoice"
+            items={(invoices.data ?? []).map((item) => ({ id: item.id, label: item.number }))}
+            empty="None yet"
+          />,
+        ],
+      ]}
+    />
   );
 }
 

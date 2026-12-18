@@ -1104,8 +1104,12 @@ export const api = {
       quotationId: string,
       payload: { required_by?: string | null; notes?: string | null },
     ) => request<SalesOrder>('POST', `/orders/quotations/${quotationId}/convert`, payload),
-    list: (state?: string, limit = 50) =>
-      request<SalesOrder[]>('GET', '/orders', undefined, { state, limit }),
+    list: (state?: string, limit = 50, customerId?: string) =>
+      request<SalesOrder[]>('GET', '/orders', undefined, {
+        state,
+        limit,
+        customer_id: customerId,
+      }),
     read: (orderId: string) => request<SalesOrder>('GET', `/orders/${orderId}`),
     cancelLine: (orderId: string, lineId: string, payload: { quantity: string; reason: string }) =>
       request<SalesOrder>('POST', `/orders/${orderId}/lines/${lineId}/cancel`, payload),

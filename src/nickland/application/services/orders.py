@@ -375,12 +375,19 @@ class SalesOrderService:
         return order
 
     def orders(
-        self, actor: AnyActor, *, state: str | None = None, limit: int = 50
+        self,
+        actor: AnyActor,
+        *,
+        state: str | None = None,
+        customer_id: uuid.UUID | None = None,
+        limit: int = 50,
     ) -> list[SalesOrder]:
         actor.require("sales_order.view")
         query = select(SalesOrder).where(SalesOrder.business_id == _business_of(actor))
         if state:
             query = query.where(SalesOrder.state == state)
+        if customer_id:
+            query = query.where(SalesOrder.customer_fk == customer_id)
         return list(
             self._db.scalars(
                 query.order_by(SalesOrder.ordered_on.desc(), SalesOrder.number.desc()).limit(
@@ -399,6 +406,10 @@ class SalesOrderService:
                 .order_by(PurchaseOrder.ordered_on, PurchaseOrder.created_at)
             ).all()
         )
+
+    def quotation_of(self, order: SalesOrder) -> Quotation | None:
+        """The quotation the order was converted from, for the order to name it."""
+        return self._db.get(Quotation, order.quotation_fk)
 
     def settlement(self, order: SalesOrder) -> Settlement:
         """The customer's payments towards the order, from deposits to settled invoices.

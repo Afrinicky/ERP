@@ -2346,6 +2346,38 @@ a.button--secondary:hover {
   text-decoration: underline;
 }
 
+/* A record named inside another: the same size as the words around it. */
+.record-link {
+  font-size: inherit;
+  text-decoration: none;
+}
+
+/* The records one record is tied to, across the top of it: customer, quotation, invoices. */
+.related {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-6);
+  font-size: var(--size-sm);
+}
+
+.related__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.related__item dt {
+  font-size: var(--size-xs);
+  font-weight: var(--weight-medium);
+  color: var(--colour-text-secondary);
+}
+
+.card__related {
+  padding: var(--space-3) var(--space-5);
+  border-bottom: var(--border-hairline) solid var(--colour-border-subtle);
+}
+
 /* The closing count: denominations on the left, the reconciliation beside them. */
 
 .count {

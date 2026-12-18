@@ -32,6 +32,7 @@ import {
 import { isZero } from "@/lib/decimal";
 import { describe } from "@/lib/errors";
 import { editable, money, quantity } from "@/lib/format";
+import { useDetour, useResume } from "@/lib/detour";
 import { useCurrency, useSession } from "@/lib/session";
 
 const METHODS: { value: TenderMethodName; label: string }[] = [
@@ -56,6 +57,14 @@ export function Counter({ onChanged }: { onChanged: () => void }) {
 
   const sale = useQuery({ queryKey: ["pos", "sale"], queryFn: () => api.pos.sale() });
   const show = (next: PosSale) => queries.setQueryData(["pos", "sale"], next);
+
+  /* Back from adding the buyer as a customer: put them on the sale they were added for. */
+  useResume<{ saleId: string }>((saved, slot, created) => {
+    if (slot !== "pos-customer" || !created) return;
+    api.pos.setCustomer(saved.saleId, created.id).then(show, (error: unknown) =>
+      toast.show("error", describe(error).message),
+    );
+  });
 
   const complete = useMutation({
     mutationFn: (saleId: string) => api.pos.complete(saleId),
@@ -581,6 +590,8 @@ function CustomerDialog({
   onClose: () => void;
   onUpdated: (sale: PosSale) => void;
 }) {
+  const detour = useDetour();
+  const { can } = useSession();
   const [term, setTerm] = useState("");
   const found = useQuery({
     queryKey: ["pos", "customers", term],
@@ -623,6 +634,23 @@ function CustomerDialog({
             <p className="cell-note">No customer matches “{term}”.</p>
           ) : null}
         </div>
+        {can("customer.manage") ? (
+          <Button
+            size="touch"
+            onClick={() =>
+              detour<{ saleId: string }>({
+                kind: "customer",
+                slot: "pos-customer",
+                from: "Point of sale",
+                name: term,
+                state: { saleId: sale.id },
+                origin: "/register",
+              })
+            }
+          >
+            {term.trim() ? `Add “${term.trim()}” as a new customer` : "Add a new customer"}
+          </Button>
+        ) : null}
         {sale.customer_id ? (
           <Button size="touch" onClick={() => choose.mutate(null)}>
             Sell to a walk-in customer

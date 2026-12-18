@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
 import type { DocumentLink, PaymentChoice, Shipment } from "@/api/types";
+import { RecordLink, Related } from "@/components/links";
 import { GenerateDocumentDialog } from "@/components/payment";
 import {
   Alert,
@@ -179,10 +180,24 @@ export function ShipmentDialog({
             </ol>
             <div className="row gap-3 wrap">
               <StatusChip tone={STATE_TONE[data.state]}>{data.state_label}</StatusChip>
-              <span className="caption">
-                {data.order_number} · {data.customer} · from {data.warehouse}
-              </span>
             </div>
+            <Related
+              items={[
+                [
+                  "Order",
+                  <RecordLink kind="order" id={data.order_id}>
+                    {data.order_number ?? "Order"}
+                  </RecordLink>,
+                ],
+                [
+                  "Customer",
+                  <RecordLink kind="party" id={data.customer_id}>
+                    {data.customer ?? "Customer"}
+                  </RecordLink>,
+                ],
+                ["From", data.warehouse],
+              ]}
+            />
 
             <Details
               rows={(

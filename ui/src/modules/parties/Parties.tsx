@@ -5,7 +5,7 @@
  * record rather than three separate registers.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -31,6 +31,7 @@ import {
   TextInput,
   useToast,
 } from '@/components/primitives';
+import { RecordLinks, Related } from '@/components/links';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { useDetourTarget } from '@/lib/detour';
 import { ServiceError } from '@/api/client';
@@ -879,6 +880,8 @@ function PartyDetail({
             <dd>{party.notes ?? <span className="muted">None</span>}</dd>
           </dl>
 
+          <PartyRecords party={party} />
+
           <div className="stack gap-2">
             <SectionHeader title="Contacts" />
             {party.contacts.length > 0 ? (
@@ -1013,4 +1016,80 @@ function addressOf(party: Party): string | null {
   const place = [party.city, party.region].filter(Boolean).join(', ');
   const parts = [party.address_line, place, party.digital_address].filter(Boolean);
   return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** How many of a party's records are named before the rest are counted. */
+const NAMED = 6;
+
+function named(items: { id: string; label: string }[]) {
+  return items.slice(0, NAMED);
+}
+
+function more(count: number): string | null {
+  return count > NAMED ? ` and ${count - NAMED} more` : null;
+}
+
+/**
+ * What the business has done with this party, newest first, each opening its record:
+ * quotations, orders and invoices for a customer, purchase orders for a supplier.
+ */
+function PartyRecords({ party }: { party: Party }) {
+  const { can } = useSession();
+  const asCustomer = party.is_customer;
+  const quotations = useQuery({
+    queryKey: ['sales', 'quotations', 'for-customer', party.id],
+    queryFn: () => api.quotations.list({ customer_id: party.id, limit: 50 }),
+    enabled: asCustomer && can('quotation.view'),
+  });
+  const orders = useQuery({
+    queryKey: ['sales', 'orders', 'for-customer', party.id],
+    queryFn: () => api.orders.list(undefined, 50, party.id),
+    enabled: asCustomer && can('sales_order.view'),
+  });
+  const invoices = useQuery({
+    queryKey: ['receivables', 'invoices', 'for-customer', party.id],
+    queryFn: () => api.receivables.invoices({ customer_id: party.id }),
+    enabled: asCustomer && can('receivable.view'),
+  });
+  const purchases = useQuery({
+    queryKey: ['purchases', 'orders', 'for-supplier', party.id],
+    queryFn: () => api.purchases.orders({ supplier_id: party.id, limit: 50 }),
+    enabled: party.is_supplier && can('purchase_order.view'),
+  });
+
+  const quoted = (quotations.data?.items ?? []).map((item) => ({ id: item.id, label: item.number }));
+  const ordered = (orders.data ?? []).map((item) => ({ id: item.id, label: item.number }));
+  const billed = (invoices.data ?? []).map((item) => ({ id: item.id, label: item.number }));
+  const bought = (purchases.data ?? [])
+    .filter((item) => item.state !== 'cancelled')
+    .map((item) => ({ id: item.id, label: item.number ?? 'Draft' }));
+
+  const row = (
+    label: string,
+    kind: 'quotation' | 'order' | 'invoice' | 'purchaseOrder',
+    items: { id: string; label: string }[],
+    count: number,
+  ): [string, ReactNode] => [
+    label,
+    <>
+      <RecordLinks kind={kind} items={named(items)} empty="None yet" />
+      {more(count)}
+    </>,
+  ];
+
+  const rows = [
+    asCustomer && can('quotation.view') &&
+      row('Quotations', 'quotation', quoted, quotations.data?.total ?? quoted.length),
+    asCustomer && can('sales_order.view') && row('Orders', 'order', ordered, ordered.length),
+    asCustomer && can('receivable.view') && row('Invoices', 'invoice', billed, billed.length),
+    party.is_supplier && can('purchase_order.view') &&
+      row('Purchase orders', 'purchaseOrder', bought, bought.length),
+  ];
+  if (!rows.some(Boolean)) return null;
+  return (
+    <div className="stack gap-2">
+      <SectionHeader title="Records" />
+      <Related items={rows} />
+    </div>
+  );
 }

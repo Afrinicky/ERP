@@ -13,6 +13,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import type { Attribute, Category, Product, SupplierProduct, Unit } from '@/api/types';
 import { PartyFinder } from '@/components/finders';
+import { RecordLink } from '@/components/links';
 import {
   Alert,
   Button,
@@ -834,7 +835,13 @@ function Suppliers({
               {links.map((link) => (
                 <tr key={link.id}>
                   <td>
-                    {link.supplier_party_name ?? <span className="muted">Not named</span>}
+                    {link.supplier_party_name ? (
+                      <RecordLink kind="party" id={link.supplier_fk}>
+                        {link.supplier_party_name}
+                      </RecordLink>
+                    ) : (
+                      <span className="muted">Not named</span>
+                    )}
                     {link.is_preferred ? <span className="cell-note">Preferred</span> : null}
                   </td>
                   <td>{link.supplier_sku ?? <span className="muted">—</span>}</td>

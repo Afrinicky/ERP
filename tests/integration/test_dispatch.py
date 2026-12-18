@@ -324,6 +324,18 @@ class TestWaybillAndProof:
         settlement = orders.settlement(order)
         assert (settlement.paid, settlement.balance, settlement.owed) == (invoice.total, 0, 0)
 
+    def test_an_order_names_its_quotation_and_is_found_by_its_customer(
+        self, db: Session, clock: FixedClock, admin: Actor, world: dict
+    ) -> None:
+        orders = SalesOrderService(db, clock=clock)
+        order = world["order"]
+        quotation = orders.quotation_of(order)
+        assert quotation is not None and quotation.id == order.quotation_fk
+        assert [item.id for item in orders.orders(admin, customer_id=order.customer_fk)] == [
+            order.id
+        ]
+        assert orders.orders(admin, customer_id=uuid.uuid4()) == []
+
     def test_each_document_is_issued_once(
         self, db: Session, admin: Actor, world: dict, dispatch: DispatchService
     ) -> None:

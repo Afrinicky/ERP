@@ -50,6 +50,12 @@ Checked while the walkthrough ran, and fixed:
 | Purchase order for stock | The supplier was a fixed list; a supplier not on file meant abandoning the order | The supplier is searched for, and a new one can be added and brought back; so can a product not in the catalogue |
 | Supplier › New purchase order | The supplier was not carried into the form | The form opens with the supplier chosen |
 | Every page | Two changes to the address made one after the other undid each other, so a cleared instruction could come back | Changes start from the address as it stands, so they stack |
+| Record a receipt, Take a deposit | The payer was a bare search with no way to add someone not on file | The customer is searched for as everywhere else; a new one can be added and the payment comes back as it was left |
+| Point of sale › Customer | A buyer not on file could not be put on the sale | *Add as a new customer* returns to the till with them on the open sale |
+| Stock › Add stock | An item not yet in the catalogue meant closing the form | *Add as a new product* returns to the form with the item on the line it was added for |
+| Order, quotation, request, invoice, purchase order, shipment | Each named the others as plain text, so the operator had to find them by hand | Each names the records it is tied to across its top, and each name opens that record |
+| Customer or supplier record | Nothing showed what had been done with them | The record lists their quotations, orders and invoices, or purchase orders, each opening its record |
+| Lists | Customer, supplier and order names were plain text | They open the customer, supplier or order |
 
 ## Result
 

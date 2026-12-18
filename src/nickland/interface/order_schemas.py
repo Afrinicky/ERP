@@ -123,6 +123,8 @@ class SalesOrderReply(Reply):
     id: uuid.UUID
     number: str
     quotation_fk: uuid.UUID
+    quotation_number: str | None = None
+    request_fk: uuid.UUID | None = None
     acceptance_fk: uuid.UUID | None
     customer_fk: uuid.UUID
     customer_name: str | None = None

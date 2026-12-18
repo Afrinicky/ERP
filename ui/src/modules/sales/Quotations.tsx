@@ -6,7 +6,7 @@
  * different rights.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -31,6 +31,8 @@ import {
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
+import { useInstruction } from "@/lib/view";
+import { RecordLink, Related, RequestLink } from "@/components/links";
 
 import { AcceptanceDialog } from "./AcceptanceDialog";
 import { CostBuildUp } from "./CostBuildUp";
@@ -83,6 +85,14 @@ export function Quotations({
   const [accepting, setAccepting] = useState<Quotation | null>(null);
   const [removing, setRemoving] = useState<Quotation | null>(null);
   const [generating, setGenerating] = useState<Paper | null>(null);
+
+  /* ?open=<id> arrives from a record that names this quotation: show it. */
+  const [opening, forgetOpening] = useInstruction("open");
+  useEffect(() => {
+    if (!opening) return;
+    forgetOpening();
+    void api.quotations.read(opening).then(setOpen, () => undefined);
+  }, [opening, forgetOpening]);
 
   const remove = useMutation({
     mutationFn: (quotation: Quotation) => api.quotations.remove(quotation.id),
@@ -326,7 +336,9 @@ export function Quotations({
                       ) : null}
                     </td>
                     <td className="table__cell--wrap">
-                      {item.customer_name ?? "—"}
+                      <RecordLink kind="party" id={item.customer_fk}>
+                        {item.customer_name ?? "—"}
+                      </RecordLink>
                       {item.payment_plan === "instalment" ? (
                         <span className="cell-note">
                           {item.instalment_months} months ·{" "}
@@ -454,6 +466,7 @@ export function Quotations({
       {open ? (
         <QuotationDetail
           quotation={open}
+          order={orderFor.get(open.id) ?? null}
           canSeeCosting={canSeeCosting}
           onClose={() => setOpen(null)}
         />
@@ -496,10 +509,13 @@ export function Quotations({
 
 function QuotationDetail({
   quotation,
+  order,
   canSeeCosting,
   onClose,
 }: {
   quotation: Quotation;
+  /** The order it was converted to, if it has been. */
+  order: SalesOrder | null;
   canSeeCosting: boolean;
   onClose: () => void;
 }) {
@@ -554,9 +570,28 @@ function QuotationDetail({
 
         {tab === "offer" ? (
           <div className="stack gap-4">
+            <Related
+              items={[
+                [
+                  "Customer",
+                  <RecordLink kind="party" id={quotation.customer_fk}>
+                    {quotation.customer_name ?? "Customer"}
+                  </RecordLink>,
+                ],
+                quotation.request_fk !== null && [
+                  "Request",
+                  <RequestLink id={quotation.request_fk} />,
+                ],
+                order !== null && [
+                  "Order",
+                  <RecordLink kind="order" id={order.id}>
+                    {order.number}
+                  </RecordLink>,
+                ],
+              ]}
+            />
             <Details
               rows={[
-                ["Customer", quotation.customer_name ?? "—"],
                 ["Quoted", formatDate(quotation.quoted_on)],
                 [
                   "Valid until",

@@ -10,6 +10,7 @@ import { api } from "@/api/client";
 import type { Product, StockStateName, StockWarehouse } from "@/api/types";
 import {
   Field,
+  PickerAction,
   PickerList,
   PickerOption,
   SearchField,
@@ -102,11 +103,14 @@ export function ProductSelect({
   onChange,
   products,
   label = "Item",
+  onCreate,
 }: {
   value: string;
   onChange: (product: Product | null) => void;
   products: Product[];
   label?: string;
+  /** Offer to add an item not yet in the catalogue, with what was typed. */
+  onCreate?: (typed: string) => void;
 }) {
   const [term, setTerm] = useState("");
   const chosen = useMemo(
@@ -163,10 +167,12 @@ export function ProductSelect({
           />
           <PickerList
             empty={
-              products.length === 0
+              products.length === 0 && !onCreate
                 ? "No stocked item has been recorded in the catalogue."
                 : matches.total === 0
-                  ? `No stocked item matches “${term}”.`
+                  ? onCreate
+                    ? undefined
+                    : `No stocked item matches “${term}”.`
                   : matches.total > SHOWN
                     ? `Showing ${SHOWN} of ${matches.total}. Narrow the search to see the rest.`
                     : undefined
@@ -183,6 +189,12 @@ export function ProductSelect({
                 }}
               />
             ))}
+            {onCreate ? (
+              <PickerAction
+                label={term.trim() ? `Add “${term.trim()}” as a new product` : "Add a new product"}
+                onSelect={() => onCreate(term.trim())}
+              />
+            ) : null}
           </PickerList>
         </div>
       )}

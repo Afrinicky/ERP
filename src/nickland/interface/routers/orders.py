@@ -36,11 +36,14 @@ def _reply(
     customer = parties.require(actor, order.customer_fk)
     linked = orders.purchase_orders_for(actor, order.id)
     settlement = orders.settlement(order)
+    quotation = orders.quotation_of(order)
     precision = order.precision
     return SalesOrderReply(
         id=order.id,
         number=order.number,
         quotation_fk=order.quotation_fk,
+        quotation_number=quotation.number if quotation else None,
+        request_fk=quotation.request_fk if quotation else None,
         acceptance_fk=order.acceptance_fk,
         customer_fk=order.customer_fk,
         customer_name=customer.name,
@@ -152,11 +155,12 @@ def list_orders(
     orders: SalesOrderDependency,
     parties: PartyDependency,
     state: str | None = None,
+    customer_id: uuid.UUID | None = None,
     limit: int = 50,
 ) -> list[SalesOrderReply]:
     return [
         _reply(orders, actor, parties, item)
-        for item in orders.orders(actor, state=state, limit=limit)
+        for item in orders.orders(actor, state=state, customer_id=customer_id, limit=limit)
     ]
 
 

@@ -11,6 +11,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import type { Product, QuotationRequest } from "@/api/types";
 import { ItemInput, PartyFinder } from "@/components/finders";
+import { RecordLink, RecordLinks, Related } from "@/components/links";
 import { Icons } from "@/components/icons";
 import {
   Alert,
@@ -84,6 +85,14 @@ export function Requests({
   const [detail, setDetail] = useState<QuotationRequest | null>(null);
   const [cancelling, setCancelling] = useState<QuotationRequest | null>(null);
   const [removing, setRemoving] = useState<QuotationRequest | null>(null);
+
+  /* ?open=<id> arrives from a quotation or an order that names this request: show it. */
+  const [opening, forgetOpening] = useInstruction("open");
+  useEffect(() => {
+    if (!opening) return;
+    forgetOpening();
+    void api.sourcing.request(opening).then(setDetail, () => undefined);
+  }, [opening, forgetOpening]);
 
   /* The "New" menu, and coming back from adding a customer or a product. */
   const [asked, forget] = useInstruction("new");
@@ -250,7 +259,11 @@ export function Requests({
                         <span className="cell-note">Their ref {item.customer_reference}</span>
                       ) : null}
                     </td>
-                    <td className="table__cell--wrap">{item.customer_name ?? "—"}</td>
+                    <td className="table__cell--wrap">
+                      <RecordLink kind="party" id={item.customer_fk}>
+                        {item.customer_name ?? "—"}
+                      </RecordLink>
+                    </td>
                     <td>{formatDate(item.received_on)}</td>
                     <td>{item.required_by ? formatDate(item.required_by) : "—"}</td>
                     <td className="numeric">{item.lines.length}</td>
@@ -334,36 +347,39 @@ export function Requests({
             ) : undefined
           }
         >
-          <div className="table-frame">
-            <table className="table table--compact">
-              <thead>
-                <tr>
-                  <th className="numeric" style={{ width: "8%" }}>
-                    #
-                  </th>
-                  <th>Item</th>
-                  <th className="numeric" style={{ width: "18%" }}>
-                    Quantity
-                  </th>
-                  <th style={{ width: "20%" }}>Required by</th>
-                </tr>
-              </thead>
-              <tbody>
-                {detail.lines.map((line) => (
-                  <tr key={line.id}>
-                    <td className="numeric">{line.position}</td>
-                    <td className="table__cell--wrap">
-                      {line.description}
-                      {line.specification ? (
-                        <span className="cell-note">{line.specification}</span>
-                      ) : null}
-                    </td>
-                    <td className="numeric">{quantity(line.quantity)}</td>
-                    <td>{line.required_by ? formatDate(line.required_by) : "—"}</td>
+          <div className="stack gap-4">
+            <RequestRelated request={detail} />
+            <div className="table-frame">
+              <table className="table table--compact">
+                <thead>
+                  <tr>
+                    <th className="numeric" style={{ width: "8%" }}>
+                      #
+                    </th>
+                    <th>Item</th>
+                    <th className="numeric" style={{ width: "18%" }}>
+                      Quantity
+                    </th>
+                    <th style={{ width: "20%" }}>Required by</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {detail.lines.map((line) => (
+                    <tr key={line.id}>
+                      <td className="numeric">{line.position}</td>
+                      <td className="table__cell--wrap">
+                        {line.description}
+                        {line.specification ? (
+                          <span className="cell-note">{line.specification}</span>
+                        ) : null}
+                      </td>
+                      <td className="numeric">{quantity(line.quantity)}</td>
+                      <td>{line.required_by ? formatDate(line.required_by) : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </Dialog>
       ) : null}
@@ -645,5 +661,34 @@ function CaptureRequest({
         </Field>
       </div>
     </Dialog>
+  );
+}
+
+/** The customer who asked, and the quotations written in answer, each opening its record. */
+function RequestRelated({ request }: { request: QuotationRequest }) {
+  const quotations = useQuery({
+    queryKey: ["sales", "quotations", "for-customer", request.customer_fk],
+    queryFn: () => api.quotations.list({ customer_id: request.customer_fk, limit: 50 }),
+  });
+  const answers = (quotations.data?.items ?? []).filter((item) => item.request_fk === request.id);
+  return (
+    <Related
+      items={[
+        [
+          "Customer",
+          <RecordLink kind="party" id={request.customer_fk}>
+            {request.customer_name ?? "Customer"}
+          </RecordLink>,
+        ],
+        [
+          "Quotations",
+          <RecordLinks
+            kind="quotation"
+            items={answers.map((item) => ({ id: item.id, label: item.number }))}
+            empty="None yet"
+          />,
+        ],
+      ]}
+    />
   );
 }
