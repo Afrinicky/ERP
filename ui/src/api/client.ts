@@ -1606,6 +1606,8 @@ export const api = {
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/issue`),
     cancelOrder: (orderId: string, reason: string) =>
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/cancel`, { reason }),
+    /** Delete an order never sent to the supplier. */
+    removeOrder: (orderId: string) => request<void>('DELETE', `/purchases/orders/${orderId}`),
     close: (orderId: string) =>
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/close`),
 

@@ -45,6 +45,9 @@ and records who approved it and why; the quantity and price are unchanged unless
 **Purchase order**: `draft → approved → issued → partially_received → received → closed`,
 with `cancelled` reachable from `draft`, `approved` and `issued`. Approval is a separate
 permission from raising, per the registry. Issue allocates the number and freezes the lines.
+An order not yet issued (`draft` or `approved`) has no number and nothing rests on it, so it
+can be deleted outright; the audit trail keeps what it held. An issued order is cancelled
+instead, because the supplier has a copy and its number is spent.
 
 **Goods receipt**: `draft → posted`. Posting writes the inventory accrual and advances the
 purchase order; a receipt is never amended after posting, only reversed by a further receipt
@@ -108,7 +111,7 @@ difference per line, summed per order. The fourth exit criterion.
 | --- | --- |
 | Read orders, purchase orders, receipts and invoices | `sales_order.view`, `purchase_order.view`, `supplier_invoice.view` (added) |
 | Record acceptance, convert, amend, cancel, substitute | `sales_order.manage` |
-| Raise and amend a purchase order | `purchase_order.manage` |
+| Raise, amend or delete an unsent purchase order | `purchase_order.manage` |
 | Approve and issue a purchase order | `purchase_order.approve` |
 | Record a goods receipt | `goods_receipt.manage` |
 | Record a supplier invoice or credit note | `supplier_invoice.manage` |

@@ -18,6 +18,7 @@ import {
   Alert,
   Button,
   Card,
+  ConfirmDialog,
   Details,
   Dialog,
   EmptyState,
@@ -73,6 +74,7 @@ export function PurchaseOrders({
   const asked = parameters.get("new");
   const forSupplier = parameters.get("supplier");
   const [cancelling, setCancelling] = useState<PurchaseOrder | null>(null);
+  const [removing, setRemoving] = useState<PurchaseOrder | null>(null);
 
   /* The "New" menu opens the form straight away; a supplier's page names the supplier. */
   useEffect(() => {
@@ -144,6 +146,22 @@ export function PurchaseOrders({
       void client.invalidateQueries({ queryKey: ["sales"] });
     },
     onError: (error) => toast.show("error", describe(error).message),
+  });
+
+  /* An order never sent to the supplier leaves no trace but the audit trail. */
+  const remove = useMutation({
+    mutationFn: (order: PurchaseOrder) => api.purchases.removeOrder(order.id),
+    onSuccess: (_, order) => {
+      toast.show("success", `Draft for ${order.supplier_name ?? "the supplier"} deleted.`);
+      setRemoving(null);
+      if (openId === order.id) setOpenId(null);
+      void client.invalidateQueries({ queryKey: ["purchases"] });
+      void client.invalidateQueries({ queryKey: ["sales"] });
+    },
+    onError: (error) => {
+      setRemoving(null);
+      toast.show("error", describe(error).message);
+    },
   });
 
   /* ?open=<id> arrives from a record that names this purchase order: show it. */
@@ -296,7 +314,13 @@ export function PurchaseOrders({
                               onSelect: () => act.mutate({ id: item.id, action: "close" }),
                             },
                           canManage &&
-                            ["draft", "approved", "issued"].includes(item.state) && {
+                            UNSENT.includes(item.state) && {
+                              label: "Delete",
+                              tone: "danger",
+                              onSelect: () => setRemoving(item),
+                            },
+                          canManage &&
+                            item.state === "issued" && {
                               label: "Cancel order",
                               tone: "danger",
                               onSelect: () => setCancelling(item),
@@ -316,9 +340,23 @@ export function PurchaseOrders({
       {cancelling ? (
         <CancelDialog order={cancelling} onClose={() => setCancelling(null)} />
       ) : null}
+      {removing ? (
+        <ConfirmDialog
+          title="Delete purchase order"
+          record={`Draft for ${removing.supplier_name ?? "supplier"} · ${money(removing.total, currency)}`}
+          consequence="This cannot be undone."
+          confirmLabel="Delete"
+          busy={remove.isPending}
+          onConfirm={() => remove.mutate(removing)}
+          onClose={() => setRemoving(null)}
+        />
+      ) : null}
     </div>
   );
 }
+
+/** Never sent to the supplier: still the business's own to change or throw away. */
+const UNSENT = ["draft", "approved"];
 
 function OrderLines({ order }: { order: PurchaseOrder }) {
   const currency = useCurrency();

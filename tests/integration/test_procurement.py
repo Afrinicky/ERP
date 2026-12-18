@@ -92,6 +92,7 @@ from nickland.domain.orders import (
     order_state,
 )
 from nickland.persistence.ledger_models import Account
+from nickland.persistence.models import AuditEvent
 from nickland.platform.clock import FixedClock
 from tests.conftest import make_actor
 
@@ -602,6 +603,54 @@ class TestPurchaseOrders:
         order = orders.require(admin, order.id)
         assert order.lines[1].quantity_procured == D("0")
         assert order.lines[1].state == SalesOrderLineState.OPEN.value
+
+    def test_an_order_never_sent_can_be_deleted_and_one_sent_cannot(
+        self,
+        db: Session,
+        orders: SalesOrderService,
+        procurement: ProcurementService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        order = accepted_order(db, orders, admin, world)
+        procured = [line.quantity_procured for line in order.lines]
+        drafts = list(procurement.suggest_from_order(admin, order.id).values())
+        draft = procurement.raise_order(admin, drafts[0])
+        approved = procurement.approve(admin, procurement.raise_order(admin, drafts[1]).id)
+        for unsent in (draft, approved):
+            gone = unsent.id
+            procurement.delete(admin, gone)
+            db.flush()
+            with pytest.raises(NotFoundError):
+                procurement.require(admin, gone)
+        trail = db.scalars(
+            select(AuditEvent).where(AuditEvent.action == "purchase_order_deleted")
+        ).all()
+        assert len(trail) == 2
+        order = orders.require(admin, order.id)
+        assert [line.quantity_procured for line in order.lines] == procured
+
+        sent = procurement.raise_order(admin, drafts[0])
+        procurement.approve(admin, sent.id)
+        procurement.issue(admin, sent.id)
+        with pytest.raises(ConflictError, match="sent to the supplier"):
+            procurement.delete(admin, sent.id)
+
+    def test_a_salesperson_cannot_delete_an_order(
+        self,
+        db: Session,
+        orders: SalesOrderService,
+        procurement: ProcurementService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        order = accepted_order(db, orders, admin, world)
+        draft = procurement.raise_order(
+            admin, next(iter(procurement.suggest_from_order(admin, order.id).values()))
+        )
+        viewer = make_actor(admin.business_id, permissions={"purchase_order.view"})
+        with pytest.raises(PermissionDeniedError):
+            procurement.delete(viewer, draft.id)
 
 
 # --------------------------------------------------------------------------------------
