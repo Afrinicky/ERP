@@ -511,6 +511,221 @@ class QuotationService:
         )
         return revision
 
+    # -- editing, copying and deleting a draft ----------------------------------------
+
+    EDITABLE_STATES: frozenset[str] = frozenset(
+        {QuotationState.DRAFT.value, QuotationState.PENDING_APPROVAL.value}
+    )
+    """Not yet sent to the customer, so still the business's own working paper."""
+
+    def draft_of(self, actor: AnyActor, quotation_id: uuid.UUID) -> QuotationDraft:
+        """What the form would have to hold to write this quotation again.
+
+        Used to edit a draft in the same builder that wrote it, and to start a new
+        quotation from any earlier one. A margin is carried only where it was decided
+        on the line; elsewhere the pricing rules decide afresh.
+        """
+        actor.require("quotation.manage")
+        quotation = self.require(actor, quotation_id)
+        positions = {line.id: line.position for line in quotation.lines}
+        lines = [
+            LineDraft(
+                description=line.description,
+                quantity=line.quantity,
+                product_id=line.product_fk,
+                request_line_id=line.request_line_fk,
+                specification=line.specification,
+                unit_id=line.unit_fk,
+                sources=[
+                    SourceDraft(
+                        kind=source.kind,
+                        quantity=source.quantity,
+                        unit_cost=source.unit_cost,
+                        supplier_id=source.supplier_fk,
+                        supplier_quotation_line_id=source.supplier_quotation_line_fk,
+                        warehouse_id=source.warehouse_fk,
+                        currency_code=source.currency_code,
+                        exchange_rate=source.exchange_rate,
+                        lead_time_days=source.lead_time_days,
+                        selection_reason=source.selection_reason,
+                    )
+                    for source in sorted(line.sources, key=lambda item: item.position)
+                ],
+                unit_cost=line.unit_cost,
+                supplier_discount_rate=line.supplier_discount_rate,
+                supplier_discount_amount=line.supplier_discount_amount,
+                non_recoverable_tax=line.non_recoverable_tax,
+                recoverable_tax=line.recoverable_tax,
+                line_weight=line.line_weight,
+                line_volume=line.line_volume,
+                margin_method=line.margin_method if line.margin_source == "line" else None,
+                margin_rate=line.margin_rate if line.margin_source == "line" else None,
+                commission_selected=line.commission_selected,
+                discount_method=line.discount_method,
+                discount_value=line.discount_value,
+            )
+            for line in sorted(quotation.lines, key=lambda item: item.position)
+        ]
+        expenses = [
+            ExpenseDraft(
+                category=expense.category,
+                amount=expense.amount,
+                reference=expense.reference,
+                description=expense.description,
+                method=expense.method,
+                nominated_line_position=positions.get(expense.nominated_line_fk)
+                if expense.nominated_line_fk is not None
+                else None,
+                excluded_line_positions=[int(item) for item in expense.excluded_line_ids],
+                manual_amounts={
+                    int(key): Decimal(str(value)) for key, value in expense.manual_amounts.items()
+                },
+                supplier_id=expense.supplier_fk,
+                is_disclosed=expense.is_disclosed,
+                currency_code=expense.currency_code,
+            )
+            for expense in quotation.expenses
+        ]
+        return QuotationDraft(
+            customer_id=quotation.customer_fk,
+            request_id=quotation.request_fk,
+            contact_id=quotation.contact_fk,
+            customer_reference=quotation.customer_reference,
+            quoted_on=quotation.quoted_on,
+            valid_until=quotation.valid_until,
+            currency_code=quotation.currency_code,
+            exchange_rate=quotation.exchange_rate,
+            precision=quotation.precision,
+            document_discount_method=quotation.document_discount_method,
+            document_discount_value=quotation.document_discount_value,
+            affiliate_id=quotation.affiliate_fk,
+            commission_scope=quotation.commission_scope,
+            payment_plan=quotation.payment_plan,
+            instalment_plan_id=quotation.instalment_plan_fk,
+            instalment_months=quotation.instalment_months,
+            instalment_frequency=quotation.instalment_frequency,
+            deposit_rate=quotation.deposit_rate,
+            first_instalment_on=quotation.first_instalment_on,
+            terms=quotation.terms,
+            notes=quotation.notes,
+            internal_notes=quotation.internal_notes,
+            lines=lines,
+            expenses=expenses,
+        )
+
+    def replace(self, actor: AnyActor, quotation_id: uuid.UUID, draft: QuotationDraft) -> Quotation:
+        """Rewrite a quotation that has not yet been sent, keeping its number.
+
+        One awaiting approval goes back to draft: what was approved is not what is
+        now written, so it must be approved again.
+        """
+        actor.require("quotation.manage")
+        quotation = self.require(actor, quotation_id)
+        if quotation.state not in self.EDITABLE_STATES:
+            raise ConflictError(
+                f"{quotation.number} has been sent to the customer, so it is revised "
+                "rather than edited."
+            )
+        customer = self._require_party(actor, draft.customer_id, "customer")
+        if not customer.is_customer:
+            raise ValidationError(
+                f"{customer.name} is not recorded as a customer.", field="customer_id"
+            )
+        if not draft.lines:
+            raise ValidationError("A quotation needs at least one line.", field="lines")
+        if draft.contact_id is not None:
+            self._require_contact(actor, draft.contact_id, draft.customer_id)
+        quoted_on = draft.quoted_on or quotation.quoted_on
+        if draft.valid_until is not None and draft.valid_until < quoted_on:
+            raise ValidationError(
+                "A quotation cannot expire before it was quoted.", field="valid_until"
+            )
+        if draft.request_id is not None and draft.request_id != quotation.request_fk:
+            request = self._db.get(QuotationRequest, draft.request_id)
+            if request is None or request.business_id != actor.business_id:
+                raise NotFoundError("Request not found.")
+            if request.customer_fk != draft.customer_id:
+                raise ValidationError(
+                    "That request belongs to another customer.", field="request_id"
+                )
+        before = as_dict(quotation)
+
+        quotation.expenses.clear()
+        self._db.flush()
+        quotation.lines.clear()
+        self._db.flush()
+
+        plan_fields = self._instalment_fields(actor, draft)
+        quotation.request_fk = draft.request_id
+        quotation.customer_fk = draft.customer_id
+        quotation.contact_fk = draft.contact_id
+        quotation.customer_reference = draft.customer_reference or None
+        quotation.quoted_on = quoted_on
+        quotation.valid_until = draft.valid_until
+        quotation.currency_code = draft.currency_code.upper()
+        quotation.exchange_rate = money(draft.exchange_rate)
+        quotation.precision = draft.precision
+        quotation.document_discount_method = DiscountMethod(
+            str(draft.document_discount_method)
+        ).value
+        quotation.document_discount_value = money(draft.document_discount_value)
+        quotation.affiliate_fk = draft.affiliate_id
+        quotation.commission_scope = (
+            CommissionScope(str(draft.commission_scope)).value
+            if draft.commission_scope is not None
+            else None
+        )
+        quotation.terms = draft.terms or None
+        quotation.notes = draft.notes or None
+        quotation.internal_notes = draft.internal_notes or None
+        for key, value in plan_fields.items():
+            setattr(quotation, key, value)
+        quotation.state = QuotationState.DRAFT.value
+        quotation.approved_at = None
+        quotation.approved_by_id = None
+        self._db.flush()
+
+        for position, line in enumerate(draft.lines, start=1):
+            self._db.add(self._build_line(actor, quotation, position, line))
+        self._db.flush()
+        # The collections were emptied above; read them again from what was written.
+        self._db.expire(quotation, ["lines", "expenses"])
+        self._write_expenses(actor, quotation, draft.expenses)
+        self._db.expire(quotation, ["expenses"])
+        self.recost(actor, quotation.id)
+        if self._resolve_target_prices(quotation, draft):
+            self.recost(actor, quotation.id)
+
+        self._audit.record(
+            actor,
+            "quotation_amended",
+            entity_type="quotation",
+            entity_id=quotation.id,
+            entity_label=quotation.number,
+            before=before,
+            after=as_dict(quotation),
+        )
+        return quotation
+
+    def delete(self, actor: AnyActor, quotation_id: uuid.UUID) -> None:
+        """Delete a quotation that was never sent. The audit trail keeps its number."""
+        actor.require("quotation.manage")
+        quotation = self.require(actor, quotation_id)
+        if quotation.state not in self.EDITABLE_STATES:
+            raise ConflictError(f"{quotation.number} has been sent to the customer, so it is kept.")
+        before = as_dict(quotation)
+        self._db.delete(quotation)
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "quotation_deleted",
+            entity_type="quotation",
+            entity_id=quotation_id,
+            entity_label=str(before.get("number")),
+            before=before,
+            after=None,
+        )
+
     # -- amendment --------------------------------------------------------------------
 
     def set_sources(

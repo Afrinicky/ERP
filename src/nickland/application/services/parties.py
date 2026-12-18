@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session as DbSession
 
 from nickland.application.audit import AuditRecorder
 from nickland.application.context import AnyActor
+from nickland.application.references import in_words, uses_of
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
 from nickland.domain.money import ZERO
 from nickland.domain.parties import (
@@ -269,6 +270,34 @@ class PartyService:
         )
         return party
 
+    def delete(self, actor: AnyActor, party_id: uuid.UUID) -> None:
+        """Delete a party that nothing else names.
+
+        A party on a quotation, an order, an invoice or any other record stays, because
+        that record would otherwise lose whom it was with. Withdrawing it instead keeps
+        it off the lists while the history still reads correctly.
+        """
+        party = self.require(actor, party_id)
+        self._require_write_for(actor, party)
+        uses = uses_of(self._db, Party.__tablename__, party.id)
+        if uses:
+            raise ConflictError(
+                f"{party.name} is on {in_words(uses)}, so it cannot be deleted. "
+                "Withdraw it instead."
+            )
+        before = as_dict(party)
+        self._db.delete(party)
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "party_deleted",
+            entity_type="party",
+            entity_id=party_id,
+            entity_label=f"{before.get('code')} — {before.get('name')}",
+            before=before,
+            after=None,
+        )
+
     def set_credit_hold(
         self, actor: AnyActor, party_id: uuid.UUID, *, on_hold: bool, reason: str
     ) -> Party:
@@ -422,6 +451,7 @@ class PartyService:
             )
             self._db.add(link)
 
+        link.is_active = True
         link.supplier_sku = supplier_sku or link.supplier_sku
         link.supplier_name = supplier_name or link.supplier_name
         link.unit_fk = unit_id or link.unit_fk
@@ -449,6 +479,16 @@ class PartyService:
 
         self._db.flush()
         return link
+
+    def unlink_supplier_product(self, actor: AnyActor, link_id: uuid.UUID) -> None:
+        """Stop offering a supplier for a product. Their past prices stay on record."""
+        actor.require("supplier.manage")
+        link = self._db.get(SupplierProduct, link_id)
+        if link is None or link.business_id != actor.business_id:
+            raise NotFoundError("Supplier link not found.")
+        link.is_active = False
+        link.is_preferred = False
+        self._db.flush()
 
     def suppliers_of(self, actor: AnyActor, product_id: uuid.UUID) -> list[SupplierProduct]:
         actor.require("supplier.view")

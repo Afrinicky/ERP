@@ -141,6 +141,7 @@ import type {
   PurchaseOrder,
   PurchaseOrderInput,
   Quotation,
+  QuotationDraft,
   QuotationPage,
   QuotationPreview,
   QuotationRequest,
@@ -884,6 +885,8 @@ export const api = {
     read: (id: string) => request<Party>('GET', `/parties/${id}`),
     amend: (id: string, changes: Record<string, unknown>) =>
       request<Party>('PATCH', `/parties/${id}`, changes),
+    /** Deleted only while nothing names it; otherwise the service asks for a withdrawal. */
+    remove: (id: string) => request<void>('DELETE', `/parties/${id}`),
     setCreditHold: (id: string, on_hold: boolean, reason: string) =>
       request<Party>('POST', `/parties/${id}/credit-hold`, { on_hold, reason }),
     credit: (id: string) => request<Credit>('GET', `/parties/${id}/credit`),
@@ -892,6 +895,8 @@ export const api = {
     removeContact: (contactId: string) => request<void>('DELETE', `/contacts/${contactId}`),
     linkSupplierProduct: (payload: Record<string, unknown>) =>
       request<SupplierProduct>('PUT', '/supplier-products', payload),
+    unlinkSupplierProduct: (linkId: string) =>
+      request<void>('DELETE', `/supplier-products/${linkId}`),
     setCustomerPrice: (payload: Record<string, unknown>) =>
       request<{ id: string; price: string }>('PUT', '/customer-prices', payload),
     affiliateProfile: (id: string) => request<AffiliateProfile>('GET', `/parties/${id}/affiliate`),
@@ -2064,6 +2069,12 @@ export const api = {
     read: (quotationId: string) => request<Quotation>('GET', `/quotations/${quotationId}`),
     create: (payload: Record<string, unknown>) =>
       request<Quotation>('POST', '/quotations', payload),
+    /** The quotation as the builder holds it: to edit a draft, or to start from it. */
+    draft: (quotationId: string) =>
+      request<QuotationDraft>('GET', `/quotations/${quotationId}/draft`),
+    replace: (quotationId: string, payload: Record<string, unknown>) =>
+      request<Quotation>('PUT', `/quotations/${quotationId}`, payload),
+    remove: (quotationId: string) => request<void>('DELETE', `/quotations/${quotationId}`),
     /**
      * Price a draft without keeping it, so the builder can show the customer's
      * figure as the form is filled in. Nothing is computed here: the service runs

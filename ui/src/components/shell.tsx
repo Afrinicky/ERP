@@ -25,6 +25,7 @@ import type { HealthState } from '@/api/types';
 import { Mark as BrandMark } from '@/components/brand';
 import { Icons, type IconName } from '@/components/icons';
 import { useBusinesses } from '@/lib/businesses';
+import { KIND_NAME, useDetourTarget } from '@/lib/detour';
 import { initials, relative } from '@/lib/format';
 import { useSession } from '@/lib/session';
 
@@ -821,12 +822,34 @@ function CommandPalette({ onClose }: { onClose: () => void }) {
  * The page's toolbar: where the operator is, a way back up, and the page's actions.
  * The first step of a deeper trail leads back to the module's own first view.
  */
+/**
+ * Shown while the operator has stepped out of a form to add something it needs: what
+ * they are adding, for what, and the way back to the form as they left it.
+ */
+function DetourBar() {
+  const detour = useDetourTarget();
+  if (!detour) return null;
+  return (
+    <div className="detour-bar" role="status">
+      <span className="detour-bar__text">
+        Adding a {KIND_NAME[detour.record.kind]} for <strong>{detour.record.from}</strong>
+      </span>
+      <button type="button" className="detour-bar__back" onClick={detour.back}>
+        <Icons.back />
+        Back to {detour.record.from}
+      </button>
+    </div>
+  );
+}
+
 export function ContextBar({ trail, actions }: { trail: string[]; actions?: ReactNode }) {
   const location = useLocation();
   const root = `/${location.pathname.split('/')[1] ?? ''}`;
   const deep = trail.length > 1;
 
   return (
+    <>
+    <DetourBar />
     <div className="context-bar">
       <nav className="breadcrumb" aria-label="Breadcrumb">
         {trail.map((item, index) => {
@@ -856,6 +879,7 @@ export function ContextBar({ trail, actions }: { trail: string[]; actions?: Reac
       </nav>
       {actions ? <div className="context-bar__actions">{actions}</div> : null}
     </div>
+    </>
   );
 }
 

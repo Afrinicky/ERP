@@ -456,6 +456,7 @@ class SupplierProductReply(Reply):
     is_preferred: bool
     is_active: bool
     notes: str | None
+    supplier_party_name: str | None = None
 
 
 class LinkSupplierProductContract(Contract):

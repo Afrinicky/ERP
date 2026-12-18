@@ -79,3 +79,22 @@ export function isNegative(figure: string | null | undefined): boolean {
 export function magnitude(figure: string): string {
   return figure.trim().startsWith('-') ? figure.trim().slice(1) : figure.trim();
 }
+
+/** "25" per cent as the rate the service works in, "0.25", exactly. Null if not a figure. */
+export function fromPercent(figure: string): string | null {
+  const parsed = parse(figure);
+  if (parsed === null) return null;
+  const scaled = BigInt(parsed.digits) * (parsed.negative ? -1n : 1n);
+  return render(scaled, parsed.exponent + 2);
+}
+
+/** A rate as the per cent an operator types: "0.250000" becomes "25". */
+export function toPercent(rate: string | null | undefined): string {
+  if (rate === null || rate === undefined) return '';
+  const parsed = parse(rate);
+  if (parsed === null) return '';
+  const scaled = BigInt(parsed.digits) * (parsed.negative ? -1n : 1n);
+  const exponent = parsed.exponent - 2;
+  const text = exponent >= 0 ? render(scaled, exponent) : render(scaled * 10n ** BigInt(-exponent), 0);
+  return text.includes('.') ? text.replace(/0+$/, '').replace(/\.$/, '') : text;
+}

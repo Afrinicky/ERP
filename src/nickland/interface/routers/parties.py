@@ -38,6 +38,15 @@ def _party_reply(party: object) -> PartyReply:
     return reply
 
 
+def _link_reply(
+    actor: ActorDependency, parties: PartyDependency, link: object
+) -> SupplierProductReply:
+    """A supplier link, carrying the supplier's own name beside what they call the item."""
+    reply = SupplierProductReply.model_validate(link)
+    reply.supplier_party_name = parties.require(actor, reply.supplier_fk).name
+    return reply
+
+
 @router.get("/parties", response_model=PartyPageReply, summary="Search parties")
 def search_parties(
     actor: ActorDependency,
@@ -89,6 +98,15 @@ def amend_party(
     parties: PartyDependency,
 ) -> PartyReply:
     return _party_reply(parties.amend(actor, party_id, contract.model_dump(exclude_unset=True)))
+
+
+@router.delete(
+    "/parties/{party_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a party"
+)
+def delete_party(party_id: uuid.UUID, actor: ActorDependency, parties: PartyDependency) -> Response:
+    """Delete a party that no record names; one that is named is withdrawn instead."""
+    parties.delete(actor, party_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(
@@ -173,10 +191,7 @@ def remove_contact(
 def suppliers_of(
     product_id: uuid.UUID, actor: ActorDependency, parties: PartyDependency
 ) -> list[SupplierProductReply]:
-    return [
-        SupplierProductReply.model_validate(link)
-        for link in parties.suppliers_of(actor, product_id)
-    ]
+    return [_link_reply(actor, parties, link) for link in parties.suppliers_of(actor, product_id)]
 
 
 @router.put(
@@ -190,9 +205,21 @@ def link_supplier_product(
     parties: PartyDependency,
 ) -> SupplierProductReply:
     """Record what a supplier calls a product and on what terms they supply it."""
-    return SupplierProductReply.model_validate(
-        parties.link_supplier_product(actor, **contract.model_dump())
+    return _link_reply(
+        actor, parties, parties.link_supplier_product(actor, **contract.model_dump())
     )
+
+
+@router.delete(
+    "/supplier-products/{link_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Unlink a supplier from a product",
+)
+def unlink_supplier_product(
+    link_id: uuid.UUID, actor: ActorDependency, parties: PartyDependency
+) -> Response:
+    parties.unlink_supplier_product(actor, link_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.put("/customer-prices", response_model=dict[str, str], summary="Agree a customer price")

@@ -8,6 +8,7 @@
  */
 
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -47,6 +48,7 @@ export function Affiliates() {
   const client = useQueryClient();
   const toast = useToast();
   const canManage = can("affiliate.manage");
+  const navigate = useNavigate();
   const [state, setState] = useState("");
   const [paying, setPaying] = useState<CommissionAccrual | null>(null);
   const [overriding, setOverriding] = useState<CommissionAccrual | null>(null);
@@ -73,7 +75,25 @@ export function Affiliates() {
 
   return (
     <>
-      <ContextBar trail={["Affiliates", "Commission register"]} />
+      <ContextBar
+        trail={["Affiliates", "Commission register"]}
+        actions={
+          <>
+            <Button tone="plain" size="compact" onClick={() => navigate("/parties?tab=affiliate")}>
+              Affiliates list
+            </Button>
+            {canManage ? (
+              <Button
+                tone="primary"
+                size="compact"
+                onClick={() => navigate("/parties?tab=affiliate&new=affiliate")}
+              >
+                Add affiliate
+              </Button>
+            ) : null}
+          </>
+        }
+      />
       <WorkSurface>
         <PageHeading title="Affiliates" />
 

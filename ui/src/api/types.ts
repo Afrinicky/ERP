@@ -514,6 +514,8 @@ export interface SupplierProduct {
   is_preferred: boolean;
   is_active: boolean;
   notes: string | null;
+  /** The supplier's own name; supplier_name is what they call the item. */
+  supplier_party_name: string | null;
 }
 
 export interface AffiliateProfile {
@@ -3952,4 +3954,46 @@ export interface CloseChecklist {
   reopened_by: string | null;
   reopen_approved_by: string | null;
   requests: ReopenRequest[];
+}
+
+/** A quotation as the builder holds it, to edit a draft or start a new one from it. */
+export interface QuotationDraft {
+  number: string;
+  state: string;
+  customer_id: string;
+  customer_name: string | null;
+  request_id: string | null;
+  customer_reference: string | null;
+  valid_until: string | null;
+  document_discount_value: string;
+  terms: string | null;
+  notes: string | null;
+  lines: {
+    description: string;
+    quantity: string;
+    product_id: string | null;
+    sku: string | null;
+    request_line_id: string | null;
+    specification: string | null;
+    unit_id: string | null;
+    sources: {
+      kind: string;
+      quantity: string;
+      unit_cost: string | null;
+      supplier_id: string | null;
+      supplier_name: string | null;
+      supplier_quotation_line_id: string | null;
+      warehouse_id: string | null;
+      currency_code: string | null;
+      exchange_rate: string | null;
+      lead_time_days: number | null;
+    }[];
+    unit_cost: string | null;
+    line_weight: string;
+    margin_method: string | null;
+    margin_rate: string | null;
+    discount_method: string;
+    discount_value: string;
+  }[];
+  expenses: { category: string; amount: string; reference: string | null; method: string }[];
 }
