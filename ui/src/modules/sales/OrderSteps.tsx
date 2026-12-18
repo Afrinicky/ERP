@@ -9,16 +9,24 @@
  */
 
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
-import type { PaymentChoice, PurchaseOrder, SalesOrder, StockPosition } from "@/api/types";
+import type {
+  PaymentChoice,
+  PurchaseOrder,
+  SalesOrder,
+  Shipment,
+  StockPosition,
+} from "@/api/types";
 import { GenerateDocumentDialog } from "@/components/payment";
 import { Button, Card, StatusChip, useToast } from "@/components/primitives";
 import { describe } from "@/lib/errors";
 import { money } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
+import { PrepareDialog } from "@/modules/dispatch/PrepareDialog";
+import { ShipmentDialog } from "@/modules/dispatch/ShipmentDialog";
+import { DeliveryDialog } from "@/modules/dispatch/Steps";
 import { DepositDialog, IssueDialog, ReceiptDialog } from "@/modules/finance/Receivables";
 import { InspectDialog } from "@/modules/inventory/Inspection";
 import { RaiseDialog, openPurchaseOrder } from "@/modules/purchases/PurchaseOrders";
@@ -28,6 +36,9 @@ type Open =
   | { kind: "raise" }
   | { kind: "receive"; order: PurchaseOrder }
   | { kind: "inspect"; position: StockPosition }
+  | { kind: "prepare" }
+  | { kind: "shipment"; shipmentId: string }
+  | { kind: "deliver"; shipment: Shipment }
   | { kind: "deposit" }
   | { kind: "invoice" }
   | { kind: "receipt" }
@@ -44,7 +55,6 @@ const WAITING = ["draft", "approved"];
 export function OrderSteps({ order }: { order: SalesOrder }) {
   const { can } = useSession();
   const currency = useCurrency();
-  const navigate = useNavigate();
   const toast = useToast();
   const client = useQueryClient();
   const [open, setOpen] = useState<Open | null>(null);
@@ -186,16 +196,16 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
     }
     if (ships && !dispatched && can("dispatch.manage")) {
       return unsent
-        ? { label: `Dispatch ${unsent.number}`, run: () => navigate(`/dispatch?shipment=${unsent.id}`) }
-        : {
-            label: "Prepare shipment",
-            run: () => navigate(`/dispatch?order=${order.id}`),
-          };
+        ? {
+            label: `Dispatch ${unsent.number}`,
+            run: () => setOpen({ kind: "shipment", shipmentId: unsent.id }),
+          }
+        : { label: "Prepare shipment", run: () => setOpen({ kind: "prepare" }) };
     }
     if (onTheRoad && !delivered && can("dispatch.manage")) {
       return {
         label: "Record delivery",
-        run: () => navigate(`/dispatch?shipment=${onTheRoad.id}`),
+        run: () => setOpen({ kind: "deliver", shipment: onTheRoad }),
       };
     }
     if ((delivered || !ships) && !invoiced && can("sales_invoice.issue")) {
@@ -280,6 +290,27 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
       ) : null}
       {open?.kind === "receive" ? (
         <ReceiveDialog order={open.order} onClose={() => setOpen(null)} />
+      ) : null}
+      {open?.kind === "prepare" ? (
+        <PrepareDialog
+          orderId={order.id}
+          onClose={() => setOpen(null)}
+          onPrepared={(id) => setOpen({ kind: "shipment", shipmentId: id })}
+        />
+      ) : null}
+      {open?.kind === "shipment" ? (
+        <ShipmentDialog shipmentId={open.shipmentId} onClose={() => setOpen(null)} />
+      ) : null}
+      {open?.kind === "deliver" ? (
+        <DeliveryDialog
+          shipment={open.shipment}
+          onClose={() => setOpen(null)}
+          onDone={() => {
+            void client.invalidateQueries({ queryKey: ["dispatch"] });
+            void client.invalidateQueries({ queryKey: ["sales"] });
+            void client.invalidateQueries({ queryKey: ["inventory"] });
+          }}
+        />
       ) : null}
       {open?.kind === "inspect" ? (
         <InspectDialog position={open.position} onClose={() => setOpen(null)} />

@@ -13,7 +13,7 @@ import { useSearchParams } from "react-router-dom";
 import { Button, Tabs } from "@/components/primitives";
 import { ContextBar, PageHeading, WorkSurface } from "@/components/shell";
 import { useSession } from "@/lib/session";
-import { useInstruction, useView } from "@/lib/view";
+import { liveParameters, useInstruction, useView } from "@/lib/view";
 
 import { PricingPolicy } from "./PricingPolicy";
 import { QuotationBuilder, type BuilderMode } from "./QuotationBuilder";
@@ -73,8 +73,8 @@ export function Sales() {
 
   const open = (next: View, id?: string | null) =>
     setParameters(
-      (currentParameters) => {
-        const changed = new URLSearchParams(currentParameters);
+      () => {
+        const changed = liveParameters();
         if (next === "overview") changed.delete("tab");
         else changed.set("tab", next);
         if (id) changed.set("focus", id);
@@ -87,8 +87,8 @@ export function Sales() {
 
   /** Open the builder; ``build`` is new, request:<id>, edit:<id> or copy:<id>. */
   const build = (what: string) =>
-    setParameters((currentParameters) => {
-      const next = new URLSearchParams(currentParameters);
+    setParameters(() => {
+      const next = liveParameters();
       next.set("build", what);
       next.delete("customer");
       return next;
@@ -105,8 +105,8 @@ export function Sales() {
   if (mode) {
     const leave = (focus?: string) =>
       setParameters(
-        (currentParameters) => {
-          const next = new URLSearchParams(currentParameters);
+        () => {
+          const next = liveParameters();
           next.delete("build");
           next.delete("customer");
           if (focus) {

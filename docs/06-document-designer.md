@@ -239,6 +239,11 @@ waits rather than racing. On SQLite, which has no row lock, the statement's own 
 carries the guarantee and a transaction whose snapshot has moved is refused. The loser of a
 race is therefore told to try again, and is never handed a number already given out.
 
+A quotation on paper carries the quotation's own number (with *rev n* for a later
+revision) rather than a second number from the document sequence, so the customer quotes
+the number the business files it under. A purchase order on paper likewise carries the
+purchase order's number. Asking for either again returns the copy already issued.
+
 ## Issuing from a transaction
 
 Per PRD §6.6 a document is issued *from* a record, never typed afresh: the pro forma a
@@ -252,6 +257,15 @@ every later state — accepted, expired or superseded — because a customer may
 of what they already hold. A draft may be previewed and not issued: the document takes a
 number from the sequence and its bytes become the customer's copy, and handing one out
 before the offer has been approved would make the approval decorative.
+
+## Payment details
+
+The administrator keeps the business's bank accounts, mobile money wallets and other ways to
+pay in **Settings › Business › Payment details**, marking which print by default. They print
+in a two-column block on the quotation, pro forma, invoice and waybill. When generating one
+of those, the operator may untick a default, tick another, or add a detail for that document
+alone, and the copy issued keeps what was printed. The tax summary names each tax and its
+rate as the tax rule states them.
 
 ## Version preservation
 

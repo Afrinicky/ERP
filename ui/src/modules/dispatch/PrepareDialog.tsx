@@ -91,6 +91,7 @@ export function PrepareDialog({
       toast.show("success", `${shipment.number} prepared.`);
       void client.invalidateQueries({ queryKey: ["dispatch"] });
       void client.invalidateQueries({ queryKey: ["inventory"] });
+      void client.invalidateQueries({ queryKey: ["sales"] });
       onPrepared(shipment.id);
     },
   });

@@ -10,6 +10,18 @@ import { useCallback } from "react";
 import { useSearchParams } from "react-router-dom";
 
 /**
+ * The address's parameters as they stand now.
+ *
+ * React Router hands a functional update the parameters this render saw, so two changes
+ * made one after the other (clearing ``new`` and then ``supplier``, say) each start from
+ * the old address and the second undoes the first. Reading the live address instead
+ * lets any number of changes stack.
+ */
+export function liveParameters(): URLSearchParams {
+  return new URLSearchParams(window.location.search);
+}
+
+/**
  * The named view, and a function that moves to another.
  *
  * An unrecognised name falls back, so a stale link still opens the module. Moving to
@@ -26,8 +38,8 @@ export function useView<T extends string>(
   const move = useCallback(
     (next: T) => {
       setParameters(
-        (current) => {
-          const changed = new URLSearchParams(current);
+        () => {
+          const changed = liveParameters();
           if (next === fallback) changed.delete("tab");
           else changed.set("tab", next);
           return changed;
@@ -51,8 +63,8 @@ export function useInstruction(name: string): [string | null, () => void] {
 
   const clear = useCallback(() => {
     setParameters(
-      (current) => {
-        const changed = new URLSearchParams(current);
+      () => {
+        const changed = liveParameters();
         changed.delete(name);
         return changed;
       },

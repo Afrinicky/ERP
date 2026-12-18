@@ -4,6 +4,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -31,11 +32,12 @@ import {
   TextInput,
   useToast,
 } from "@/components/primitives";
-import { ProductFinder } from "@/components/finders";
+import { PartyFinder, ProductFinder } from "@/components/finders";
+import { useDetour, useResume } from "@/lib/detour";
+import { liveParameters } from "@/lib/view";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
-import { useInstruction } from "@/lib/view";
 
 type Tone = "neutral" | "info" | "ok" | "warning" | "error";
 
@@ -65,16 +67,60 @@ export function PurchaseOrders({
   const toast = useToast();
   const [state, setState] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
-  const [raising, setRaising] = useState(false);
-  const [asked, forget] = useInstruction("new");
+  const [raising, setRaising] = useState<RaiseState | null>(null);
+  const [parameters, setParameters] = useSearchParams();
+  const asked = parameters.get("new");
+  const forSupplier = parameters.get("supplier");
   const [cancelling, setCancelling] = useState<PurchaseOrder | null>(null);
 
-  /* The "New" menu opens the form straight away. */
+  /* The "New" menu opens the form straight away; a supplier's page names the supplier. */
   useEffect(() => {
     if (asked !== "order") return;
-    forget();
-    if (canManage) setRaising(true);
-  }, [asked, forget, canManage]);
+    /* Both are cleared in one change, so the instruction is not read twice. */
+    setParameters(
+      () => {
+        const changed = liveParameters();
+        changed.delete("new");
+        changed.delete("supplier");
+        return changed;
+      },
+      { replace: true },
+    );
+    if (!canManage) return;
+    if (!forSupplier) {
+      setRaising(blankRaise());
+      return;
+    }
+    void api.parties.read(forSupplier).then(
+      (party) => setRaising({ ...blankRaise(), supplier: { id: party.id, name: party.name } }),
+      () => setRaising(blankRaise()),
+    );
+  }, [asked, forSupplier, setParameters, canManage]);
+
+  /* Back from adding a supplier or a product: the form as it was, with the new record in it. */
+  useResume<RaiseState>((saved, slot, created) => {
+    if (created && slot === "supplier") {
+      setRaising({ ...saved, supplier: created });
+      return;
+    }
+    if (created && slot.startsWith("product:")) {
+      const index = Number(slot.split(":")[1]);
+      void api.catalogue.read(created.id).then(
+        (product) =>
+          setRaising({
+            ...saved,
+            lines: saved.lines.map((line, position) =>
+              position === index
+                ? { ...line, product_id: product.id, description: product.name }
+                : line,
+            ),
+          }),
+        () => setRaising(saved),
+      );
+      return;
+    }
+    setRaising(saved);
+  });
 
   const orders = useQuery({
     queryKey: ["purchases", "orders", state],
@@ -122,7 +168,7 @@ export function PurchaseOrders({
               <option value="cancelled">Cancelled</option>
             </Select>
             {canManage ? (
-              <Button tone="primary" onClick={() => setRaising(true)}>
+              <Button tone="primary" onClick={() => setRaising(blankRaise())}>
                 New purchase order
               </Button>
             ) : null}
@@ -139,7 +185,7 @@ export function PurchaseOrders({
             title="No purchase orders yet"
             action={
               canManage ? (
-                <Button tone="primary" onClick={() => setRaising(true)}>
+                <Button tone="primary" onClick={() => setRaising(blankRaise())}>
                   New purchase order
                 </Button>
               ) : null
@@ -241,7 +287,7 @@ export function PurchaseOrders({
       </Card>
 
       {open ? <OrderLines order={open} /> : null}
-      {raising ? <RaiseDialog onClose={() => setRaising(false)} /> : null}
+      {raising ? <RaiseDialog restored={raising} onClose={() => setRaising(null)} /> : null}
       {cancelling ? (
         <CancelDialog order={cancelling} onClose={() => setCancelling(null)} />
       ) : null}
@@ -323,38 +369,64 @@ export async function openPurchaseOrder(orderId: string): Promise<void> {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+/** What a purchase order for stock holds while it is being written. */
+export interface RaiseState {
+  supplier: { id: string; name: string } | null;
+  lines: PurchaseLineInput[];
+  notes: string;
+}
+
+const RAISE_ORIGIN = "/purchases?tab=orders";
+
+export function blankRaise(): RaiseState {
+  return { supplier: null, lines: [{ description: "", quantity: "1", unit_cost: "0" }], notes: "" };
+}
+
 export function RaiseDialog({
   onClose,
   presetSalesOrderId,
+  restored,
   onRaised,
 }: {
   onClose: () => void;
   /** Buying for this customer order: the order is chosen and the suggestions shown. */
   presetSalesOrderId?: string;
+  /** Buying for stock, as it was left: on coming back from adding a supplier or product. */
+  restored?: RaiseState;
   onRaised?: (orders: PurchaseOrder[]) => void;
 }) {
+  const detour = useDetour();
   const client = useQueryClient();
   const toast = useToast();
   const currency = useCurrency();
   const { can } = useSession();
   const mayIssue = can("purchase_order.approve");
+  const resumed = restored && (restored.supplier !== null || restored.lines.some((line) => line.description));
   const [chosenMode, setMode] = useState<"order" | "replenishment" | null>(
-    presetSalesOrderId ? "order" : null,
+    presetSalesOrderId ? "order" : resumed ? "replenishment" : null,
   );
   const [salesOrderId, setSalesOrderId] = useState(presetSalesOrderId ?? "");
-  const [supplierId, setSupplierId] = useState("");
-  const [lines, setLines] = useState<PurchaseLineInput[]>([
-    { description: "", quantity: "1", unit_cost: "0" },
-  ]);
-  const [notes, setNotes] = useState("");
+  const start = restored ?? blankRaise();
+  const [supplier, setSupplier] = useState(start.supplier);
+  const [lines, setLines] = useState<PurchaseLineInput[]>(start.lines);
+  const [notes, setNotes] = useState(start.notes);
+  const supplierId = supplier?.id ?? "";
+
+  /* Leave to add a supplier or a product, and come back to this form as it was. */
+  const away = (kind: "supplier" | "product", slot: string, typed: string) =>
+    detour<RaiseState>({
+      kind,
+      slot,
+      from: "New purchase order",
+      name: typed,
+      state: { supplier, lines, notes },
+      origin: RAISE_ORIGIN,
+      preset: kind === "product" ? { item_class: "stocked" } : undefined,
+    });
 
   const salesOrders = useQuery({
     queryKey: ["sales", "orders", "for-purchasing"],
     queryFn: () => api.orders.list(undefined, 100),
-  });
-  const suppliers = useQuery({
-    queryKey: ["parties", "suppliers"],
-    queryFn: () => api.parties.search({ kind: "supplier", limit: 200 }),
   });
   /* With no customer order to buy for, buying for stock is the only sensible start. */
   const pending = (salesOrders.data ?? []).filter(
@@ -548,22 +620,14 @@ export function RaiseDialog({
           </>
         ) : (
           <>
-            <Field label="Supplier" required>
-              {(id) => (
-                <Select
-                  id={id}
-                  value={supplierId}
-                  onChange={(event) => setSupplierId(event.target.value)}
-                >
-                  <option value="">Choose a supplier</option>
-                  {(suppliers.data?.items ?? []).map((party) => (
-                    <option key={party.id} value={party.id}>
-                      {party.name}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
+            <PartyFinder
+              label="Supplier"
+              kind="supplier"
+              selected={supplier}
+              onSelect={(party) => setSupplier(party ? { id: party.id, name: party.name } : null)}
+              onCreate={(typed) => away("supplier", "supplier", typed)}
+              autoFocus={!supplier}
+            />
             <p className="caption caption--strong">Items</p>
             {lines.map((line, index) => (
               <div className="form-grid" key={index}>
@@ -574,6 +638,7 @@ export function RaiseDialog({
                       onSelect={(product) =>
                         amend(index, { product_id: product.id, description: product.name })
                       }
+                      onCreate={(typed) => away("product", `product:${index}`, typed)}
                     />
                   )}
                 </Field>

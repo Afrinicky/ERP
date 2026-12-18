@@ -88,7 +88,9 @@ export function ShipmentDialog({
   const refresh = (next: Shipment) => {
     client.setQueryData(["dispatch", "shipment", shipmentId], next);
     void client.invalidateQueries({ queryKey: ["dispatch", "shipments"] });
+    void client.invalidateQueries({ queryKey: ["dispatch", "shippable"] });
     void client.invalidateQueries({ queryKey: ["inventory"] });
+    void client.invalidateQueries({ queryKey: ["sales"] });
   };
 
   const pack = useMutation({

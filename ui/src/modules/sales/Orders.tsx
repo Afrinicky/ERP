@@ -243,7 +243,7 @@ function OrderDetail({
                 <th style={{ width: "12%" }} className="numeric">
                   Amount
                 </th>
-                <th style={{ width: "12%" }}>Goods</th>
+                <th style={{ width: "12%" }}>Sourcing</th>
               </tr>
             </thead>
             <tbody>

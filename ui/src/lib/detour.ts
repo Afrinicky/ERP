@@ -13,6 +13,8 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
+import { liveParameters } from './view';
+
 export type DetourKind = 'customer' | 'supplier' | 'affiliate' | 'product';
 
 export interface Created {
@@ -155,8 +157,8 @@ export function useResume<S>(
     handled.current = id;
     const record = readDetour(id);
     setParameters(
-      (current) => {
-        const next = new URLSearchParams(current);
+      () => {
+        const next = liveParameters();
         next.delete('resume');
         return next;
       },
