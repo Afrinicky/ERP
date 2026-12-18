@@ -28,7 +28,7 @@ import {
 } from "@/components/primitives";
 import { useDetour } from "@/lib/detour";
 import { describe, fieldError } from "@/lib/errors";
-import { quantity as showQuantity } from "@/lib/format";
+import { editable, quantity as showQuantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -243,7 +243,7 @@ export function RecordOfferDialog({
           productId: line.product_fk,
           description: line.description,
           wanted: line.quantity,
-          quantityOffered: line.quantity,
+          quantityOffered: editable(line.quantity),
           unitCost: "",
           leadTimeDays: "",
           available: true,

@@ -294,11 +294,18 @@ def list_orders(
     orders: SalesOrderDependency,
     state: str | None = None,
     supplier_id: uuid.UUID | None = None,
+    sales_order_id: uuid.UUID | None = None,
     limit: int = 50,
 ) -> list[PurchaseOrderReply]:
     return [
         _order_reply(actor, parties, orders, item)
-        for item in procurement.orders(actor, state=state, supplier_id=supplier_id, limit=limit)
+        for item in procurement.orders(
+            actor,
+            state=state,
+            supplier_id=supplier_id,
+            sales_order_id=sales_order_id,
+            limit=limit,
+        )
     ]
 
 

@@ -345,6 +345,10 @@ class PartyReply(Reply):
     mobile_money_number: str | None
     notes: str | None
     is_active: bool
+    address_line: str | None = None
+    city: str | None = None
+    region: str | None = None
+    digital_address: str | None = None
     contacts: list[ContactReply] = Field(default_factory=list)
 
 
@@ -392,6 +396,10 @@ class CreatePartyContract(Contract):
     mobile_money_provider: str | None = Field(default=None, max_length=60)
     mobile_money_number: str | None = Field(default=None, max_length=60)
     notes: str | None = Field(default=None, max_length=4000)
+    address_line: str | None = Field(default=None, max_length=200)
+    city: str | None = Field(default=None, max_length=120)
+    region: str | None = Field(default=None, max_length=120)
+    digital_address: str | None = Field(default=None, max_length=32)
     contacts: list[ContactContract] = Field(default_factory=list, max_length=40)
 
 
@@ -422,6 +430,10 @@ class AmendPartyContract(Contract):
     mobile_money_provider: str | None = Field(default=None, max_length=60)
     mobile_money_number: str | None = Field(default=None, max_length=60)
     notes: str | None = Field(default=None, max_length=4000)
+    address_line: str | None = Field(default=None, max_length=200)
+    city: str | None = Field(default=None, max_length=120)
+    region: str | None = Field(default=None, max_length=120)
+    digital_address: str | None = Field(default=None, max_length=32)
     is_active: bool | None = None
 
 

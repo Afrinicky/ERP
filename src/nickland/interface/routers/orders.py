@@ -35,6 +35,7 @@ def _reply(
 ) -> SalesOrderReply:
     customer = parties.require(actor, order.customer_fk)
     linked = orders.purchase_orders_for(actor, order.id)
+    settlement = orders.settlement(order)
     precision = order.precision
     return SalesOrderReply(
         id=order.id,
@@ -45,6 +46,7 @@ def _reply(
         customer_name=customer.name,
         customer_reference=order.customer_reference,
         state=order.state,
+        stage=orders.stage(order),
         ordered_on=order.ordered_on,
         required_by=order.required_by,
         currency_code=order.currency_code,
@@ -53,6 +55,9 @@ def _reply(
         net_total=present(order.net_total, precision),
         tax_total=present(order.tax_total, precision),
         total_payable=present(order.total_payable, precision),
+        amount_paid=present(settlement.paid, precision),
+        balance_due=present(settlement.balance, precision),
+        invoice_outstanding=present(settlement.owed, precision),
         notes=order.notes,
         cancelled_at=order.cancelled_at,
         cancellation_reason=order.cancellation_reason,

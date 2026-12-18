@@ -405,6 +405,7 @@ class ProcurementService:
         *,
         state: str | None = None,
         supplier_id: uuid.UUID | None = None,
+        sales_order_id: uuid.UUID | None = None,
         limit: int = 50,
     ) -> list[PurchaseOrder]:
         actor.require("purchase_order.view")
@@ -413,6 +414,8 @@ class ProcurementService:
             query = query.where(PurchaseOrder.state == state)
         if supplier_id:
             query = query.where(PurchaseOrder.supplier_fk == supplier_id)
+        if sales_order_id:
+            query = query.where(PurchaseOrder.sales_order_fk == sales_order_id)
         return list(
             self._db.scalars(
                 query.order_by(PurchaseOrder.created_at.desc()).limit(max(min(limit, 200), 1))

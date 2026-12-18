@@ -183,20 +183,25 @@ export function ShipmentDialog({
             </div>
 
             <Details
-              rows={[
-                ["Deliver to", data.destination ? data.destination.split("\n").join(", ") : null],
+              rows={(
                 [
-                  "Carriage",
-                  data.dispatched_on
-                    ? [data.mode_label, data.carrier, data.driver, data.vehicle]
-                        .filter(Boolean)
-                        .join(" · ")
-                    : null,
-                ],
-                ["Packages", data.package_count ? String(data.package_count) : null],
-                ["Tracking reference", data.tracking_reference],
-                ["Dispatched", data.dispatched_on ? formatDate(data.dispatched_on) : null],
-              ]}
+                  [
+                    "Deliver to",
+                    (data.destination ?? data.customer_address)?.split("\n").join(", ") ?? null,
+                  ],
+                  [
+                    "Carriage",
+                    data.dispatched_on
+                      ? [data.mode_label, data.carrier, data.driver, data.vehicle]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : null,
+                  ],
+                  ["Packages", data.package_count ? String(data.package_count) : null],
+                  ["Tracking reference", data.tracking_reference],
+                  ["Dispatched", data.dispatched_on ? formatDate(data.dispatched_on) : null],
+                ] as [string, string | null][]
+              ).filter(([, value]) => value)}
             />
 
             <div className="table-frame">
@@ -285,7 +290,8 @@ export function ShipmentDialog({
                       disabled={!available || !can("waybill.issue")}
                       busy={issue.isPending && issue.variables?.kind === entry.kind}
                       onClick={() =>
-                        CARRIED.includes(entry.kind)
+                        // A document already issued is reprinted as kept; only a new one asks.
+                        CARRIED.includes(entry.kind) && !issued
                           ? setGenerating(entry.kind)
                           : issue.mutate({ kind: entry.kind })
                       }
@@ -384,7 +390,7 @@ export function ShipmentDialog({
               busy={pack.isPending}
               disabled={Number(packages) < 1}
             >
-              Stage and pack
+              Mark as packed
             </Button>
           </div>
         ) : null}
@@ -395,7 +401,7 @@ export function ShipmentDialog({
         ) : null}
         {can("proof_of_delivery.capture") && data.state === "dispatched" ? (
           <Button tone="primary" size="transactional" onClick={() => setStep("deliver")}>
-            Confirm delivery
+            Record delivery
           </Button>
         ) : null}
       </>

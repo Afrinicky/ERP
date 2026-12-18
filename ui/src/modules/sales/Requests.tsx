@@ -179,7 +179,7 @@ export function Requests({
         />
       ) : null}
       <Card
-        title={`${requests.data?.total ?? 0} requests`}
+        title={`${requests.data?.total ?? 0} request${requests.data?.total === 1 ? "" : "s"}`}
         actions={
           <div className="row gap-2">
             {canManage ? (
@@ -480,7 +480,7 @@ function CaptureRequest({
       name: typed,
       state: form,
       origin: CAPTURE_ORIGIN,
-      preset: kind === "product" ? { item_class: "non_stock" } : undefined,
+      preset: kind === "product" ? { item_class: "stocked" } : undefined,
     });
 
   const ready =

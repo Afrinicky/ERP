@@ -508,6 +508,14 @@ class InventoryReportService:
         found = self._db.get(Party, party_id) if party_id else None
         return found.name if found else None
 
+    def party_address(self, party_id: uuid.UUID | None) -> str | None:
+        """The party's address on file, one part a line, as a delivery would print it."""
+        party = self._db.get(Party, party_id) if party_id else None
+        address = party.address if party is not None else None
+        if address is None:
+            return None
+        return "\n".join(address.lines()) or None
+
     def order_number_of_line(self, line_id: uuid.UUID | None) -> str | None:
         line = self._db.get(SalesOrderLine, line_id) if line_id else None
         return line.order.number if line is not None else None

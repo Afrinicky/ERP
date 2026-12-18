@@ -218,7 +218,8 @@ body {{ margin: 0; }}
   page-break-inside: avoid;
 }}
 
-.closing__left {{ flex: 1 1 0; }}
+.closing__left {{ flex: 1 1 auto; width: 100%; }}
+.closing--single {{ display: block; }}
 .closing__right {{ flex: 0 0 72mm; }}
 
 .totals {{ width: 100%; border-collapse: collapse; font-size: 8.5pt; }}

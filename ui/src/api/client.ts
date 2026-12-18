@@ -1592,8 +1592,9 @@ export const api = {
       request<SuggestedOrder[]>('GET', `/purchases/orders/suggest/${salesOrderId}`),
     raise: (payload: PurchaseOrderInput) =>
       request<PurchaseOrder>('POST', '/purchases/orders', payload),
-    orders: (query: { state?: string; supplier_id?: string; limit?: number } = {}) =>
-      request<PurchaseOrder[]>('GET', '/purchases/orders', undefined, query),
+    orders: (
+      query: { state?: string; supplier_id?: string; sales_order_id?: string; limit?: number } = {},
+    ) => request<PurchaseOrder[]>('GET', '/purchases/orders', undefined, query),
     order: (orderId: string) => request<PurchaseOrder>('GET', `/purchases/orders/${orderId}`),
     approve: (orderId: string) =>
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/approve`),

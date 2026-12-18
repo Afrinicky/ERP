@@ -54,13 +54,18 @@ export function Sourcing({
   /* The request in view is held by the page, in the address. */
   const selected = requestId ?? requests.data?.items[0]?.id ?? "";
   const setSelected = onSelect;
-  const [asking, setAsking] = useState<{ restored: AskForm | null } | null>(null);
-  const [recording, setRecording] = useState<{ restored: OfferForm | null } | null>(null);
+  const [asking, setAsking] = useState<{ restored: AskForm | null } | null>(
+    null,
+  );
+  const [recording, setRecording] = useState<{
+    restored: OfferForm | null;
+  } | null>(null);
 
   /* Back from adding a supplier: the form opens again as it was, with them chosen. */
   useResume<AskForm | OfferForm>((saved, slot, created) => {
     const supplier = created ?? saved.supplier;
-    if (slot === "ask-supplier") setAsking({ restored: { ...(saved as AskForm), supplier } });
+    if (slot === "ask-supplier")
+      setAsking({ restored: { ...(saved as AskForm), supplier } });
     if (slot === "offer-supplier")
       setRecording({ restored: { ...(saved as OfferForm), supplier } });
   });
@@ -82,8 +87,11 @@ export function Sourcing({
     enabled: Boolean(selected),
   });
 
-  const request = (requests.data?.items ?? []).find((item) => item.id === selected) ?? null;
-  const answered = (comparison.data ?? []).some((line) => line.offers.length > 0);
+  const request =
+    (requests.data?.items ?? []).find((item) => item.id === selected) ?? null;
+  const answered = (comparison.data ?? []).some(
+    (line) => line.offers.length > 0,
+  );
 
   const options = (requests.data?.items ?? []).map((item) => ({
     value: item.id,
@@ -109,7 +117,11 @@ export function Sourcing({
                 ))}
               </Select>
               {canAsk && request ? (
-                <Button tone="plain" size="compact" onClick={() => setAsking({ restored: null })}>
+                <Button
+                  tone="plain"
+                  size="compact"
+                  onClick={() => setAsking({ restored: null })}
+                >
                   Ask a supplier
                 </Button>
               ) : null}
@@ -137,9 +149,7 @@ export function Sourcing({
         }
       >
         {options.length === 0 ? (
-          <EmptyState
-            title="No requests yet"
-          />
+          <EmptyState title="No requests yet" />
         ) : comparison.isPending ? (
           <Skeleton rows={5} />
         ) : (comparison.data ?? []).every(
@@ -149,7 +159,10 @@ export function Sourcing({
             title="No supplier prices yet"
             action={
               canManage && request ? (
-                <Button tone="primary" onClick={() => setRecording({ restored: null })}>
+                <Button
+                  tone="primary"
+                  onClick={() => setRecording({ restored: null })}
+                >
                   Add supplier prices
                 </Button>
               ) : undefined
@@ -166,9 +179,7 @@ export function Sourcing({
                   </span>
                 </div>
                 {line.offers.length === 0 ? (
-                  <p className="muted">
-                    No supplier was asked about this line.
-                  </p>
+                  <p className="muted">No prices yet</p>
                 ) : (
                   <div className="table-frame">
                     <table className="table table--compact">
@@ -276,10 +287,14 @@ export function Sourcing({
               <tbody>
                 {(asked.data ?? []).map((item) => (
                   <tr key={item.id}>
-                    <td className="table__cell--wrap">{item.supplier_name ?? "—"}</td>
+                    <td className="table__cell--wrap">
+                      {item.supplier_name ?? "—"}
+                    </td>
                     <td>{item.number}</td>
                     <td>{item.issued_on ? formatDate(item.issued_on) : "—"}</td>
-                    <td>{item.respond_by ? formatDate(item.respond_by) : "—"}</td>
+                    <td>
+                      {item.respond_by ? formatDate(item.respond_by) : "—"}
+                    </td>
                     <td>
                       <StatusChip
                         tone={
@@ -311,13 +326,8 @@ export function Sourcing({
         </Card>
       ) : null}
 
-      <Card
-        title="Offers on file"
-        flush
-      >
-        {(quotations.data ?? []).length === 0 ? (
-          <EmptyState title="No supplier quotation has been recorded against this request." />
-        ) : (
+      {(quotations.data ?? []).length > 0 ? (
+        <Card title="Offers on file" flush>
           <div className="table-frame">
             <table className="table table--compact">
               <thead>
@@ -359,8 +369,8 @@ export function Sourcing({
               </tbody>
             </table>
           </div>
-        )}
-      </Card>
+        </Card>
+      ) : null}
 
       {asking && request ? (
         <AskSupplierDialog

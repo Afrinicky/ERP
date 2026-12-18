@@ -128,6 +128,7 @@ class SalesOrderReply(Reply):
     customer_name: str | None = None
     customer_reference: str | None
     state: str
+    stage: str = "to_source"
     ordered_on: date
     required_by: date | None
     currency_code: str
@@ -136,6 +137,9 @@ class SalesOrderReply(Reply):
     net_total: Decimal
     tax_total: Decimal
     total_payable: Decimal
+    amount_paid: Decimal = Decimal("0")
+    balance_due: Decimal = Decimal("0")
+    invoice_outstanding: Decimal = Decimal("0")
     notes: str | None
     cancelled_at: datetime | None
     cancellation_reason: str | None

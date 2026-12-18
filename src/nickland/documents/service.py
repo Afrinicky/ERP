@@ -16,6 +16,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import replace
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session as DbSession
 
 from nickland.application.context import AnyActor
@@ -139,10 +140,11 @@ class DocumentRenderService:
     ) -> IssuedDocument:
         """Put a quotation on paper: pro forma, quotation or invoice. PRD §6.6.
 
-        The number comes from the type's own sequence inside this transaction, so a
-        document that fails to render leaves no gap behind it, and the figures come
-        from the quotation's customer-facing projection rather than from this method
-        reading the line rows.
+        A pro forma or invoice takes its number from the type's own sequence inside this
+        transaction, so a document that fails to render leaves no gap behind it; the
+        quotation itself prints under the quotation's number. The figures come from the
+        quotation's customer-facing projection rather than from this method reading the
+        line rows.
         """
         from nickland.application.services.document_sources import DocumentSourceService
         from nickland.application.services.organisation import OrganisationService
@@ -152,19 +154,40 @@ class DocumentRenderService:
         if document_type is None:
             raise NotFoundError(f"No document type is registered under {type_code!r}.")
 
-        allocated = OrganisationService(self._db, clock=self._clock).allocate_number(
-            actor,
-            document_type.sequence_kind or document_type.code,
-            branch_id=actor.branch_id,
-        )
         sources = DocumentSourceService(self._db, clock=self._clock)
-        context = sources.context_for_quotation(
-            actor,
-            quotation_id,
-            DocumentKind(document_type.kind),
-            number=allocated.number,
-        )
         quotation = sources.quotation_of(actor, quotation_id)
+        kind = DocumentKind(document_type.kind)
+        if kind is DocumentKind.QUOTATION:
+            # The quotation on paper is the quotation: it carries the offer's own number,
+            # and the revision where there is one, never a second number from the
+            # quotation sequence. An issued revision does not change, so asking again
+            # returns the copy kept, as the customer already holds it.
+            number = (
+                quotation.number
+                if quotation.revision <= 1
+                else f"{quotation.number} rev {quotation.revision}"
+            )
+            kept = self._db.scalar(
+                select(IssuedDocument).where(
+                    IssuedDocument.business_id == business_id,
+                    IssuedDocument.number == number,
+                    IssuedDocument.source_type == "quotation",
+                    IssuedDocument.source_id == quotation_id,
+                )
+            )
+            if kept is not None:
+                return kept
+        else:
+            number = (
+                OrganisationService(self._db, clock=self._clock)
+                .allocate_number(
+                    actor,
+                    document_type.sequence_kind or document_type.code,
+                    branch_id=actor.branch_id,
+                )
+                .number
+            )
+        context = sources.context_for_quotation(actor, quotation_id, kind, number=number)
         return self.issue(
             actor,
             type_code,
@@ -174,6 +197,53 @@ class DocumentRenderService:
             source_id=quotation_id,
             party_id=quotation.customer_fk,
             payment=payment,
+        )
+
+    def issue_from_purchase_order(
+        self,
+        actor: AnyActor,
+        order_id: uuid.UUID,
+        *,
+        type_code: str = "purchase_order",
+        page: PageFormat | None = None,
+    ) -> IssuedDocument:
+        """Put an issued purchase order on paper, to send to the supplier.
+
+        Issued once under the order's own number: asking again returns the copy kept,
+        so the supplier and the file hold the same page.
+        """
+        from nickland.application.services.document_sources import DocumentSourceService
+
+        business_id = _business_of(actor)
+        document_type = self._records.type_by_code(business_id, type_code)
+        if document_type is None:
+            raise NotFoundError(f"No document type is registered under {type_code!r}.")
+
+        sources = DocumentSourceService(self._db, clock=self._clock)
+        order = sources.purchase_order_of(actor, order_id)
+        existing = self._db.scalar(
+            select(IssuedDocument)
+            .where(
+                IssuedDocument.business_id == business_id,
+                IssuedDocument.source_type == "purchase_order",
+                IssuedDocument.source_id == order_id,
+            )
+            .order_by(IssuedDocument.issued_at.desc())
+            .limit(1)
+        )
+        if existing is not None:
+            return existing
+        context = sources.context_for_purchase_order(
+            actor, order_id, DocumentKind(document_type.kind)
+        )
+        return self.issue(
+            actor,
+            type_code,
+            context,
+            page=page,
+            source_type="purchase_order",
+            source_id=order_id,
+            party_id=order.supplier_fk,
         )
 
     def issue_from_invoice(

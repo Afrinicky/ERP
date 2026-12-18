@@ -41,7 +41,7 @@ from nickland.persistence.catalogue_models import (
     Product,
     SupplierProduct,
 )
-from nickland.persistence.models import Business
+from nickland.persistence.models import Address, Business
 from nickland.platform.clock import Clock, SystemClock
 
 COMMISSION_SCOPES = frozenset(
@@ -81,7 +81,29 @@ class PartyDraft:
     mobile_money_provider: str | None = None
     mobile_money_number: str | None = None
     notes: str | None = None
+    address_line: str | None = None
+    city: str | None = None
+    region: str | None = None
+    digital_address: str | None = None
     contacts: list[dict[str, Any]] = field(default_factory=list)
+
+
+ADDRESS_FIELDS = {
+    "address_line": "line_one",
+    "city": "city",
+    "region": "region",
+    "digital_address": "digital_address",
+}
+"""The party form's address fields, and the column of the address each fills."""
+
+
+def address_fields(party: Party) -> dict[str, str | None]:
+    """The party's address as the form shows it."""
+    address = party.address
+    return {
+        key: (getattr(address, column) if address is not None else None)
+        for key, column in ADDRESS_FIELDS.items()
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +202,7 @@ class PartyService:
 
         for contact in draft.contacts:
             self.add_contact(actor, party.id, **contact)
+        self._set_address(party, {key: getattr(draft, key) for key in ADDRESS_FIELDS})
         self._refresh_search_text(party)
 
         self._audit.record(
@@ -200,9 +223,9 @@ class PartyService:
         """Amend a party."""
         party = self.require(actor, party_id)
         self._require_write_for(actor, party)
-        before = as_dict(party)
+        before = {**as_dict(party), **address_fields(party)}
 
-        permitted = {
+        permitted = set(ADDRESS_FIELDS) | {
             "name",
             "legal_name",
             "party_type",
@@ -236,7 +259,12 @@ class PartyService:
         if unknown:
             raise ValidationError(f"These properties cannot be amended: {sorted(unknown)}")
 
+        address = {key: value for key, value in changes.items() if key in ADDRESS_FIELDS}
+        if address:
+            self._set_address(party, {**address_fields(party), **address})
         for key, value in changes.items():
+            if key in ADDRESS_FIELDS:
+                continue
             if key == "email":
                 party.email = validate_email(value)
             elif key == "telephone":
@@ -266,9 +294,29 @@ class PartyService:
             entity_id=party.id,
             entity_label=f"{party.code} — {party.name}",
             before=before,
-            after=as_dict(party),
+            after={**as_dict(party), **address_fields(party)},
         )
         return party
+
+    def _set_address(self, party: Party, values: dict[str, str | None]) -> None:
+        """Record where the party is: one address, created on first use."""
+        cleaned = {key: (value or "").strip() or None for key, value in values.items()}
+        address = party.address
+        if address is None:
+            if not any(cleaned.values()):
+                return
+            address = Address(
+                business_id=party.business_id,
+                owner_type="party",
+                owner_id=party.id,
+                purpose="registered",
+                is_primary=True,
+            )
+            self._db.add(address)
+        for key, value in cleaned.items():
+            setattr(address, ADDRESS_FIELDS[key], value)
+        self._db.flush()
+        self._db.expire(party, ["addresses"])
 
     def delete(self, actor: AnyActor, party_id: uuid.UUID) -> None:
         """Delete a party that nothing else names.
@@ -286,6 +334,8 @@ class PartyService:
                 "Withdraw it instead."
             )
         before = as_dict(party)
+        for address in party.addresses:
+            self._db.delete(address)
         self._db.delete(party)
         self._db.flush()
         self._audit.record(

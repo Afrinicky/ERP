@@ -46,6 +46,11 @@ from nickland.application.services.quotations import (
     QuotationService,
     SourceDraft,
 )
+from nickland.application.services.receivables import (
+    InvoiceDraft,
+    ReceiptDraft,
+    ReceivablesService,
+)
 from nickland.application.services.units import UnitService
 from nickland.documents.service import DocumentRenderService
 from nickland.domain.documents import DocumentKind
@@ -276,6 +281,48 @@ class TestWaybillAndProof:
         with pytest.raises(ConflictError):
             db.flush()
         db.rollback()
+
+    def test_the_order_closes_once_delivered_invoiced_and_paid(
+        self, db: Session, clock: FixedClock, admin: Actor, world: dict, dispatch: DispatchService
+    ) -> None:
+        orders = SalesOrderService(db, clock=clock)
+        order = world["order"]
+        assert orders.stage(order) == "ready_to_ship"
+        shipment = ship(
+            dispatch,
+            admin,
+            world,
+            [("gloves", "10"), ("reagent", "6"), ("analyser", "2", ["SN-0001", "SN-0002"])],
+        )
+        assert orders.stage(order) == "in_transit"
+        dispatch.confirm_delivery(
+            admin,
+            shipment.id,
+            DeliveryDraft(
+                outcomes=[
+                    OutcomeDraft(shipment_line_id=line.id, delivered=line.quantity)
+                    for line in shipment.lines
+                ],
+                recipient_name="Sister A. Mensah",
+                evidence=SIGNATURE,
+                media_type="image/png",
+            ),
+        )
+        assert orders.stage(order) == "to_invoice"
+        receivables = ReceivablesService(db, clock=clock)
+        invoice = receivables.issue_invoice(
+            admin, InvoiceDraft(sales_order_id=order.id, basis="delivered")
+        )
+        db.flush()
+        assert orders.stage(order) == "awaiting_payment"
+        assert orders.settlement(order).owed == invoice.total
+        receivables.receive(
+            admin, ReceiptDraft(customer_id=order.customer_fk, amount=invoice.total)
+        )
+        db.flush()
+        assert orders.stage(order) == "completed"
+        settlement = orders.settlement(order)
+        assert (settlement.paid, settlement.balance, settlement.owed) == (invoice.total, 0, 0)
 
     def test_each_document_is_issued_once(
         self, db: Session, admin: Actor, world: dict, dispatch: DispatchService
@@ -609,6 +656,22 @@ class TestModesAndControls:
         )
         assert collected.state == "dispatched"
         assert collected.mode == "collection"
+
+    def test_a_delivery_goes_to_the_customer_unless_told_otherwise(
+        self, db: Session, clock: FixedClock, admin: Actor, world: dict, dispatch: DispatchService
+    ) -> None:
+        PartyService(db, clock=clock).amend(
+            admin,
+            world["order"].customer_fk,
+            {"address_line": "Guggisberg Avenue", "city": "Korle Bu", "region": "Greater Accra"},
+        )
+        shipment = self._packed(admin, world, dispatch)
+        sent = dispatch.dispatch(
+            admin,
+            shipment.id,
+            DispatchDraft(mode="own_vehicle", package_count=1, driver="K. Boateng", vehicle="GR 1"),
+        )
+        assert sent.destination == "Guggisberg Avenue\nKorle Bu, Greater Accra"
 
     def test_a_shipment_is_cancelled_only_before_it_leaves(
         self, admin: Actor, world: dict, dispatch: DispatchService

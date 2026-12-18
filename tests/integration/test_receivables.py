@@ -528,6 +528,46 @@ class TestAnInvoiceOnPaper:
         assert len(context.lines) == len(invoice.lines)
         assert context.our_reference == invoice.number
 
+    def test_each_tax_prints_under_its_own_name_and_rate(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, world)
+        db.flush()
+
+        context = DocumentSourceService(db, clock=clock).context_for_invoice(
+            admin, invoice.id, DocumentKind.INVOICE, number="INV-TEST-3"
+        )
+
+        components = context.totals.components
+        assert components
+        assert sum((item.amount for item in components), D("0")) == invoice.tax_total
+        for item in components:
+            assert item.name != item.name.lower(), item.name
+            assert item.rate > D("0"), item
+
+    def test_an_order_paid_in_advance_stays_open_until_delivered(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        orders = SalesOrderService(db, clock=clock)
+        order = world["order"]
+        assert orders.stage(order) == "ready_to_ship"
+        invoice = bill_ordered(receivables, admin, world)
+        receivables.receive(
+            admin, ReceiptDraft(customer_id=world["customer"].id, amount=invoice.total)
+        )
+        db.flush()
+        assert orders.stage(order) == "ready_to_ship"
+
     def test_a_part_paid_invoice_says_what_is_left(
         self,
         db: Session,

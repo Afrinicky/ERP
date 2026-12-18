@@ -71,6 +71,13 @@ export function Dispatch() {
     if (mayDispatch) setPreparing(true);
     else forget();
   }, [forOrder, forget, mayDispatch]);
+  /* ?shipment=<id> opens that shipment, for the step an order is waiting on. */
+  const [forShipment, forgetShipment] = useInstruction("shipment");
+  useEffect(() => {
+    if (!forShipment) return;
+    setOpenId(forShipment);
+    forgetShipment();
+  }, [forShipment, forgetShipment]);
   const current = VIEWS.find((item) => item.id === view) ?? VIEWS[0]!;
 
   const shipments = useQuery({

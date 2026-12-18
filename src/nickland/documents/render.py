@@ -202,20 +202,8 @@ def _parties(context: DocumentContext, options: TemplateOptions) -> str:
             '<div class="party"><p class="party__label">Ship to</p><p>'
             f"{_lines(context.ship_to)}</p></div>"
         )
-    delivery = context.delivery if options.show_delivery else None
-    if delivery:
-        rows = [
-            ("Mode", delivery.mode),
-            ("Carrier", delivery.carrier),
-            ("Driver", delivery.driver),
-            ("Vehicle", delivery.vehicle),
-            ("Dispatched", _day(delivery.dispatched_on)),
-            ("Packages", delivery.package_count),
-            ("Tracking", delivery.tracking_reference),
-        ]
-        present = "".join(
-            f"<span>{_e(label)}: {_e(value)}</span>" for label, value in rows if value
-        )
+    if options.show_delivery:
+        present = _dispatch_lines(context)
         if present:
             blocks.append(
                 f'<div class="party"><p class="party__label">Dispatch</p><p>{present}</p></div>'
@@ -307,11 +295,13 @@ def _totals(context: DocumentContext, options: TemplateOptions) -> str:
     if totals.other_charges:
         row("Other charges", totals.other_charges)
     for component in totals.components:
-        percent = _quantity(component.rate * 100)
-        rows.append(
-            f"<tr><td>{_e(component.name)} at {_e(percent)}%</td>"
-            f"<td>{_money(component.amount, context)}</td></tr>"
+        # A component whose rate is not known prints by name alone, never "at 0%".
+        label = (
+            f"{component.name} at {_quantity(component.rate * 100)}%"
+            if component.rate
+            else component.name
         )
+        rows.append(f"<tr><td>{_e(label)}</td><td>{_money(component.amount, context)}</td></tr>")
     if totals.tax and not totals.components:
         row("Tax", totals.tax)
     rows.append(
@@ -439,6 +429,10 @@ def render_html(
     watermark = f'<div class="watermark">{_e(context.watermark)}</div>' if context.watermark else ""
     note = context.footer_note or chosen.footer_note
     footer = f'<div class="runningfoot">{_e(note)}</div>' if note else ""
+    closing = _closing(
+        [_notes(context, chosen), _terms(context, chosen), _banking(context, chosen)],
+        [_totals(context, chosen)],
+    )
     return f"""<!doctype html>
 <html lang="en-GB"><head><meta charset="utf-8" />
 <title>{_e(context.kind.heading)} {_e(context.number)}</title>
@@ -453,11 +447,7 @@ def render_html(
 </div>
 {_parties(context, chosen)}
 {_items(context, chosen)}
-<div class="closing">
-  <div class="closing__left">{_notes(context, chosen)}{_terms(context, chosen)}\
-{_banking(context, chosen)}</div>
-  <div class="closing__right">{_totals(context, chosen)}</div>
-</div>
+{closing}
 {_signatures(context, chosen)}
 </body></html>
 """
@@ -657,6 +647,12 @@ def _compose(
 ) -> str:
     """Walk the sections in the order the template puts them in."""
     values = document_values(context)
+    # The parties row carries the dispatch details itself; a delivery section printed
+    # as well would only say the same thing twice.
+    delivery_in_parties = bool(context.delivery and options.show_delivery) and any(
+        section.kind is SectionKind.PARTIES and _visible(section.visibility, values)
+        for section in definition.sections
+    )
     parts: list[str] = []
     closing_left: list[str] = []
     closing_right: list[str] = []
@@ -692,7 +688,8 @@ def _compose(
         elif kind is SectionKind.SIGNATURES:
             signatures = _signatures(context, options)
         elif kind is SectionKind.DELIVERY:
-            parts.append(_delivery_block(context))
+            if not delivery_in_parties:
+                parts.append(_delivery_block(context))
         elif kind is SectionKind.PAYMENT_PLAN:
             closing_left.append(_plan_block(context, values))
         elif kind is SectionKind.TAX_SUMMARY:
@@ -700,12 +697,7 @@ def _compose(
         else:
             parts.append(_custom_section(context, section, values))
 
-    closing = ""
-    if any(closing_left) or any(closing_right):
-        closing = (
-            f'<div class="closing"><div class="closing__left">{"".join(closing_left)}</div>'
-            f'<div class="closing__right">{"".join(closing_right)}</div></div>'
-        )
+    closing = _closing(closing_left, closing_right)
 
     watermark = f'<div class="watermark">{_e(context.watermark)}</div>' if context.watermark else ""
     note = context.footer_note or definition.footer_note or options.footer_note
@@ -724,7 +716,34 @@ def _compose(
 """
 
 
+def _closing(left: list[str], right: list[str]) -> str:
+    """Notes, terms and payment on the left, totals on the right.
+
+    A document without totals, such as a waybill, gives the left column the full width,
+    so the payment details are not squeezed into a column beside nothing.
+    """
+    if not any(left) and not any(right):
+        return ""
+    if not any(right):
+        return f'<div class="closing closing--single">{"".join(left)}</div>'
+    return (
+        f'<div class="closing"><div class="closing__left">{"".join(left)}</div>'
+        f'<div class="closing__right">{"".join(right)}</div></div>'
+    )
+
+
 def _delivery_block(context: DocumentContext) -> str:
+    """The dispatch details on their own, laid out as the parties row lays them out."""
+    present = _dispatch_lines(context)
+    if not present:
+        return ""
+    return (
+        '<section class="parties"><div class="party"><p class="party__label">Dispatch</p>'
+        f"<p>{present}</p></div></section>"
+    )
+
+
+def _dispatch_lines(context: DocumentContext) -> str:
     delivery = context.delivery
     if delivery is None:
         return ""
@@ -734,11 +753,10 @@ def _delivery_block(context: DocumentContext) -> str:
         ("Driver", delivery.driver),
         ("Vehicle", delivery.vehicle),
         ("Dispatched", _day(delivery.dispatched_on) if delivery.dispatched_on else None),
-        ("Packages", str(delivery.package_count) if delivery.package_count else None),
+        ("Packages", delivery.package_count),
         ("Tracking", delivery.tracking_reference),
     ]
-    cells = "".join(f"<dt>{_e(label)}</dt><dd>{_e(value)}</dd>" for label, value in rows if value)
-    return f'<section class="parties"><dl class="terms">{cells}</dl></section>' if cells else ""
+    return "".join(f"<span>{_e(label)}: {_e(value)}</span>" for label, value in rows if value)
 
 
 def _plan_block(context: DocumentContext, values: dict[str, Value]) -> str:

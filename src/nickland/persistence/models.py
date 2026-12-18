@@ -146,6 +146,17 @@ class Address(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin):
 
     __table_args__ = (Index("ix_addresses_owner", "business_id", "owner_type", "owner_id"),)
 
+    def lines(self) -> tuple[str, ...]:
+        """The address as a document prints it, one part a line."""
+        parts = (
+            self.line_one,
+            self.line_two,
+            ", ".join(part for part in (self.city, self.region) if part),
+            self.digital_address,
+            self.country,
+        )
+        return tuple(part for part in parts if part)
+
 
 class PaymentAccount(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin):
     """Where the business is paid: a bank account, a mobile money wallet or other.

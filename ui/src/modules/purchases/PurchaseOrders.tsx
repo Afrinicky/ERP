@@ -22,6 +22,7 @@ import {
   EmptyState,
   Field,
   RadioGroup,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
@@ -33,7 +34,7 @@ import {
 import { ProductFinder } from "@/components/finders";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
-import { useCurrency } from "@/lib/session";
+import { useCurrency, useSession } from "@/lib/session";
 import { useInstruction } from "@/lib/view";
 
 type Tone = "neutral" | "info" | "ok" | "warning" | "error";
@@ -81,12 +82,15 @@ export function PurchaseOrders({
   });
 
   const act = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: "approve" | "issue" | "close" }) =>
-      action === "approve"
-        ? api.purchases.approve(id)
-        : action === "issue"
-          ? api.purchases.issue(id)
-          : api.purchases.close(id),
+    mutationFn: async ({ id, action }: { id: string; action: "approve" | "issue" | "close" }) => {
+      if (action === "approve") return api.purchases.approve(id);
+      if (action === "close") return api.purchases.close(id);
+      const issued = await api.purchases.issue(id);
+      await openPurchaseOrder(issued.id).catch((error: unknown) =>
+        toast.show("error", describe(error).message),
+      );
+      return issued;
+    },
     onSuccess: (updated) => {
       toast.show("success", `${updated.number ?? "The order"} is now ${humanise(updated.state)}.`);
       void client.invalidateQueries({ queryKey: ["purchases"] });
@@ -196,20 +200,6 @@ export function PurchaseOrders({
                           Receive
                         </Button>
                       ) : null}
-                      {canManage && item.state === "partially_received" ? (
-                        <Button
-                          tone="plain"
-                          size="compact"
-                          onClick={() => act.mutate({ id: item.id, action: "close" })}
-                        >
-                          Close short
-                        </Button>
-                      ) : null}
-                      {canManage && ["draft", "approved", "issued"].includes(item.state) ? (
-                        <Button tone="plain" size="compact" onClick={() => setCancelling(item)}>
-                          Cancel
-                        </Button>
-                      ) : null}
                       <Button
                         tone="plain"
                         size="compact"
@@ -217,6 +207,30 @@ export function PurchaseOrders({
                       >
                         {item.id === openId ? "Close" : "Open"}
                       </Button>
+                      <RowMenu
+                        label={`More for ${item.number ?? "draft purchase order"}`}
+                        items={[
+                          item.number !== null &&
+                            !["draft", "approved", "cancelled"].includes(item.state) && {
+                              label: "Purchase order PDF",
+                              onSelect: () =>
+                                void openPurchaseOrder(item.id).catch((error: unknown) =>
+                                  toast.show("error", describe(error).message),
+                                ),
+                            },
+                          canManage &&
+                            item.state === "partially_received" && {
+                              label: "Close short",
+                              onSelect: () => act.mutate({ id: item.id, action: "close" }),
+                            },
+                          canManage &&
+                            ["draft", "approved", "issued"].includes(item.state) && {
+                              label: "Cancel order",
+                              tone: "danger",
+                              onSelect: () => setCancelling(item),
+                            },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -297,12 +311,37 @@ function OrderLines({ order }: { order: PurchaseOrder }) {
  * Raising an order: from a sales order's chosen sources, one draft per supplier, or
  * typed for replenishment.
  */
-function RaiseDialog({ onClose }: { onClose: () => void }) {
+/** Put an issued purchase order on paper and open it, to send to the supplier. */
+export async function openPurchaseOrder(orderId: string): Promise<void> {
+  const issued = await api.documents.issue({
+    type_code: "purchase_order",
+    source_type: "purchase_order",
+    source_id: orderId,
+  });
+  const url = await api.documents.file(issued.id);
+  window.open(url, "_blank", "noreferrer");
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+export function RaiseDialog({
+  onClose,
+  presetSalesOrderId,
+  onRaised,
+}: {
+  onClose: () => void;
+  /** Buying for this customer order: the order is chosen and the suggestions shown. */
+  presetSalesOrderId?: string;
+  onRaised?: (orders: PurchaseOrder[]) => void;
+}) {
   const client = useQueryClient();
   const toast = useToast();
   const currency = useCurrency();
-  const [chosenMode, setMode] = useState<"order" | "replenishment" | null>(null);
-  const [salesOrderId, setSalesOrderId] = useState("");
+  const { can } = useSession();
+  const mayIssue = can("purchase_order.approve");
+  const [chosenMode, setMode] = useState<"order" | "replenishment" | null>(
+    presetSalesOrderId ? "order" : null,
+  );
+  const [salesOrderId, setSalesOrderId] = useState(presetSalesOrderId ?? "");
   const [supplierId, setSupplierId] = useState("");
   const [lines, setLines] = useState<PurchaseLineInput[]>([
     { description: "", quantity: "1", unit_cost: "0" },
@@ -330,7 +369,46 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
   });
 
   const raise = useMutation({
-    mutationFn: async (payloads: SuggestedOrder[] | null) => {
+    mutationFn: async ({
+      payloads,
+      send,
+    }: {
+      payloads: SuggestedOrder[] | null;
+      send: boolean;
+    }) => {
+      const drafts = await raiseDrafts(payloads);
+      if (!send) return drafts;
+      // Approved, numbered and put on paper in one step, for whoever may approve.
+      const sent: PurchaseOrder[] = [];
+      for (const draft of drafts) {
+        await api.purchases.approve(draft.id);
+        const issued = await api.purchases.issue(draft.id);
+        sent.push(issued);
+        // The order stands once issued; a page that fails to open is printed again later.
+        await openPurchaseOrder(issued.id).catch((error: unknown) =>
+          toast.show("error", describe(error).message),
+        );
+      }
+      return sent;
+    },
+    onSuccess: (raised) => {
+      const numbers = raised.map((order) => order.number).filter(Boolean);
+      toast.show(
+        "success",
+        numbers.length > 0
+          ? `${numbers.join(", ")} issued.`
+          : raised.length === 1
+            ? "Purchase order saved as a draft."
+            : `${raised.length} draft purchase orders saved, one per supplier.`,
+      );
+      void client.invalidateQueries({ queryKey: ["purchases"] });
+      void client.invalidateQueries({ queryKey: ["sales"] });
+      onRaised?.(raised);
+      onClose();
+    },
+  });
+
+  const raiseDrafts = async (payloads: SuggestedOrder[] | null) => {
       if (payloads) {
         const raised: PurchaseOrder[] = [];
         for (const suggestion of payloads) {
@@ -356,18 +434,7 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
           notes: notes || null,
         }),
       ];
-    },
-    onSuccess: (raised) => {
-      toast.show(
-        "success",
-        raised.length === 1
-          ? "Purchase order created as a draft."
-          : `${raised.length} draft purchase orders created, one per supplier.`,
-      );
-      void client.invalidateQueries({ queryKey: ["purchases"] });
-      onClose();
-    },
-  });
+  };
 
   const amend = (index: number, patch: Partial<PurchaseLineInput>) =>
     setLines((rows) => rows.map((row, position) => (position === index ? { ...row, ...patch } : row)));
@@ -389,14 +456,33 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
             Cancel
           </Button>
           <Button
-            onClick={() => raise.mutate(mode === "order" ? (suggestions.data ?? []) : null)}
-            busy={raise.isPending}
-            disabled={!ready}
+            tone={mayIssue ? "secondary" : "primary"}
+            onClick={() =>
+              raise.mutate({
+                payloads: mode === "order" ? (suggestions.data ?? []) : null,
+                send: false,
+              })
+            }
+            busy={raise.isPending && raise.variables?.send === false}
+            disabled={!ready || raise.isPending}
           >
-            {mode === "order" && (suggestions.data ?? []).length > 1
-              ? `Create ${suggestions.data?.length} drafts`
-              : "Create draft"}
+            Save draft
           </Button>
+          {mayIssue ? (
+            <Button
+              tone="primary"
+              onClick={() =>
+                raise.mutate({
+                  payloads: mode === "order" ? (suggestions.data ?? []) : null,
+                  send: true,
+                })
+              }
+              busy={raise.isPending && raise.variables?.send === true}
+              disabled={!ready || raise.isPending}
+            >
+              Issue to supplier
+            </Button>
+          ) : null}
         </>
       }
     >
@@ -425,7 +511,7 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
                   <option value="">Choose an order</option>
                   {openOrders.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.number} · {item.customer_name ?? "Customer"} · {humanise(item.state)}
+                      {item.number} · {item.customer_name ?? "Customer"}
                     </option>
                   ))}
                 </Select>

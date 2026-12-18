@@ -52,7 +52,9 @@ export function DispatchDetailsDialog({
   const [carrier, setCarrier] = useState("");
   const [driver, setDriver] = useState("");
   const [vehicle, setVehicle] = useState("");
-  const [destination, setDestination] = useState(shipment.destination ?? "");
+  const [destination, setDestination] = useState(
+    shipment.destination ?? shipment.customer_address ?? "",
+  );
   const [tracking, setTracking] = useState("");
   const [packages, setPackages] = useState(String(shipment.package_count || 1));
   const [override, setOverride] = useState("");
@@ -73,7 +75,15 @@ export function DispatchDetailsDialog({
         override_reason: override || null,
       });
       // The waybill leaves with the goods, with the payment details for whoever pays.
-      await api.dispatch.issueDocument(shipment.id, "waybill", choice);
+      // It opens for printing; the dispatch stands even if the file cannot be shown.
+      const waybill = await api.dispatch.issueDocument(shipment.id, "waybill", choice);
+      await api.documents
+        .file(waybill.id)
+        .then((url) => {
+          window.open(url, "_blank", "noreferrer");
+          window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        })
+        .catch((error: unknown) => toast.show("error", describe(error).message));
       return api.dispatch.shipment(next.id);
     },
     onSuccess: (next) => {
@@ -227,6 +237,33 @@ interface LineEntry {
   serials: string;
 }
 
+interface Evidence {
+  name: string;
+  type: string;
+  base64: string;
+}
+
+/** The service keeps up to 2 MB of evidence; a phone photo is reduced to fit. */
+const EVIDENCE_BYTES = 2 * 1024 * 1024;
+
+async function readEvidence(file: File): Promise<Evidence> {
+  if (file.type.startsWith("image/")) {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1800 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const data = canvas.toDataURL("image/jpeg", 0.85);
+    return { name: file.name, type: "image/jpeg", base64: data.slice(data.indexOf(",") + 1) };
+  }
+  if (file.size > EVIDENCE_BYTES) throw new Error("That file is larger than 2 MB.");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return { name: file.name, type: file.type || "application/pdf", base64: btoa(binary) };
+}
+
 export function DeliveryDialog({
   shipment,
   onClose,
@@ -242,6 +279,10 @@ export function DeliveryDialog({
   const [role, setRole] = useState("");
   const [drawn, setDrawn] = useState(false);
   const pad = useRef<SignaturePadHandle | null>(null);
+  /* The customer often signs the paper waybill and sends a photo of it back. */
+  const [proof, setProof] = useState<"copy" | "screen">("copy");
+  const [copy, setCopy] = useState<Evidence | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const [entries, setEntries] = useState<Record<string, LineEntry>>(() =>
     Object.fromEntries(
       shipment.lines.map((line) => [
@@ -278,9 +319,19 @@ export function DeliveryDialog({
         outcomes,
         recipient_name: failed ? null : name,
         recipient_role: failed ? null : role || null,
-        evidence_kind: "signature",
-        evidence_base64: failed ? null : (pad.current?.toBase64() ?? null),
-        media_type: failed ? null : "image/png",
+        ...(failed
+          ? { evidence_kind: "signature", evidence_base64: null, media_type: null }
+          : proof === "copy" && copy
+            ? {
+                evidence_kind: copy.type === "application/pdf" ? "scan" : "photograph",
+                evidence_base64: copy.base64,
+                media_type: copy.type,
+              }
+            : {
+                evidence_kind: "signature",
+                evidence_base64: pad.current?.toBase64() ?? null,
+                media_type: "image/png",
+              }),
       });
     },
     onSuccess: (next) => {
@@ -293,12 +344,13 @@ export function DeliveryDialog({
   const reasonsGiven = shipment.lines.every(
     (line) => !short(line.id) || entries[line.id]!.reason.trim(),
   );
-  const ready = reasonsGiven && (failed || (name.trim() && drawn));
+  const ready =
+    reasonsGiven && (failed || (name.trim() && (proof === "copy" ? copy !== null : drawn)));
 
   return (
     <Dialog
       size="lg"
-      title={`Confirm delivery of ${shipment.number}`}
+      title={`Record delivery of ${shipment.number}`}
       onClose={onClose}
       footer={
         <>
@@ -312,7 +364,7 @@ export function DeliveryDialog({
             busy={confirm.isPending}
             disabled={!ready}
           >
-            {failed ? "Record failed delivery" : "Confirm delivery"}
+            {failed ? "Record failed delivery" : "Record delivery"}
           </Button>
         </>
       }
@@ -321,7 +373,6 @@ export function DeliveryDialog({
         {confirm.isError ? <Alert tone="error" title={describe(confirm.error).message} /> : null}
         <Checkbox
           label="Nothing was delivered"
-          hint="Every unit comes back to the store, held again for the order."
           checked={failed}
           onChange={setFailed}
         />
@@ -414,9 +465,57 @@ export function DeliveryDialog({
                 />
               )}
             </Field>
-            <Field label="Signature" required full>
-              {(id) => <SignaturePad id={id} handle={pad} onDrawnChange={setDrawn} />}
-            </Field>
+            <div className="form-grid__full">
+              <RadioGroup
+                legend="Proof of delivery"
+                inline
+                value={proof}
+                onChange={setProof}
+                options={[
+                  { value: "copy", label: "Signed waybill (photo or scan)" },
+                  { value: "screen", label: "Sign on screen" },
+                ]}
+              />
+            </div>
+            {proof === "copy" ? (
+              <Field
+                label="Signed waybill"
+                required
+                full
+                hint={copy?.name}
+                error={copyError ?? undefined}
+              >
+                {(id) => (
+                  <input
+                    id={id}
+                    className="input"
+                    type="file"
+                    accept="image/*,application/pdf"
+                    onChange={(event) => {
+                      setCopyError(null);
+                      const chosen = event.target.files?.[0];
+                      if (!chosen) return setCopy(null);
+                      readEvidence(chosen).then(setCopy, (failure: Error) => {
+                        setCopy(null);
+                        setCopyError(failure.message);
+                      });
+                    }}
+                  />
+                )}
+              </Field>
+            ) : null}
+            {proof === "copy" && copy && copy.type.startsWith("image/") ? (
+              <img
+                className="evidence-preview form-grid__full"
+                src={`data:${copy.type};base64,${copy.base64}`}
+                alt={`Signed waybill: ${copy.name}`}
+              />
+            ) : null}
+            {proof === "copy" ? null : (
+              <Field label="Signature" required full>
+                {(id) => <SignaturePad id={id} handle={pad} onDrawnChange={setDrawn} />}
+              </Field>
+            )}
           </div>
         ) : null}
       </div>

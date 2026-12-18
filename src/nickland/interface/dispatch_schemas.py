@@ -152,6 +152,8 @@ class ShipmentReply(Reply):
     order_id: uuid.UUID
     order_number: str | None
     customer: str | None
+    customer_address: str | None
+    """Where a delivery goes when no other place is named."""
     warehouse: str
     state: str
     state_label: str

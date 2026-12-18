@@ -478,6 +478,10 @@ export interface Party {
   mobile_money_provider: string | null;
   mobile_money_number: string | null;
   notes: string | null;
+  address_line: string | null;
+  city: string | null;
+  region: string | null;
+  digital_address: string | null;
   is_active: boolean;
   contacts: Contact[];
 }
@@ -1782,6 +1786,16 @@ export interface SalesOrderLine {
   substitution_reason: string | null;
 }
 
+export type SalesOrderStage =
+  | "to_source"
+  | "awaiting_supplier"
+  | "ready_to_ship"
+  | "in_transit"
+  | "to_invoice"
+  | "awaiting_payment"
+  | "completed"
+  | "cancelled";
+
 export interface SalesOrder {
   id: string;
   number: string;
@@ -1791,6 +1805,7 @@ export interface SalesOrder {
   customer_name: string | null;
   customer_reference: string | null;
   state: SalesOrderState;
+  stage: SalesOrderStage;
   ordered_on: string;
   required_by: string | null;
   currency_code: string;
@@ -1799,6 +1814,9 @@ export interface SalesOrder {
   net_total: string;
   tax_total: string;
   total_payable: string;
+  amount_paid: string;
+  balance_due: string;
+  invoice_outstanding: string;
   notes: string | null;
   cancelled_at: string | null;
   cancellation_reason: string | null;
@@ -2453,6 +2471,8 @@ export interface Shipment {
   order_id: string;
   order_number: string | null;
   customer: string | null;
+  /** Where a delivery goes when no other place is named. */
+  customer_address: string | null;
   warehouse: string;
   state: ShipmentStateName;
   state_label: string;

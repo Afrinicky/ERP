@@ -182,7 +182,7 @@ function useBatches(position: StockPosition) {
   });
 }
 
-function InspectDialog({ position, onClose }: { position: StockPosition; onClose: () => void }) {
+export function InspectDialog({ position, onClose }: { position: StockPosition; onClose: () => void }) {
   const client = useQueryClient();
   const toast = useToast();
   const held = Number(position.quarantine);
@@ -207,6 +207,8 @@ function InspectDialog({ position, onClose }: { position: StockPosition; onClose
     onSuccess: () => {
       toast.show("success", `Inspection of ${position.sku} recorded.`);
       void client.invalidateQueries({ queryKey: ["inventory"] });
+      void client.invalidateQueries({ queryKey: ["dispatch"] });
+      void client.invalidateQueries({ queryKey: ["sales"] });
       onClose();
     },
   });

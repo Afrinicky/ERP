@@ -150,9 +150,7 @@ class TestOnDocuments:
         assert "Payable to Nickland Enterprise" in page
         assert "Vodafone Cash" in page
 
-    def test_choosing_none_prints_none(
-        self, admin_client: TestClient, printed: list[str]
-    ) -> None:
+    def test_choosing_none_prints_none(self, admin_client: TestClient, printed: list[str]) -> None:
         _accounts(admin_client)
         quotation_id = _issued_quotation(admin_client)
         response = admin_client.post(

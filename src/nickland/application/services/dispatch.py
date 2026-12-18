@@ -332,7 +332,9 @@ class DispatchService:
             carrier=_clean(draft.carrier),
             driver=_clean(draft.driver),
             vehicle=_clean(draft.vehicle),
-            destination=_clean(draft.destination) or shipment.destination,
+            destination=_clean(draft.destination)
+            or shipment.destination
+            or self._customer_address(shipment),
             package_count=draft.package_count or shipment.package_count,
             tracking_reference=_clean(draft.tracking_reference),
         )
@@ -930,6 +932,12 @@ class DispatchService:
         )
 
     # -- helpers ------------------------------------------------------------------------
+
+    def _customer_address(self, shipment: Shipment) -> str | None:
+        """Where a delivery goes when nobody named another place: the customer's address."""
+        sources = DocumentSourceService(self._db, clock=self._clock)
+        lines = sources.party_block(shipment.customer_fk).address_lines
+        return "\n".join(lines) or None
 
     def _order_line(self, order: SalesOrder, line_id: uuid.UUID) -> SalesOrderLine:
         line = next((item for item in order.lines if item.id == line_id), None)

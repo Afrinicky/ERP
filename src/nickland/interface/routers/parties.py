@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Response, status
 
-from nickland.application.services.parties import PartyDraft
+from nickland.application.services.parties import PartyDraft, address_fields
 from nickland.domain.parties import PaymentTermKind, PaymentTerms
 from nickland.interface.catalogue_schemas import (
     AffiliateProfileReply,
@@ -26,12 +26,13 @@ from nickland.interface.catalogue_schemas import (
     SupplierProductReply,
 )
 from nickland.interface.dependencies import ActorDependency, PartyDependency
+from nickland.persistence.catalogue_models import Party
 
 router = APIRouter(tags=["parties"])
 
 
-def _party_reply(party: object) -> PartyReply:
-    reply = PartyReply.model_validate(party)
+def _party_reply(party: Party) -> PartyReply:
+    reply = PartyReply.model_validate(party).model_copy(update=address_fields(party))
     reply.payment_terms_label = PaymentTerms(
         PaymentTermKind(reply.payment_term_kind), reply.payment_term_days
     ).describe()

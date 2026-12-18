@@ -396,7 +396,7 @@ export function QuotationBuilder({
                 ...(offer
                   ? {
                       unitCost: editable(offer.comparable_unit_cost),
-                      costSource: `${offer.supplier_name}, offer ${offer.reference}`,
+                      costSource: `their offer ${offer.reference}`,
                       supplier: { id: offer.supplier_id, name: offer.supplier_name },
                       offerLineId: offer.supplier_quotation_line_id,
                       leadTimeDays:
@@ -462,7 +462,7 @@ export function QuotationBuilder({
         held: position.available,
         stockQuantity: wanted,
         ...(position.unit_cost
-          ? { unitCost: editable(position.unit_cost), costSource: `Stock at ${position.warehouse}` }
+          ? { unitCost: editable(position.unit_cost), costSource: 'stock cost' }
           : {}),
       });
       return;
@@ -490,9 +490,9 @@ export function QuotationBuilder({
           ...(preferred.last_price
             ? {
                 unitCost: editable(preferred.last_price),
-                costSource: `${preferred.supplier_party_name ?? 'Supplier'}, ${
-                  preferred.price_recorded_on ? formatDate(preferred.price_recorded_on) : 'undated'
-                }`,
+                costSource: preferred.price_recorded_on
+                  ? `their price of ${formatDate(preferred.price_recorded_on)}`
+                  : 'their last price',
               }
             : {}),
         });
@@ -504,7 +504,7 @@ export function QuotationBuilder({
     if (position?.unit_cost) {
       amend(key, {
         unitCost: editable(position.unit_cost),
-        costSource: `Stock at ${position.warehouse}`,
+        costSource: 'stock cost',
       });
     }
   };
@@ -518,7 +518,7 @@ export function QuotationBuilder({
       from: mode.kind === 'edit' && source.data ? `Edit ${source.data.number}` : title,
       name: typed,
       state: form,
-      preset: kind === 'product' ? { item_class: 'non_stock' } : undefined,
+      preset: kind === 'product' ? { item_class: 'stocked' } : undefined,
     });
 
   useResume<BuilderState>((state, slot, created) => {
@@ -801,7 +801,6 @@ export function QuotationBuilder({
                       id={id}
                       numeric
                       value={form.markup}
-                      placeholder="Default"
                       onChange={(event) => patch({ markup: event.target.value })}
                     />
                   )}
@@ -1097,7 +1096,7 @@ function LineRow({
             <span className={line.supplier || line.supply === 'stock' ? undefined : 'quote-row__missing'}>
               {supplyText}
             </span>
-            {line.costSource ? <span className="muted"> · cost from {line.costSource}</span> : null}
+            {line.costSource ? <span className="muted"> · {line.costSource}</span> : null}
           </button>
           ) : null}
         </td>
@@ -1127,9 +1126,9 @@ function LineRow({
             numeric
             value={pricedByHand ? '' : line.markup}
             placeholder={
-              pricedByHand && costing
+              costing && costing.margin_method === 'markup_on_cost'
                 ? toPercent(costing.margin_rate).replace(/(\.\d{1,2})\d*$/, '$1')
-                : shared || 'Default'
+                : shared
             }
             disabled={pricedByHand}
             onChange={(event) => onChange({ markup: event.target.value })}

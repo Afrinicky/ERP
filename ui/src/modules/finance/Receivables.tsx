@@ -468,12 +468,23 @@ function CustomerField({
   );
 }
 
-function ReceiptDialog({ onClose }: { onClose: () => void }) {
+export function ReceiptDialog({
+  onClose,
+  preset,
+  title = "Record a receipt",
+}: {
+  onClose: () => void;
+  /** From a record that knows who is paying and how much is owed. */
+  preset?: { customer: { id: string; name: string }; amount?: string };
+  title?: string;
+}) {
   const queries = useQueryClient();
   const toast = useToast();
   const accounts = useAccounts();
-  const [customer, setCustomer] = useState<{ id: string; name: string } | null>(null);
-  const [amount, setAmount] = useState("");
+  const [customer, setCustomer] = useState<{ id: string; name: string } | null>(
+    preset?.customer ?? null,
+  );
+  const [amount, setAmount] = useState(preset?.amount ?? "");
   const [account, setAccount] = useState("");
   const [reference, setReference] = useState("");
   const chosen = customer && customer.id ? customer : null;
@@ -489,14 +500,15 @@ function ReceiptDialog({ onClose }: { onClose: () => void }) {
     onSuccess: (made) => {
       void queries.invalidateQueries({ queryKey: ["receivables"] });
       void queries.invalidateQueries({ queryKey: ["treasury"] });
-      toast.show("success", `${made.number}: allocated to the oldest invoices first.`);
+      void queries.invalidateQueries({ queryKey: ["sales"] });
+      toast.show("success", `${made.number} recorded.`);
       onClose();
     },
   });
 
   return (
     <Dialog
-      title="Record a receipt"
+      title={title}
       onClose={onClose}
       footer={
         <>
@@ -510,7 +522,7 @@ function ReceiptDialog({ onClose }: { onClose: () => void }) {
             disabled={!chosen || !amount}
             onClick={() => save.mutate()}
           >
-            Record receipt
+            Record payment
           </Button>
         </>
       }
@@ -554,15 +566,20 @@ function ReceiptDialog({ onClose }: { onClose: () => void }) {
             )}
           </Field>
         </div>
-        <p className="cell-note">
-          Settles the customer's oldest invoices first. Anything over stays as their credit.
-        </p>
       </div>
     </Dialog>
   );
 }
 
-function DepositDialog({ onClose }: { onClose: () => void }) {
+export function DepositDialog({
+  onClose,
+  preset,
+  title = "Take a deposit",
+}: {
+  onClose: () => void;
+  preset?: { customer: { id: string; name: string }; orderId: string; amount?: string };
+  title?: string;
+}) {
   const queries = useQueryClient();
   const toast = useToast();
   const accounts = useAccounts();
@@ -570,10 +587,12 @@ function DepositDialog({ onClose }: { onClose: () => void }) {
     queryKey: ["orders", "open"],
     queryFn: () => api.orders.list(undefined, 100),
   });
-  const [customer, setCustomer] = useState<{ id: string; name: string } | null>(null);
-  const [amount, setAmount] = useState("");
+  const [customer, setCustomer] = useState<{ id: string; name: string } | null>(
+    preset?.customer ?? null,
+  );
+  const [amount, setAmount] = useState(preset?.amount ?? "");
   const [account, setAccount] = useState("");
-  const [order, setOrder] = useState("");
+  const [order, setOrder] = useState(preset?.orderId ?? "");
   const [condition, setCondition] = useState<"on_invoice" | "on_delivery">("on_invoice");
   const chosen = customer && customer.id ? customer : null;
   const theirs = (orders.data ?? []).filter((item) => item.customer_fk === chosen?.id);
@@ -590,14 +609,15 @@ function DepositDialog({ onClose }: { onClose: () => void }) {
     onSuccess: (made) => {
       void queries.invalidateQueries({ queryKey: ["receivables"] });
       void queries.invalidateQueries({ queryKey: ["treasury"] });
-      toast.show("success", `${made.number}: held in customer deposits.`);
+      void queries.invalidateQueries({ queryKey: ["sales"] });
+      toast.show("success", `${made.number} recorded.`);
       onClose();
     },
   });
 
   return (
     <Dialog
-      title="Take a deposit"
+      title={title}
       onClose={onClose}
       footer={
         <>
@@ -611,7 +631,7 @@ function DepositDialog({ onClose }: { onClose: () => void }) {
             disabled={!chosen || !amount}
             onClick={() => save.mutate()}
           >
-            Take deposit
+            Record payment
           </Button>
         </>
       }
@@ -677,12 +697,17 @@ function DepositDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-function IssueDialog({
+export function IssueDialog({
   onClose,
   onIssued,
+  presetOrderId,
+  presetBasis,
 }: {
   onClose: () => void;
   onIssued: (id: string) => void;
+  presetOrderId?: string;
+  /** Bill the order as ordered, for orders that are never shipped. */
+  presetBasis?: "delivered" | "ordered";
 }) {
   const queries = useQueryClient();
   const currency = useCurrency();
@@ -690,8 +715,8 @@ function IssueDialog({
     queryKey: ["orders", "open"],
     queryFn: () => api.orders.list(undefined, 100),
   });
-  const [orderId, setOrderId] = useState("");
-  const [basis, setBasis] = useState<"delivered" | "ordered">("delivered");
+  const [orderId, setOrderId] = useState(presetOrderId ?? "");
+  const [basis, setBasis] = useState<"delivered" | "ordered">(presetBasis ?? "delivered");
   const [override, setOverride] = useState("");
   const lines = useQuery({
     queryKey: ["receivables", "invoiceable", orderId],
@@ -708,6 +733,7 @@ function IssueDialog({
       }),
     onSuccess: (made) => {
       void queries.invalidateQueries({ queryKey: ["receivables"] });
+      void queries.invalidateQueries({ queryKey: ["sales"] });
       onIssued(made.id);
     },
   });
@@ -787,11 +813,7 @@ function IssueDialog({
           </table>
         ) : null}
         {overLimit ? (
-          <Field
-            label="Reason for exceeding the credit limit"
-            required
-            hint="Needs payment approval."
-          >
+          <Field label="Reason for exceeding the credit limit" required>
             {(id) => (
               <TextInput id={id} value={override} onChange={(e) => setOverride(e.target.value)} />
             )}

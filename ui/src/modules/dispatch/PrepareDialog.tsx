@@ -135,14 +135,14 @@ export function PrepareDialog({
               </Select>
             )}
           </Field>
-          <Field label="Deliver to" optional hint="Leave blank for the customer's address.">
+          <Field label="Deliver to" optional>
             {(id) => (
               <TextArea
                 id={id}
                 rows={2}
                 value={destination}
                 onChange={(event) => setDestination(event.target.value)}
-                placeholder="Stores, Korle Bu Teaching Hospital, Accra"
+                placeholder="Customer's address"
               />
             )}
           </Field>

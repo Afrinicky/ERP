@@ -364,6 +364,10 @@ function PartyDialog({
   );
   const [email, setEmail] = useState(party?.email ?? '');
   const [telephone, setTelephone] = useState(party?.telephone ?? '');
+  const [addressLine, setAddressLine] = useState(party?.address_line ?? '');
+  const [city, setCity] = useState(party?.city ?? '');
+  const [region, setRegion] = useState(party?.region ?? '');
+  const [digitalAddress, setDigitalAddress] = useState(party?.digital_address ?? '');
   const [taxIdentifier, setTaxIdentifier] = useState(party?.tax_identifier ?? '');
   const [taxTreatment, setTaxTreatment] = useState(party?.tax_treatment ?? 'standard');
   const [exemptionReference, setExemptionReference] = useState(
@@ -384,6 +388,10 @@ function PartyDialog({
     is_affiliate: isAffiliate,
     email: email || null,
     telephone: telephone || null,
+    address_line: addressLine || null,
+    city: city || null,
+    region: region || null,
+    digital_address: digitalAddress || null,
     tax_identifier: taxIdentifier || null,
     tax_treatment: taxTreatment,
     tax_exemption_reference: exemptionReference || null,
@@ -479,6 +487,41 @@ function PartyDialog({
                 id={id}
                 value={telephone}
                 onChange={(event) => setTelephone(event.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="Address" optional full>
+            {(id) => (
+              <TextInput
+                id={id}
+                value={addressLine}
+                onChange={(event) => setAddressLine(event.target.value)}
+                placeholder="Street, building or P.O. Box"
+              />
+            )}
+          </Field>
+          <Field label="Town or city" optional>
+            {(id) => (
+              <TextInput id={id} value={city} onChange={(event) => setCity(event.target.value)} />
+            )}
+          </Field>
+          <Field label="Region" optional>
+            {(id) => (
+              <TextInput
+                id={id}
+                value={region}
+                onChange={(event) => setRegion(event.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="Digital address" optional>
+            {(id) => (
+              <TextInput
+                id={id}
+                value={digitalAddress}
+                onChange={(event) => setDigitalAddress(event.target.value.toUpperCase())}
+                placeholder="GA-123-4567"
+                spellCheck={false}
               />
             )}
           </Field>
@@ -822,6 +865,10 @@ function PartyDetail({
             <dd>{party.email ?? <span className="muted">Not recorded</span>}</dd>
             <dt>Telephone</dt>
             <dd>{party.telephone ?? <span className="muted">Not recorded</span>}</dd>
+            <dt>Address</dt>
+            <dd>
+              {addressOf(party) ?? <span className="muted">Not recorded</span>}
+            </dd>
             <dt>Payment terms</dt>
             <dd>{party.payment_terms_label}</dd>
             <dt>Credit limit</dt>
@@ -959,4 +1006,11 @@ function PartyDetail({
       ) : null}
     </>
   );
+}
+
+/** The party's address on one line, as far as it is recorded. */
+function addressOf(party: Party): string | null {
+  const place = [party.city, party.region].filter(Boolean).join(', ');
+  const parts = [party.address_line, place, party.digital_address].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : null;
 }
