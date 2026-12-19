@@ -1008,3 +1008,23 @@ def render_pdf(
         media_type="application/pdf",
         filename=f"{context.kind.value}-{safe}.pdf",
     )
+
+
+_WARM_UP_MARKUP = (
+    "<html><body style=\"font-family: 'DejaVu Sans', 'Liberation Sans', sans-serif\">"
+    "<p>Nickland</p>"
+    "<p style=\"font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace\">0</p>"
+    "</body></html>"
+)
+
+
+def warm_up_pdf() -> None:
+    """Pay the one-off cost of the first PDF before anyone waits for it.
+
+    The first PDF a process writes loads WeasyPrint, Pango, Cairo and the fonts, which
+    takes over a second; every later one takes a fraction of that. Writing a throwaway
+    page in the document faces moves that cost off the first receipt a till prints.
+    """
+    from weasyprint import HTML
+
+    HTML(string=_WARM_UP_MARKUP, base_url=None).write_pdf()
