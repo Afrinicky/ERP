@@ -28,6 +28,7 @@ import {
   TextInput,
   useToast,
 } from '@/components/primitives';
+import { useSettled } from '@/components/finders';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { describe, fieldError } from '@/lib/errors';
 import { money } from '@/lib/format';
@@ -370,14 +371,26 @@ function ProductDialog({
   const each = units.find((unit) => unit.code === 'ea') ?? units[0];
 
   const [name, setName] = useState(initialName ?? '');
-  /* The SKU follows the name until it is typed over. */
+  const [categoryId, setCategoryId] = useState('');
+  /*
+   * The SKU is the next one from the business's series, built from the name, until it
+   * is typed over. Nothing is taken until the product is saved, so the service hands
+   * out the SKU itself and the one shown here is only what it would be now.
+   */
   const [typedSku, setTypedSku] = useState<string | null>(null);
-  const sku = typedSku ?? suggestSku(name);
+  const automatic = typedSku === null;
+  const settledName = useSettled(name.trim());
+  const nextSku = useQuery({
+    queryKey: ['products', 'next-sku', settledName, categoryId],
+    queryFn: () => api.catalogue.nextSku(settledName, categoryId),
+    enabled: automatic && settledName.length > 0,
+    placeholderData: (previous) => previous,
+  });
+  const sku = automatic ? (name.trim() ? (nextSku.data?.sku ?? '') : '') : typedSku;
   const [itemClass, setItemClass] = useState<Product['item_class']>(initialClass ?? 'stocked');
   /* The units may still be loading when the form opens: fall back to the default once they arrive. */
   const [chosenUnit, setStockUnit] = useState('');
   const stockUnit = chosenUnit || each?.id || '';
-  const [categoryId, setCategoryId] = useState('');
   const [manufacturer, setManufacturer] = useState('');
   const [modelCode, setModelCode] = useState('');
   const [description, setDescription] = useState('');
@@ -393,7 +406,7 @@ function ProductDialog({
   const create = useMutation({
     mutationFn: () =>
       api.catalogue.create({
-        sku,
+        sku: automatic ? null : typedSku,
         name,
         item_class: itemClass,
         stock_unit_id: stockUnit,
@@ -408,7 +421,7 @@ function ProductDialog({
       }),
     onSuccess: (product) => {
       void client.invalidateQueries({ queryKey: ['products'] });
-      toast.show('success', `${name.trim()} added.`);
+      toast.show('success', `${product.name} added as ${product.sku}.`);
       if (onSaved) onSaved(product);
       else onClose();
     },
@@ -416,7 +429,8 @@ function ProductDialog({
   });
 
   const folded = Boolean(fieldError(error, 'barcode'));
-  const ready = sku.trim().length >= 3 && name.trim().length > 0 && Boolean(stockUnit);
+  const ready =
+    (automatic || sku.trim().length >= 3) && name.trim().length > 0 && Boolean(stockUnit);
 
   return (
     <Dialog
@@ -460,13 +474,29 @@ function ProductDialog({
             error={fieldError(error, 'sku')}
           >
             {(id, describedBy) => (
-              <TextInput
-                id={id}
-                aria-describedby={describedBy}
-                value={sku}
-                onChange={(event) => setTypedSku(event.target.value.toUpperCase())}
-                spellCheck={false}
-              />
+              <div className="input-group">
+                <TextInput
+                  id={id}
+                  aria-describedby={describedBy}
+                  value={sku}
+                  onChange={(event) => setTypedSku(event.target.value.toUpperCase())}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                {automatic ? (
+                  <span className="input-group__affix input-group__affix--trailing">
+                    Automatic
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="input-group__affix input-group__affix--trailing input-group__affix--action"
+                    onClick={() => setTypedSku(null)}
+                  >
+                    Use automatic
+                  </button>
+                )}
+              </div>
             )}
           </Field>
           <Field label="List price" optional>
@@ -642,16 +672,4 @@ function ProductDialog({
       </div>
     </Dialog>
   );
-}
-
-/** A readable SKU from the product name: the first letters of its first words. */
-function suggestSku(name: string): string {
-  return name
-    .toUpperCase()
-    .replace(/[^A-Z0-9 ]/g, ' ')
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 3)
-    .map((word) => word.slice(0, 3))
-    .join('-');
 }

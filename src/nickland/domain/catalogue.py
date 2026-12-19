@@ -8,6 +8,7 @@ balance anywhere in the system.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -122,6 +123,66 @@ def validate_sku(sku: str, *, field: str = "sku") -> str:
             field=field,
         )
     return candidate
+
+
+_LINKING_WORDS = frozenset(
+    {"A", "AN", "AND", "THE", "OF", "FOR", "WITH", "IN", "ON", "TO", "BY", "OR", "PER"}
+)
+
+
+def sku_initials(name: str) -> str:
+    """Two letters for an automatic SKU: ``Patient monitor`` → ``PM``.
+
+    The initials of the first two words, or the first two letters of a one-word name,
+    so ``Stethoscope`` gives ``ST``. Linking words are passed over while others remain,
+    so ``Box of gloves`` gives ``BG``; accents are dropped, so ``Écran plat`` gives
+    ``EP``; figures are passed over, so ``Patient monitor, 5-parameter`` still gives
+    ``PM``. A name with fewer than two letters is made up with ``X``.
+    """
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    found: list[str] = re.findall(r"[A-Z]+", plain.upper())
+    words = [word for word in found if word not in _LINKING_WORDS] or found
+    if len(words) >= 2:
+        return words[0][0] + words[1][0]
+    return (words[0][:2] if words else "").ljust(2, "X")
+
+
+def sku_category(code: str | None) -> str:
+    """Two letters for an automatic SKU from a category code: ``medical_equipment`` → ``ME``.
+
+    A category code is a machine code made from the category's name, so its initials
+    are taken as the name's are. No category gives nothing, and the pattern closes up.
+    """
+    return sku_initials(code.replace("_", " ")) if code and code.strip() else ""
+
+
+_CHECK_LETTERS = "ABCDEFGHJKLMNPQRSTVWXYZ"
+"""Twenty-three letters: I, O and U are left out, being read as 1, 0 and V."""
+
+_AUTOMATIC_SHAPE = re.compile(r"^[A-Z]{2}\d{4,}[A-Z]$")
+
+
+def check_letter(body: str) -> str:
+    """The check letter of an automatic SKU, worked out from the characters before it.
+
+    Each character takes its base-36 value (0 to 9, then A to Z as 10 to 35), weighted
+    by its position; the remainder of the sum on division by 23 picks one of 23 letters,
+    as the control letter of the Spanish identity card is picked. Because 23 is prime
+    and neighbouring weights differ, a wrong digit or two neighbouring digits swapped
+    always gives a different letter, and so does a wrong letter unless A, B or C is
+    mistaken for X, Y or Z, whose values are 23 apart. A mistyped SKU therefore fails the
+    check rather than naming another product. Separators are not counted.
+    """
+    total = 0
+    for position, character in enumerate(re.findall(r"[A-Z0-9]", body.upper())):
+        total += (position % 22 + 1) * int(character, 36)
+    return _CHECK_LETTERS[total % 23]
+
+
+def looks_mistyped(code: str) -> bool:
+    """Whether a code has the shape of an automatic SKU but fails its check letter."""
+    candidate = code.strip().upper()
+    return bool(_AUTOMATIC_SHAPE.match(candidate)) and check_letter(candidate[:-1]) != candidate[-1]
 
 
 def check_digit(digits: str) -> int:

@@ -176,7 +176,8 @@ class ComponentContract(Contract):
 
 
 class CreateProductContract(Contract):
-    sku: str = Field(min_length=3, max_length=40)
+    sku: str | None = Field(default=None, max_length=40)
+    """Left out or blank, the next SKU of the business's product series is taken."""
     name: str = Field(min_length=1, max_length=200)
     stock_unit_id: uuid.UUID
     item_class: str = Field(default="stocked", max_length=16)
@@ -203,6 +204,10 @@ class CreateProductContract(Contract):
     attributes: dict[str, str] = Field(default_factory=dict)
     barcodes: list[BarcodeContract] = Field(default_factory=list, max_length=20)
     components: list[ComponentContract] = Field(default_factory=list, max_length=100)
+
+
+class NextSkuReply(Reply):
+    sku: str
 
 
 class AmendProductContract(Contract):

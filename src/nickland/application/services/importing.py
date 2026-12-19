@@ -108,7 +108,10 @@ class ImportReport:
 
 
 PRODUCT_COLUMNS = {
-    "sku": "The stock-keeping unit. Required. Identifies the row on re-import.",
+    "sku": (
+        "The stock-keeping unit. Identifies the row on re-import. Left blank, the row "
+        "matches a product of the same name, or a new product takes the next automatic SKU."
+    ),
     "name": "The product name. Required.",
     "item_class": "stocked, non_stock, service or bundle. Defaults to stocked.",
     "category_code": "An existing category code.",
@@ -333,7 +336,16 @@ class ImportService:
                     select(Product).where(Product.business_id == actor.business_id)
                 )
             }
-            return {"units": units, "categories": categories, "existing": existing}
+            named: dict[str, list[Product]] = {}
+            for product in existing.values():
+                named.setdefault(_name_key(product.name), []).append(product)
+            return {
+                "units": units,
+                "categories": categories,
+                "existing": existing,
+                "named": named,
+                "new_names": set(),
+            }
 
         return {
             "existing": {
@@ -378,11 +390,25 @@ class ImportService:
         from nickland.domain.catalogue import validate_barcode, validate_sku
 
         raw_sku = row.get("sku", "")
-        if not raw_sku:
-            raise ValidationError("A SKU is required.", field="sku")
-        sku = validate_sku(raw_sku)
+        sku = validate_sku(raw_sku) if raw_sku else None
 
-        existing: Product | None = context["existing"].get(sku)
+        existing: Product | None
+        if sku is not None:
+            existing = context["existing"].get(sku)
+        else:
+            if not row.get("name"):
+                raise ValidationError("A row needs a SKU or a name.", field="sku")
+            existing = _named(context, row["name"])
+            key = _name_key(row["name"])
+            if existing is None and key in context["new_names"]:
+                return RowReport(
+                    line=line,
+                    outcome=RowOutcome.AMEND,
+                    reference=row["name"],
+                    message="Will be amended",
+                )
+            if existing is None:
+                context["new_names"].add(key)
         if not existing and not row.get("name"):
             raise ValidationError("A name is required for a new product.", field="name")
 
@@ -432,7 +458,7 @@ class ImportService:
         return RowReport(
             line=line,
             outcome=RowOutcome.AMEND if existing else RowOutcome.CREATE,
-            reference=sku,
+            reference=sku or (existing.sku if existing else row["name"]),
             message="Will be amended" if existing else "Will be created",
         )
 
@@ -502,10 +528,12 @@ class ImportService:
     def _write_product(self, actor: AnyActor, row: dict[str, str], context: dict[str, Any]) -> bool:
         from nickland.domain.catalogue import validate_sku
 
-        sku = validate_sku(row["sku"])
+        sku = validate_sku(row["sku"]) if row.get("sku") else None
         units: dict[str, UnitOfMeasure] = context["units"]
         categories = context["categories"]
-        existing: Product | None = context["existing"].get(sku)
+        existing: Product | None = (
+            context["existing"].get(sku) if sku is not None else _named(context, row["name"])
+        )
 
         changes: dict[str, Any] = {}
         for column, attribute in (
@@ -536,7 +564,7 @@ class ImportService:
 
         draft = ProductDraft(
             sku=sku,
-            name=row.get("name", sku),
+            name=row.get("name") or str(sku),
             stock_unit_id=units[row.get("stock_unit") or "ea"].id,
             item_class=_enum(row.get("item_class"), ItemClass, ItemClass.STOCKED, "item_class"),
             description=row.get("description") or None,
@@ -573,7 +601,8 @@ class ImportService:
             else [],
         )
         product = self._catalogue.create_product(actor, draft)
-        context["existing"][sku] = product
+        context["existing"][product.sku] = product
+        context["named"].setdefault(_name_key(product.name), []).append(product)
         return True
 
     def _write_party(self, actor: AnyActor, row: dict[str, str], context: dict[str, Any]) -> bool:
@@ -740,3 +769,23 @@ def assert_not_partially_applied(report: ImportReport) -> None:
         raise ConflictError(
             "An import committed with rejected rows. This should be impossible; report it."
         )
+
+
+def _name_key(name: str) -> str:
+    """A product name as an import row without a SKU matches it: case and spacing aside."""
+    return " ".join(name.split()).casefold()
+
+
+def _named(context: dict[str, Any], name: str) -> Product | None:
+    """The one product of this name, for a row that gives no SKU.
+
+    Matching on the name, as Zoho's item import does, keeps a file without SKUs from
+    adding every product again each time it is imported. Two products sharing the name
+    leave the row ambiguous, and it is refused rather than guessed.
+    """
+    matches: list[Product] = context["named"].get(_name_key(name), [])
+    if len(matches) > 1:
+        raise ValidationError(
+            f"{len(matches)} products are named {name!r}. Give this row a SKU.", field="sku"
+        )
+    return matches[0] if matches else None
