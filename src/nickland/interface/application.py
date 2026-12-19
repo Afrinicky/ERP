@@ -179,6 +179,16 @@ async def _watch_the_list(installation: Installation) -> None:
             logger.exception("The list of businesses could not be read")
 
 
+async def _warm_up_documents() -> None:
+    """Load the PDF renderer in the background, so the first receipt prints at once."""
+    from nickland.documents.render import warm_up_pdf
+
+    try:
+        await asyncio.to_thread(warm_up_pdf)
+    except Exception:  # a failed warm-up only means a slower first PDF
+        logger.warning("The PDF renderer could not be loaded in advance", exc_info=True)
+
+
 async def _run_backups(installation: Installation) -> None:
     """A verified backup of each business whenever its last is older than the interval."""
     from nickland.application.workers import beat, register
@@ -267,6 +277,7 @@ def create_application(
                 asyncio.create_task(_run_report_schedules(installation)),
                 asyncio.create_task(_run_backups(installation)),
                 asyncio.create_task(_watch_the_list(installation)),
+                asyncio.create_task(_warm_up_documents()),
             ]
             if active.environment is not Environment.TEST
             else []

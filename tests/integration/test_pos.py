@@ -40,6 +40,7 @@ from nickland.application.services.pos import (
 )
 from nickland.application.services.receivables import ReceiptDraft, ReceivablesService
 from nickland.application.services.units import UnitService
+from nickland.documents.render import warm_up_pdf
 from nickland.documents.service import DocumentRenderService
 from nickland.domain.errors import (
     ConflictError,
@@ -146,6 +147,9 @@ class TestCashSale:
     def test_it_completes_quickly_and_posts_everything_in_one_entry(
         self, db: Session, pos: PosService, admin: Actor, world: dict, shift, clock: FixedClock
     ) -> None:
+        # The service loads the PDF renderer when it starts, so a till never waits for
+        # it. Do the same here, so the clock times the sale and not that one-off load.
+        warm_up_pdf()
         started = time.perf_counter()
         sale = ring_up(pos, admin, world)
         assert sale.net_total == D("250")
