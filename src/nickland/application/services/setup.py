@@ -20,10 +20,9 @@ from nickland.application.services.identity import IdentityService
 from nickland.domain.errors import ConflictError, ValidationError
 from nickland.domain.identity import validate_username
 from nickland.domain.organisation import (
-    DEFAULT_PATTERN,
     DOCUMENT_KIND_LABELS,
     DocumentKind,
-    ResetCadence,
+    default_numbering,
     validate_code,
 )
 from nickland.domain.permissions import SEEDED_ROLES
@@ -366,14 +365,15 @@ class SetupService:
         """Create one numbering sequence per document kind, per PRD 6.7."""
         for kind in DocumentKind:
             _, prefix = DOCUMENT_KIND_LABELS[kind]
+            pattern, cadence = default_numbering(kind)
             self._db.add(
                 NumberSequence(
                     business_id=business_id,
                     branch_fk=None,
                     document_kind=kind.value,
                     prefix=prefix,
-                    pattern=DEFAULT_PATTERN.template,
-                    reset_cadence=ResetCadence.ANNUALLY.value,
+                    pattern=pattern.template,
+                    reset_cadence=cadence.value,
                     period_key="all",
                     next_value=1,
                 )

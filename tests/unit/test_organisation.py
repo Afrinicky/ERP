@@ -10,9 +10,12 @@ from nickland.domain.errors import ValidationError
 from nickland.domain.organisation import (
     DEFAULT_PATTERN,
     DOCUMENT_KIND_LABELS,
+    SKU_PATTERN,
     DocumentKind,
     NumberPattern,
     ResetCadence,
+    check_pattern,
+    default_numbering,
     period_key,
     validate_code,
 )
@@ -80,3 +83,37 @@ def test_code_normalisation(raw: str, expected: str) -> None:
 def test_invalid_codes(raw: str) -> None:
     with pytest.raises(ValidationError):
         validate_code(raw)
+
+
+class TestSkuPattern:
+    def test_a_sku_is_the_name_then_a_running_number(self) -> None:
+        assert SKU_PATTERN.render(counter=7, on=ON, values={"name": "PAT-MON"}) == "PAT-MON-0007"
+
+    def test_a_blank_part_leaves_no_stray_separator(self) -> None:
+        pattern = NumberPattern("{category}-{name}-{counter:4}")
+        assert pattern.render(counter=1, on=ON, values={"name": "PAT-MON"}) == "PAT-MON-0001"
+        assert (
+            pattern.render(counter=1, on=ON, values={"name": "PAT-MON", "category": "MED"})
+            == "MED-PAT-MON-0001"
+        )
+
+    def test_document_numbers_are_rendered_as_before(self) -> None:
+        pattern = NumberPattern("{prefix}-{branch}-{counter}")
+        assert pattern.render(counter=1, prefix="QTN", on=ON) == "QTN--1"
+
+    def test_the_sku_series_never_restarts(self) -> None:
+        assert default_numbering(DocumentKind.PRODUCT) == (SKU_PATTERN, ResetCadence.NEVER)
+        assert default_numbering(DocumentKind.QUOTATION) == (
+            DEFAULT_PATTERN,
+            ResetCadence.ANNUALLY,
+        )
+
+    def test_name_and_category_are_refused_in_a_document_pattern(self) -> None:
+        with pytest.raises(ValidationError, match="product SKU pattern"):
+            check_pattern("quotation", NumberPattern("{category}-{counter}"), "QTN")
+
+    def test_a_sku_pattern_that_can_overrun_forty_characters_is_refused(self) -> None:
+        with pytest.raises(ValidationError, match="not a valid SKU"):
+            check_pattern(
+                "product", NumberPattern("{prefix}-{year}{month}{day}-{name}-{counter:30}"), "SKU"
+            )

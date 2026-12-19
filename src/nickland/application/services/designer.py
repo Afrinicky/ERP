@@ -26,7 +26,13 @@ from nickland.application.context import AnyActor
 from nickland.application.services.documents import options_of
 from nickland.domain.documents import Classification, DocumentKind, TemplateOptions
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
-from nickland.domain.organisation import NumberPattern, ResetCadence, validate_code
+from nickland.domain.organisation import DocumentKind as NumberedKind
+from nickland.domain.organisation import (
+    NumberPattern,
+    ResetCadence,
+    check_pattern,
+    validate_code,
+)
 from nickland.domain.templates import (
     BY_KEY,
     Column,
@@ -149,10 +155,16 @@ class DesignerService:
         ):
             raise ConflictError(f"A document type with code {code!r} already exists.")
 
+        if code in {numbered.value for numbered in NumberedKind}:
+            # A built-in series already numbers under this code, the product SKU among
+            # them, and two series answering to one code would number neither.
+            raise ConflictError(f"The code {code!r} is already used by a built-in series.")
+
         resolved_kind = DocumentKind(str(kind))
         resolved_class = Classification(str(classification))
         prefix = (prefix or code[:6]).upper()
-        NumberPattern(pattern)  # Refuses an unrenderable pattern before anything is written.
+        # Refuses an unrenderable pattern before anything is written.
+        check_pattern(code, NumberPattern(pattern), prefix)
 
         document_type = DocumentType(
             business_id=business_id,

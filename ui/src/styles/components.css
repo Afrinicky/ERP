@@ -297,6 +297,24 @@ a.button--secondary:hover {
   border-radius: var(--radius-md) 0 0 var(--radius-md);
 }
 
+/* A trailing affix that acts, such as returning a typed value to the automatic one. */
+.input-group__affix--action {
+  font: inherit;
+  font-size: var(--size-sm);
+  color: var(--colour-text-link);
+  cursor: pointer;
+  transition: color var(--motion-fast) var(--motion-ease);
+}
+
+.input-group__affix--action:hover {
+  color: var(--colour-text-link-hover);
+}
+
+.input-group__affix--action:focus-visible {
+  outline: 2px solid var(--colour-focus-ring);
+  outline-offset: -2px;
+}
+
 /* Checkbox and switch */
 
 .choice {

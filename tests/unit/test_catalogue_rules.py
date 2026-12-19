@@ -17,6 +17,8 @@ from nickland.domain.catalogue import (
     check_digit,
     convert,
     derive_variant_sku,
+    sku_category,
+    sku_stem,
     validate_barcode,
     validate_sku,
     variant_label,
@@ -201,3 +203,31 @@ class TestVariants:
 
     def test_an_empty_combination_returns_the_parent(self) -> None:
         assert derive_variant_sku("GLOVE", {}) == "GLOVE"
+
+
+class TestAutomaticSkuParts:
+    @pytest.mark.parametrize(
+        ("name", "stem"),
+        [
+            ("Patient monitor, 5-parameter", "PAT-MON"),
+            ("Syringe pump, single channel", "SYR-PUM"),
+            ("Box of gloves", "BOX-GLO"),
+            ("The pump", "PUM"),
+            ("Stethoscope", "STE"),
+            ("3M Micropore tape", "3M-MIC"),
+            ("Café crème", "CAF-CRE"),
+            ("Of", "OF"),
+            ("---", ""),
+        ],
+    )
+    def test_the_name_gives_the_first_letters_of_its_first_words(
+        self, name: str, stem: str
+    ) -> None:
+        assert sku_stem(name) == stem
+
+    @pytest.mark.parametrize(
+        ("code", "part"),
+        [("medical_equipment", "MED"), ("eqp", "EQP"), ("", ""), (None, "")],
+    )
+    def test_a_category_code_gives_its_first_letters(self, code: str | None, part: str) -> None:
+        assert sku_category(code) == part

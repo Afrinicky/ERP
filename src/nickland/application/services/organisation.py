@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -18,6 +19,7 @@ from nickland.domain.organisation import (
     DocumentKind,
     NumberPattern,
     ResetCadence,
+    check_pattern,
     period_key,
     validate_code,
 )
@@ -389,7 +391,17 @@ class OrganisationService:
             if not prefix.strip():
                 raise ValidationError("Prefix is required.", field="prefix")
             sequence.prefix = prefix.strip().upper()
+        if pattern is not None or prefix is not None:
+            check_pattern(sequence.document_kind, NumberPattern(sequence.pattern), sequence.prefix)
         if reset_cadence is not None:
+            if (
+                sequence.document_kind == DocumentKind.PRODUCT
+                and ResetCadence(str(reset_cadence)) is not ResetCadence.NEVER
+            ):
+                # A restarted series would offer SKUs already on the shelf.
+                raise ValidationError(
+                    "The product SKU series never restarts.", field="reset_cadence"
+                )
             sequence.reset_cadence = str(reset_cadence)
         if next_value is not None:
             if next_value < sequence.next_value:
@@ -417,11 +429,12 @@ class OrganisationService:
         *,
         branch_id: uuid.UUID | None = None,
         on: date | None = None,
+        values: Mapping[str, str] | None = None,
     ) -> AllocatedNumber:
         """Allocate the next document number.
 
         Allocation occurs inside the caller's transaction, so a rolled-back document
-        leaves no gap.
+        leaves no gap. ``values`` fills ``{name}`` and ``{category}`` in a SKU pattern.
 
         The counter is claimed by one statement that both reads and writes it, rather
         than by reading the row, adding one and writing it back. The read-then-write
@@ -453,8 +466,40 @@ class OrganisationService:
             prefix=sequence.prefix,
             branch_code=branch_code,
             on=issue_date,
+            values=values,
         )
         return AllocatedNumber(number=number, counter=counter, sequence_id=sequence.id)
+
+    def upcoming_numbers(
+        self,
+        actor: AnyActor,
+        document_kind: DocumentKind | str,
+        *,
+        count: int,
+        values: Mapping[str, str] | None = None,
+    ) -> list[str]:
+        """The next ``count`` numbers a business-wide sequence would issue, in order.
+
+        Nothing is allocated, and no permission is asked: the caller has already been
+        checked for the record it is about to number, and reads no more than that.
+        """
+        business = self._db.get(Business, actor.business_id)
+        if business is None:
+            raise NotFoundError("Business not found.")
+        sequence = self._require_sequence(actor, str(document_kind), None)
+        today = business_date(self._clock.now(), business.timezone)
+        first = (
+            sequence.next_value
+            if sequence.period_key == period_key(ResetCadence(sequence.reset_cadence), today)
+            else 1
+        )
+        pattern = NumberPattern(sequence.pattern)
+        return [
+            pattern.render(
+                counter=counter, prefix=sequence.prefix, branch_code="", on=today, values=values
+            )
+            for counter in range(first, first + count)
+        ]
 
     def _claim_counter(self, sequence: NumberSequence, bucket: str) -> int:
         """Take the next counter off a sequence, atomically, and return it.
@@ -500,11 +545,14 @@ class OrganisationService:
         if branch_id is not None:
             branch = self._db.get(Branch, branch_id)
             branch_code = branch.code.upper() if branch is not None else ""
-        return NumberPattern(pattern or sequence.pattern).render(
+        candidate = NumberPattern(pattern or sequence.pattern)
+        check_pattern(sequence.document_kind, candidate, (prefix or sequence.prefix).upper())
+        return candidate.render(
             counter=sequence.next_value,
             prefix=(prefix or sequence.prefix).upper(),
             branch_code=branch_code,
             on=business_date(self._clock.now(), business.timezone),
+            values=_SAMPLE_PRODUCT if sequence.document_kind == DocumentKind.PRODUCT else None,
         )
 
     def _require_sequence(
@@ -530,3 +578,7 @@ class OrganisationService:
             label = DOCUMENT_KIND_LABELS.get(DocumentKind(document_kind), (document_kind, ""))[0]
             raise NotFoundError(f"No numbering sequence configured for {label}.")
         return sequence
+
+
+_SAMPLE_PRODUCT = {"name": "PAT-MON", "category": "MED"}
+"""What a SKU pattern is previewed with: a patient monitor, in a medical category."""

@@ -23,7 +23,8 @@ import {
 /** How long a keystroke waits before it becomes a request. */
 const SETTLE_MS = 200;
 
-function useSettled(value: string, delay = SETTLE_MS): string {
+/** The value once typing has paused, so each keystroke is not its own request. */
+export function useSettled(value: string, delay = SETTLE_MS): string {
   const [settled, setSettled] = useState(value);
   useEffect(() => {
     const timer = window.setTimeout(() => setSettled(value), delay);

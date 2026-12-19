@@ -42,6 +42,13 @@ const PLACEHOLDERS = [
   ['{counter:4}', 'The sequence number, padded to four digits'],
 ];
 
+/* The SKU series is numbered from the product, not from a branch or a document. */
+const SKU_PLACEHOLDERS = [
+  ['{name}', 'First letters of the product name, such as PAT-MON'],
+  ['{category}', 'First letters of the category code, such as MED'],
+  ...PLACEHOLDERS.filter(([token]) => token !== '{branch}'),
+];
+
 export function Numbering() {
   const { can } = useSession();
   const sequences = useQuery({ queryKey: ['numbering'], queryFn: api.numbering.list });
@@ -155,6 +162,7 @@ function SequenceDialog({
   });
 
   const lowered = Number(nextValue) < sequence.next_value;
+  const isSku = sequence.document_kind === 'product';
 
   return (
     <Dialog
@@ -191,17 +199,19 @@ function SequenceDialog({
             )}
           </Field>
 
-          <Field label="Restarts" required>
-            {(id) => (
-              <Select id={id} value={cadence} onChange={(event) => setCadence(event.target.value as Sequence['reset_cadence'])}>
-                {CADENCE.map((item) => (
-                  <option key={item.value} value={item.value}>
-                    {item.label}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </Field>
+          {isSku ? null : (
+            <Field label="Restarts" required>
+              {(id) => (
+                <Select id={id} value={cadence} onChange={(event) => setCadence(event.target.value as Sequence['reset_cadence'])}>
+                  {CADENCE.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+          )}
 
           <Field
             label="Pattern"
@@ -236,7 +246,7 @@ function SequenceDialog({
             )}
           </Field>
 
-          <Field label="Next number will read">
+          <Field label={isSku ? 'Example' : 'Next number will read'}>
             {(id) => (
               <TextInput
                 id={id}
@@ -251,7 +261,7 @@ function SequenceDialog({
         <fieldset className="fieldset">
           <legend className="fieldset__legend">Available placeholders</legend>
           <dl className="details">
-            {PLACEHOLDERS.map(([token, meaning]) => (
+            {(isSku ? SKU_PLACEHOLDERS : PLACEHOLDERS).map(([token, meaning]) => (
               <div key={token} style={{ display: 'contents' }}>
                 <dt className="numeric" style={{ textAlign: 'left' }}>
                   {token}

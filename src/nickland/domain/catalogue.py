@@ -8,6 +8,7 @@ balance anywhere in the system.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -122,6 +123,36 @@ def validate_sku(sku: str, *, field: str = "sku") -> str:
             field=field,
         )
     return candidate
+
+
+_LINKING_WORDS = frozenset(
+    {"A", "AN", "AND", "THE", "OF", "FOR", "WITH", "IN", "ON", "TO", "BY", "OR", "PER"}
+)
+
+
+def sku_stem(name: str, *, words: int = 2, letters: int = 3) -> str:
+    """The part of an automatic SKU taken from the name: ``Patient monitor`` → ``PAT-MON``.
+
+    The first letters of the first words, as Zoho builds a SKU from the item name, so
+    the code is readable on a shelf. Linking words are passed over while others remain,
+    so ``Box of gloves`` gives ``BOX-GLO``; accents are dropped, so ``Café`` gives
+    ``CAF``. A name with no letters or digits gives an empty stem, and the pattern
+    then closes up around it.
+    """
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    found = re.findall(r"[A-Z0-9]+", plain.upper())
+    meaningful = [word for word in found if word not in _LINKING_WORDS] or found
+    return "-".join(word[:letters] for word in meaningful[:words])
+
+
+def sku_category(code: str | None) -> str:
+    """The part of an automatic SKU taken from a category code: ``medical_equipment`` → ``MED``.
+
+    A category code is a machine code made from the category's name, so only the first
+    letters of its first word are taken, as a SKU's category part is a short department
+    mark rather than the whole name.
+    """
+    return sku_stem(code or "", words=1)
 
 
 def check_digit(digits: str) -> int:

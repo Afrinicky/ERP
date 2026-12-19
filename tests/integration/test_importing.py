@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+from decimal import Decimal
 from typing import ClassVar
 
 import pytest
@@ -75,7 +76,7 @@ class TestPreview:
         content = csv_bytes(
             PRODUCT_COLUMNS,
             [
-                ["", "No SKU", "ea", "stocked", "", ""],
+                ["?", "Bad SKU", "ea", "stocked", "", ""],
                 ["SKU-2", "", "ea", "stocked", "", ""],
                 ["SKU-3", "Fine", "nonexistent", "stocked", "", ""],
                 ["SKU-4", "Bad price", "ea", "stocked", "", "not-a-number"],
@@ -176,7 +177,7 @@ class TestCommit:
         self, importer: ImportService, admin: Actor
     ) -> None:
         good = csv_bytes(PRODUCT_COLUMNS, product_rows(2))
-        bad = csv_bytes(PRODUCT_COLUMNS, [["", "No SKU", "ea", "stocked", "", ""]])
+        bad = csv_bytes(PRODUCT_COLUMNS, [["?", "Bad SKU", "ea", "stocked", "", ""]])
         importer.commit(admin, kind=ImportKind.PRODUCTS, filename="good.csv", content=good)
         importer.commit(admin, kind=ImportKind.PRODUCTS, filename="bad.csv", content=bad)
         history = importer.history(admin)
@@ -207,6 +208,77 @@ class TestCommit:
                 filename="x.csv",
                 content=csv_bytes(PRODUCT_COLUMNS, product_rows(1)),
             )
+
+
+class TestRowsWithoutSku:
+    """A row with no SKU matches a product by name, or adds one with an automatic SKU."""
+
+    ROWS: ClassVar[list[list[str]]] = [
+        ["", "Patient monitor, 5-parameter", "ea", "stocked", "", "100"],
+        ["", "Syringe pump", "ea", "stocked", "", "50"],
+    ]
+
+    def test_new_products_take_automatic_skus(
+        self, importer: ImportService, admin: Actor, db: Session
+    ) -> None:
+        content = csv_bytes(PRODUCT_COLUMNS, self.ROWS)
+        report = importer.commit(admin, kind=ImportKind.PRODUCTS, filename="a.csv", content=content)
+        assert report.committed
+        assert report.to_create == 2
+        assert set(db.scalars(select(Product.sku))) == {"PAT-MON-0001", "SYR-PUM-0002"}
+
+    def test_importing_the_same_file_again_amends_by_name(
+        self, importer: ImportService, admin: Actor, db: Session
+    ) -> None:
+        importer.commit(
+            admin,
+            kind=ImportKind.PRODUCTS,
+            filename="a.csv",
+            content=csv_bytes(PRODUCT_COLUMNS, self.ROWS),
+        )
+        again = [[*row[:5], "75"] for row in self.ROWS]
+        report = importer.commit(
+            admin,
+            kind=ImportKind.PRODUCTS,
+            filename="b.csv",
+            content=csv_bytes(PRODUCT_COLUMNS, again),
+        )
+        assert (report.to_create, report.to_amend) == (0, 2)
+        assert db.scalar(select(func.count()).select_from(Product)) == 2
+        assert set(db.scalars(select(Product.list_price))) == {Decimal("75")}
+
+    def test_a_name_used_twice_in_one_file_adds_one_product(
+        self, importer: ImportService, admin: Actor, db: Session
+    ) -> None:
+        rows = [self.ROWS[0], [*self.ROWS[0][:5], "120"]]
+        content = csv_bytes(PRODUCT_COLUMNS, rows)
+        preview = importer.preview(
+            admin, kind=ImportKind.PRODUCTS, filename="a.csv", content=content
+        )
+        assert (preview.to_create, preview.to_amend) == (1, 1)
+        importer.commit(admin, kind=ImportKind.PRODUCTS, filename="a.csv", content=content)
+        assert db.scalar(select(func.count()).select_from(Product)) == 1
+
+    def test_a_name_shared_by_two_products_needs_a_sku(
+        self, importer: ImportService, admin: Actor
+    ) -> None:
+        twins = csv_bytes(
+            PRODUCT_COLUMNS,
+            [
+                ["MON-A", "Patient monitor", "ea", "stocked", "", ""],
+                ["MON-B", "Patient monitor", "ea", "stocked", "", ""],
+            ],
+        )
+        importer.commit(admin, kind=ImportKind.PRODUCTS, filename="a.csv", content=twins)
+        report = importer.preview(
+            admin,
+            kind=ImportKind.PRODUCTS,
+            filename="b.csv",
+            content=csv_bytes(PRODUCT_COLUMNS, [["", "Patient monitor", "ea", "stocked", "", ""]]),
+        )
+        assert report.rejected == 1
+        assert report.errors[0].field == "sku"
+        assert "Give this row a SKU" in report.errors[0].message
 
 
 class TestParties:

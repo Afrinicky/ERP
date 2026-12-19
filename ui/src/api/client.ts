@@ -848,6 +848,12 @@ export const api = {
         params,
       ),
     create: (payload: Record<string, unknown>) => request<Product>('POST', '/products', payload),
+    /** The SKU a new product of this name would be given if saved now; nothing is taken. */
+    nextSku: (name: string, categoryId?: string | null) =>
+      request<{ sku: string }>('GET', '/products/next-sku', undefined, {
+        name,
+        category_id: categoryId || undefined,
+      }),
     read: (id: string) => request<Product>('GET', `/products/${id}`),
     amend: (id: string, changes: Record<string, unknown>) =>
       request<Product>('PATCH', `/products/${id}`, changes),

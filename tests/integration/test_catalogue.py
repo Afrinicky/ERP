@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from nickland.application.context import Actor
 from nickland.application.services.catalogue import CatalogueService, ProductDraft
+from nickland.application.services.organisation import OrganisationService
 from nickland.application.services.units import UnitService
 from nickland.domain.catalogue import AttributeKind, BarcodeKind, ItemClass, TrackingPolicy
 from nickland.domain.errors import (
@@ -18,6 +19,7 @@ from nickland.domain.errors import (
     PermissionDeniedError,
     ValidationError,
 )
+from nickland.domain.organisation import DocumentKind
 from nickland.platform.clock import FixedClock
 from tests.conftest import make_actor
 
@@ -136,6 +138,144 @@ class TestProductCreation:
         kilogram = next(unit for unit in units.units(admin) if unit.code == "kg")
         with pytest.raises(ValidationError, match="never crosses a dimension"):
             catalogue.create_product(admin, _draft(each, sales_unit_id=kilogram.id))
+
+
+class TestAutomaticSku:
+    """A product saved without a SKU takes the next one from the business's series."""
+
+    def test_a_product_without_a_sku_takes_the_next_one(
+        self, catalogue: CatalogueService, admin: Actor, each: uuid.UUID
+    ) -> None:
+        gloves = catalogue.create_product(admin, _draft(each, sku=None))
+        monitor = catalogue.create_product(
+            admin, _draft(each, sku="", name="Patient monitor, 5-parameter")
+        )
+        assert gloves.sku == "NIT-EXA-0001"
+        assert monitor.sku == "PAT-MON-0002"
+
+    def test_a_typed_sku_is_kept_and_uses_no_number(
+        self, catalogue: CatalogueService, admin: Actor, each: uuid.UUID
+    ) -> None:
+        typed = catalogue.create_product(admin, _draft(each, sku="glove-m"))
+        automatic = catalogue.create_product(admin, _draft(each, sku=None, name="Syringe pump"))
+        assert typed.sku == "GLOVE-M"
+        assert automatic.sku == "SYR-PUM-0001"
+
+    def test_a_number_already_typed_by_hand_is_passed_over(
+        self, catalogue: CatalogueService, admin: Actor, each: uuid.UUID
+    ) -> None:
+        catalogue.create_product(admin, _draft(each, sku="PAT-MON-0001", name="Old monitor"))
+        product = catalogue.create_product(
+            admin, _draft(each, sku=None, name="Patient monitor, 3-lead")
+        )
+        assert product.sku == "PAT-MON-0002"
+
+    def test_the_preview_allocates_nothing_and_matches_what_is_saved(
+        self, catalogue: CatalogueService, admin: Actor, each: uuid.UUID
+    ) -> None:
+        catalogue.create_product(admin, _draft(each, sku="WHE-FOL-0001", name="Old wheelchair"))
+        first = catalogue.next_sku(admin, name="Wheelchair, folding")
+        again = catalogue.next_sku(admin, name="Wheelchair, folding")
+        saved = catalogue.create_product(admin, _draft(each, sku=None, name="Wheelchair, folding"))
+        assert first == again == saved.sku == "WHE-FOL-0002"
+        assert catalogue.next_sku(admin, name="Wheelchair, folding") == "WHE-FOL-0003"
+
+    def test_the_preview_needs_the_permission_to_add_products(
+        self, catalogue: CatalogueService, admin: Actor
+    ) -> None:
+        weak = make_actor(admin.business_id, permissions={"product.view"})
+        with pytest.raises(PermissionDeniedError, match=r"product\.manage"):
+            catalogue.next_sku(weak, name="Syringe pump")
+
+    def test_the_pattern_can_lead_with_the_category(
+        self,
+        db: Session,
+        catalogue: CatalogueService,
+        admin: Actor,
+        each: uuid.UUID,
+        clock: FixedClock,
+    ) -> None:
+        OrganisationService(db, clock=clock).amend_sequence(
+            admin, DocumentKind.PRODUCT, pattern="{category}-{name}-{counter:4}"
+        )
+        equipment = catalogue.create_category(
+            admin, code="medical_equipment", name="Medical equipment"
+        )
+        filed = catalogue.create_product(
+            admin, _draft(each, sku=None, name="Patient monitor", category_id=equipment.id)
+        )
+        loose = catalogue.create_product(admin, _draft(each, sku=None, name="Syringe pump"))
+        assert filed.sku == "MED-PAT-MON-0001"
+        assert loose.sku == "SYR-PUM-0002"
+
+    def test_a_name_without_letters_still_gets_a_sku(
+        self, catalogue: CatalogueService, admin: Actor, each: uuid.UUID
+    ) -> None:
+        product = catalogue.create_product(admin, _draft(each, sku=None, name="---"))
+        assert product.sku == "ITEM-0001"
+
+    def test_variants_still_follow_their_parent(
+        self, catalogue: CatalogueService, admin: Actor, each: uuid.UUID
+    ) -> None:
+        catalogue.create_attribute(
+            admin,
+            code="size",
+            name="Size",
+            kind=AttributeKind.CHOICE,
+            choices=["S", "M"],
+            is_variant_defining=True,
+        )
+        parent = catalogue.create_product(admin, _draft(each, sku=None, name="Surgical gown"))
+        variants = catalogue.generate_variants(admin, parent.id, [{"size": "S"}, {"size": "M"}])
+        assert parent.sku == "SUR-GOW-0001"
+        assert sorted(variant.sku for variant in variants) == [
+            "SUR-GOW-0001-M",
+            "SUR-GOW-0001-S",
+        ]
+
+
+class TestSkuSeries:
+    def test_a_new_business_numbers_skus_from_name_and_running_number(
+        self, db: Session, admin: Actor, clock: FixedClock
+    ) -> None:
+        series = next(
+            sequence
+            for sequence in OrganisationService(db, clock=clock).list_sequences(admin)
+            if sequence.document_kind == DocumentKind.PRODUCT
+        )
+        assert (series.pattern, series.reset_cadence, series.next_value) == (
+            "{name}-{counter:4}",
+            "never",
+            1,
+        )
+        assert (
+            OrganisationService(db, clock=clock).preview_number(admin, DocumentKind.PRODUCT)
+            == "PAT-MON-0001"
+        )
+
+    def test_name_and_category_belong_to_the_sku_pattern_alone(
+        self, db: Session, admin: Actor, clock: FixedClock
+    ) -> None:
+        with pytest.raises(ValidationError, match="only be used in the product SKU pattern"):
+            OrganisationService(db, clock=clock).amend_sequence(
+                admin, DocumentKind.QUOTATION, pattern="{name}-{counter:4}"
+            )
+
+    def test_the_sku_series_cannot_be_made_to_restart(
+        self, db: Session, admin: Actor, clock: FixedClock
+    ) -> None:
+        with pytest.raises(ValidationError, match="never restarts"):
+            OrganisationService(db, clock=clock).amend_sequence(
+                admin, DocumentKind.PRODUCT, reset_cadence="annually"
+            )
+
+    def test_a_sku_pattern_must_make_a_valid_sku(
+        self, db: Session, admin: Actor, clock: FixedClock
+    ) -> None:
+        with pytest.raises(ValidationError, match="not a valid SKU"):
+            OrganisationService(db, clock=clock).amend_sequence(
+                admin, DocumentKind.PRODUCT, pattern="{name}#{counter}"
+            )
 
 
 class TestBarcodes:

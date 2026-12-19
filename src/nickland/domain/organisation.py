@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
@@ -37,6 +38,8 @@ class DocumentKind(StrEnum):
     EXPENSE = "expense"
     TREASURY_MOVEMENT = "treasury_movement"
     OTHER_DEBT = "other_debt"
+    PRODUCT = "product"
+    """Not a document: the series a new product's SKU is taken from."""
 
 
 DOCUMENT_KIND_LABELS: dict[DocumentKind, tuple[str, str]] = {
@@ -64,6 +67,7 @@ DOCUMENT_KIND_LABELS: dict[DocumentKind, tuple[str, str]] = {
     DocumentKind.EXPENSE: ("Expense", "EXP"),
     DocumentKind.TREASURY_MOVEMENT: ("Treasury movement", "TRM"),
     DocumentKind.OTHER_DEBT: ("Other debt", "DBT"),
+    DocumentKind.PRODUCT: ("Product SKU", "SKU"),
 }
 
 
@@ -75,8 +79,17 @@ class ResetCadence(StrEnum):
     MONTHLY = "monthly"
 
 
-_PLACEHOLDER = re.compile(r"\{(prefix|branch|year|year2|month|day|counter(?::\d+)?)\}")
-_ALLOWED = frozenset({"prefix", "branch", "year", "year2", "month", "day", "counter"})
+_PLACEHOLDER = re.compile(
+    r"\{(prefix|branch|year|year2|month|day|name|category|counter(?::\d+)?)\}"
+)
+_ALLOWED = frozenset(
+    {"prefix", "branch", "year", "year2", "month", "day", "name", "category", "counter"}
+)
+
+PRODUCT_PLACEHOLDERS = frozenset({"name", "category"})
+"""Placeholders filled from the product being numbered, so a SKU pattern alone takes them."""
+
+_DOUBLED_SEPARATOR = re.compile(r"([-._/])[-._/]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +97,8 @@ class NumberPattern:
     """A document-number pattern.
 
     Supported placeholders: ``{prefix}``, ``{branch}``, ``{year}``, ``{year2}``,
-    ``{month}``, ``{day}`` and ``{counter}`` or ``{counter:N}`` for zero padding.
+    ``{month}``, ``{day}`` and ``{counter}`` or ``{counter:N}`` for zero padding. A SKU
+    pattern may also take ``{name}`` and ``{category}``, filled from the product.
     """
 
     template: str
@@ -101,6 +115,13 @@ class NumberPattern:
         if "counter" not in found:
             raise ValidationError("A numbering pattern must include {counter}.", field="pattern")
 
+    @property
+    def placeholders(self) -> frozenset[str]:
+        """The placeholders the pattern uses, without their padding."""
+        return frozenset(
+            match.group(1).split(":")[0] for match in _PLACEHOLDER.finditer(self.template)
+        )
+
     def render(
         self,
         *,
@@ -108,8 +129,16 @@ class NumberPattern:
         prefix: str = "",
         branch_code: str = "",
         on: date,
+        values: Mapping[str, str] | None = None,
     ) -> str:
-        """Produce a document number."""
+        """Produce a document number.
+
+        ``values`` fills ``{name}`` and ``{category}``. Either may be blank, as for a
+        product with no category, so where the pattern uses them a separator left
+        doubled or hanging at either end is closed up: ``{category}-{name}-{counter}``
+        gives ``PAT-MON-0001``, not ``-PAT-MON-0001``.
+        """
+        given = values or {}
 
         def substitute(match: re.Match[str]) -> str:
             token = match.group(1)
@@ -123,12 +152,30 @@ class NumberPattern:
                 "year2": f"{on.year % 100:02d}",
                 "month": f"{on.month:02d}",
                 "day": f"{on.day:02d}",
+                "name": given.get("name", ""),
+                "category": given.get("category", ""),
             }[token]
 
-        return _PLACEHOLDER.sub(substitute, self.template)
+        rendered = _PLACEHOLDER.sub(substitute, self.template)
+        if self.placeholders & PRODUCT_PLACEHOLDERS:
+            rendered = _DOUBLED_SEPARATOR.sub(r"\1", rendered).strip("-._/")
+        return rendered
 
 
 DEFAULT_PATTERN = NumberPattern("{prefix}-{year}-{counter:4}")
+SKU_PATTERN = NumberPattern("{name}-{counter:4}")
+"""Letters of the product's name, then a running number: ``PAT-MON-0001``."""
+
+
+def default_numbering(kind: DocumentKind) -> tuple[NumberPattern, ResetCadence]:
+    """The pattern and cadence a new sequence starts with.
+
+    Document numbers restart each year; a SKU is the product's name for life, so its
+    series never restarts and never hands out a number twice.
+    """
+    if kind is DocumentKind.PRODUCT:
+        return SKU_PATTERN, ResetCadence.NEVER
+    return DEFAULT_PATTERN, ResetCadence.ANNUALLY
 
 
 def period_key(cadence: ResetCadence, on: date) -> str:
@@ -138,6 +185,44 @@ def period_key(cadence: ResetCadence, on: date) -> str:
     if cadence is ResetCadence.ANNUALLY:
         return f"{on.year:04d}"
     return f"{on.year:04d}-{on.month:02d}"
+
+
+def check_pattern(document_kind: str, pattern: NumberPattern, prefix: str) -> None:
+    """Refuse a pattern that cannot number what its sequence numbers.
+
+    ``document_kind`` is a sequence's kind: a built-in kind or a designed type's code.
+
+    ``{name}`` and ``{category}`` come from a product, so a document pattern cannot use
+    them. A SKU pattern must make a valid SKU even from the longest name and category,
+    and the largest running number, it will meet.
+    """
+    if document_kind != DocumentKind.PRODUCT:
+        used = sorted(pattern.placeholders & PRODUCT_PLACEHOLDERS)
+        if used:
+            names = " and ".join(f"{{{token}}}" for token in used)
+            raise ValidationError(
+                f"{names} can only be used in the product SKU pattern.", field="pattern"
+            )
+        return
+
+    from nickland.domain.catalogue import validate_sku
+
+    longest = pattern.render(
+        counter=9_999_999,
+        prefix=prefix,
+        on=date(2099, 12, 31),
+        values={"name": "WWW-WWW", "category": "WWW"},
+    )
+    shortest = pattern.render(counter=1, prefix=prefix, on=date(2099, 12, 31), values={})
+    for sample in (longest, shortest):
+        try:
+            validate_sku(sample)
+        except ValidationError:
+            raise ValidationError(
+                f"This pattern can make {sample!r}, which is not a valid SKU. A SKU is 3 to "
+                "40 letters, digits, full stops, hyphens, slashes and underscores.",
+                field="pattern",
+            ) from None
 
 
 class CustomFieldType(StrEnum):
