@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
 from nickland.application.services.quotations import (
     CostingView,
@@ -18,6 +18,7 @@ from nickland.application.services.quotations import (
     QuotationDraft,
     SourceDraft,
 )
+from nickland.domain.errors import DomainError
 from nickland.domain.money import ZERO, present
 from nickland.interface.dependencies import (
     ActorDependency,
@@ -36,12 +37,16 @@ from nickland.interface.pricing_schemas import (
     CreateQuotationContract,
     DecideContract,
     DiscountLimitReply,
+    DraftExpenseReply,
+    DraftLineReply,
+    DraftSourceReply,
     ExpenseContract,
     InstalmentPlanReply,
     InstalmentReply,
     IssueContract,
     LineCostingReply,
     MarginPolicyReply,
+    QuotationDraftReply,
     QuotationPageReply,
     QuotationPreviewReply,
     QuotationReply,
@@ -168,6 +173,119 @@ def read(
     quotation_id: uuid.UUID,
 ) -> QuotationReply:
     return _quotation(actor, parties, quotations.require(actor, quotation_id))
+
+
+@router.get(
+    "/{quotation_id}/draft",
+    response_model=QuotationDraftReply,
+    summary="The quotation as the builder holds it",
+)
+def draft_of(
+    actor: ActorDependency,
+    quotations: QuotationDependency,
+    parties: PartyDependency,
+    catalogue: CatalogueDependency,
+    quotation_id: uuid.UUID,
+) -> QuotationDraftReply:
+    """Everything needed to edit a draft, or to start a new quotation from this one."""
+    quotation = quotations.require(actor, quotation_id)
+    draft = quotations.draft_of(actor, quotation_id)
+    names: dict[uuid.UUID, str | None] = {}
+
+    def name_of(party_id: uuid.UUID | None) -> str | None:
+        if party_id is None:
+            return None
+        if party_id not in names:
+            try:
+                names[party_id] = parties.require(actor, party_id).name
+            except DomainError:
+                names[party_id] = None
+        return names[party_id]
+
+    def sku_of(product_id: uuid.UUID | None) -> str | None:
+        if product_id is None:
+            return None
+        try:
+            sku: str = catalogue.require_product(actor, product_id).sku
+            return sku
+        except DomainError:
+            return None
+
+    return QuotationDraftReply(
+        number=quotation.number,
+        state=quotation.state,
+        customer_id=draft.customer_id,
+        customer_name=name_of(draft.customer_id),
+        request_id=draft.request_id,
+        customer_reference=draft.customer_reference,
+        valid_until=draft.valid_until,
+        document_discount_value=draft.document_discount_value,
+        terms=draft.terms,
+        notes=draft.notes,
+        lines=[
+            DraftLineReply(
+                description=line.description,
+                quantity=line.quantity,
+                product_id=line.product_id,
+                sku=sku_of(line.product_id),
+                request_line_id=line.request_line_id,
+                specification=line.specification,
+                unit_id=line.unit_id,
+                sources=[
+                    DraftSourceReply(
+                        kind=str(source.kind),
+                        quantity=source.quantity,
+                        unit_cost=source.unit_cost,
+                        supplier_id=source.supplier_id,
+                        supplier_name=name_of(source.supplier_id),
+                        supplier_quotation_line_id=source.supplier_quotation_line_id,
+                        warehouse_id=source.warehouse_id,
+                        currency_code=source.currency_code,
+                        exchange_rate=source.exchange_rate,
+                        lead_time_days=source.lead_time_days,
+                    )
+                    for source in line.sources
+                ],
+                unit_cost=line.unit_cost,
+                line_weight=line.line_weight,
+                margin_method=str(line.margin_method) if line.margin_method else None,
+                margin_rate=line.margin_rate,
+                discount_method=str(line.discount_method),
+                discount_value=line.discount_value,
+            )
+            for line in draft.lines
+        ],
+        expenses=[
+            DraftExpenseReply(
+                category=expense.category,
+                amount=expense.amount,
+                reference=expense.reference,
+                method=str(expense.method),
+            )
+            for expense in draft.expenses
+        ],
+    )
+
+
+@router.put("/{quotation_id}", response_model=QuotationReply, summary="Edit a draft")
+def replace(
+    actor: ActorDependency,
+    quotations: QuotationDependency,
+    parties: PartyDependency,
+    quotation_id: uuid.UUID,
+    body: CreateQuotationContract,
+) -> QuotationReply:
+    """Rewrite a quotation not yet sent to the customer. It keeps its number."""
+    return _quotation(actor, parties, quotations.replace(actor, quotation_id, _draft(body)))
+
+
+@router.delete("/{quotation_id}", status_code=204, summary="Delete a draft")
+def delete(
+    actor: ActorDependency, quotations: QuotationDependency, quotation_id: uuid.UUID
+) -> Response:
+    """Delete a quotation never sent to the customer."""
+    quotations.delete(actor, quotation_id)
+    return Response(status_code=204)
 
 
 # -- the costing behind it -------------------------------------------------------------

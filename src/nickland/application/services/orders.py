@@ -23,6 +23,7 @@ from nickland.application.services.organisation import OrganisationService
 from nickland.application.services.quotations import QuotationService
 from nickland.application.services.stock import holds_stock
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
+from nickland.domain.finance import InvoiceState
 from nickland.domain.inventory import MovementType
 from nickland.domain.money import ZERO, divide, money, present
 from nickland.domain.orders import (
@@ -37,6 +38,7 @@ from nickland.domain.orders import (
 from nickland.domain.pricing import QuotationState
 from nickland.persistence.base import as_dict
 from nickland.persistence.catalogue_models import Product
+from nickland.persistence.finance_models import CustomerDeposit, SalesInvoice
 from nickland.persistence.models import Business
 from nickland.persistence.order_models import (
     CustomerAcceptance,
@@ -57,6 +59,18 @@ class AcceptanceDraft:
     accepted_on: date | None = None
     evidence_attachment_id: uuid.UUID | None = None
     notes: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Settlement:
+    """What the customer has paid towards an order, and what is left."""
+
+    paid: Decimal
+    """Deposits taken against it, or once it is invoiced, what its invoices have had."""
+    balance: Decimal
+    """The order's total less what has been paid, never below nothing."""
+    owed: Decimal
+    """Outstanding on the order's invoices."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,12 +375,19 @@ class SalesOrderService:
         return order
 
     def orders(
-        self, actor: AnyActor, *, state: str | None = None, limit: int = 50
+        self,
+        actor: AnyActor,
+        *,
+        state: str | None = None,
+        customer_id: uuid.UUID | None = None,
+        limit: int = 50,
     ) -> list[SalesOrder]:
         actor.require("sales_order.view")
         query = select(SalesOrder).where(SalesOrder.business_id == _business_of(actor))
         if state:
             query = query.where(SalesOrder.state == state)
+        if customer_id:
+            query = query.where(SalesOrder.customer_fk == customer_id)
         return list(
             self._db.scalars(
                 query.order_by(SalesOrder.ordered_on.desc(), SalesOrder.number.desc()).limit(
@@ -385,6 +406,81 @@ class SalesOrderService:
                 .order_by(PurchaseOrder.ordered_on, PurchaseOrder.created_at)
             ).all()
         )
+
+    def quotation_of(self, order: SalesOrder) -> Quotation | None:
+        """The quotation the order was converted from, for the order to name it."""
+        return self._db.get(Quotation, order.quotation_fk)
+
+    def settlement(self, order: SalesOrder) -> Settlement:
+        """The customer's payments towards the order, from deposits to settled invoices.
+
+        Before an invoice, the deposits are the payment. Once invoiced, a deposit applied
+        is part of what the invoice has had, so only the part still held is added.
+        """
+        invoices = list(
+            self._db.scalars(select(SalesInvoice).where(SalesInvoice.sales_order_fk == order.id))
+        )
+        deposits = list(
+            self._db.scalars(
+                select(CustomerDeposit).where(CustomerDeposit.sales_order_fk == order.id)
+            )
+        )
+        if invoices:
+            paid = sum((item.total - item.outstanding for item in invoices), ZERO) + sum(
+                (item.held for item in deposits), ZERO
+            )
+        else:
+            paid = sum((item.amount - item.refunded for item in deposits), ZERO)
+        owed = sum((max(item.outstanding, ZERO) for item in invoices), ZERO)
+        return Settlement(
+            paid=money(paid), balance=money(max(order.total_payable - paid, ZERO)), owed=money(owed)
+        )
+
+    def stage(self, order: SalesOrder) -> str:
+        """Where the order stands, from sourcing through to its last payment.
+
+        It is completed once every line is delivered, invoiced and paid; an order billed
+        in advance stays open until its goods arrive. Lines that are not stock items are
+        never shipped, so they count as delivered once received.
+        """
+        if order.state == SalesOrderState.CANCELLED.value:
+            return "cancelled"
+        live = [line for line in order.lines if line.quantity_ordered - line.quantity_cancelled > 0]
+        if not live:
+            return "cancelled"
+
+        def wanted(line: SalesOrderLine) -> Decimal:
+            return line.quantity_ordered - line.quantity_cancelled
+
+        def ships(line: SalesOrderLine) -> bool:
+            product = self._db.get(Product, line.product_fk) if line.product_fk else None
+            return holds_stock(product)
+
+        shipped = [line for line in live if ships(line)]
+        delivered = all(line.quantity_delivered >= wanted(line) for line in shipped) and all(
+            line.quantity_received >= wanted(line) for line in live if line not in shipped
+        )
+        if delivered and all(line.quantity_invoiced >= wanted(line) for line in live):
+            outstanding = sum(
+                (
+                    invoice.outstanding
+                    for invoice in self._db.scalars(
+                        select(SalesInvoice).where(SalesInvoice.sales_order_fk == order.id)
+                    )
+                    if invoice.state != InvoiceState.WRITTEN_OFF.value
+                ),
+                ZERO,
+            )
+            return "completed" if outstanding <= 0 else "awaiting_payment"
+        if delivered:
+            return "to_invoice"
+        if any(line.quantity_dispatched > line.quantity_delivered for line in shipped):
+            return "in_transit"
+        if all(line.quantity_received >= wanted(line) for line in live):
+            return "ready_to_ship"
+        if any(line.quantity_procured > line.quantity_received for line in live):
+            return "awaiting_supplier"
+        return "to_source"
 
     def position(self, order: SalesOrder) -> list[LinePosition]:
         return [

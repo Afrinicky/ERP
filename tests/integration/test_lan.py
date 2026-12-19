@@ -495,3 +495,71 @@ class TestABusinessAddedToTheHost:
                     connection.execute(text(forbidden))
         finally:
             service.dispose()
+
+    def test_a_business_removed_from_the_running_host_is_kept_and_comes_back(
+        self, host: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from nickland.interface.dependencies import BUSINESS_HEADER
+        from nickland.interface.hostctl import main
+        from nickland.platform.businesses import BusinessRegistry
+        from nickland.platform.config import get_settings
+
+        assert main(["business", "add", "--admin-url", host]) == 0
+        code = next(
+            line.strip()
+            for line in capsys.readouterr().out.splitlines()
+            if line.startswith("    ") and "-" in line
+        )
+        settings = get_settings()
+        registry = BusinessRegistry(settings)
+        added = registry.entries()[1]
+        assert added.database is not None
+        setup = {
+            "business_name": "Harbour Hardware",
+            "administrator_username": "harbour",
+            "administrator_full_name": "H. Owner",
+            "administrator_password": "Provision9Admin",
+            "theme_preset": "harbour",
+            "setup_code": code,
+        }
+        sign_in = {"username": "harbour", "password": "Provision9Admin"}
+        admin = create_engine(host)
+
+        def databases() -> set[str]:
+            with admin.connect() as connection:
+                return set(connection.execute(text("SELECT datname FROM pg_database")).scalars())
+
+        try:
+            with TestClient(create_application(settings=settings)) as client:
+                own = {BUSINESS_HEADER: added.key}
+                made = client.post("/api/v1/setup", json=setup, headers=own)
+                assert made.status_code == 201, made.text
+                assert client.post("/api/v1/session", json=sign_in, headers=own).status_code == 200
+
+                # The operator removes it while the host serves it: the host lets go of its
+                # database within seconds, and the owner drops it without force.
+                removed = main(
+                    ["business", "remove", added.key, "--confirm-name", "Harbour Hardware"]
+                )
+                assert removed == 0, capsys.readouterr()
+                assert added.database not in databases()
+                gone = client.post("/api/v1/session", json=sign_in, headers=own)
+                assert gone.status_code == 404
+                (archive,) = registry.deleted_directory.glob("*.zip")
+
+                assert main(["business", "restore", archive.name]) == 0
+                (back,) = registry.entries()[1:]
+                assert back.key != added.key
+                assert back.database in databases()
+                again = client.post(
+                    "/api/v1/session", json=sign_in, headers={BUSINESS_HEADER: back.key}
+                )
+                assert again.status_code == 200, again.text
+                current = client.get(
+                    "/api/v1/business",
+                    headers={BUSINESS_HEADER: back.key, SESSION_HEADER: again.json()["token"]},
+                )
+                assert current.json()["name"] == "Harbour Hardware"
+                assert (registry.settings_for(back).backup_directory / archive.name).is_file()
+        finally:
+            admin.dispose()

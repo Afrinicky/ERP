@@ -6,7 +6,7 @@
  * session lapses.
  */
 
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 
 import { isDesktopWindow } from '@/api/client';
 import type { ListedBusiness } from '@/api/types';
@@ -19,6 +19,8 @@ export interface BusinessesState {
   switchBusiness: () => void;
   /** Remove the current business, when it was added here and never set up. */
   cancelNew: () => Promise<void>;
+  /** Leave the business just deleted, for the list. */
+  leaveDeleted: () => void;
   /** Fetch the list again, as when a business has just been set up and named. */
   refresh: () => void;
 }
@@ -52,4 +54,19 @@ export function openInNewWindow(business: ListedBusiness): void {
 /** Whether a window of its own can be opened from here. */
 export function canOpenWindows(): boolean {
   return isDesktopWindow() ? Boolean(window.pywebview?.api?.open_business) : true;
+}
+
+/**
+ * The same, kept current: the desktop window's bridge can become ready after the list of
+ * businesses is drawn, when the token arrived by the host's other route first.
+ */
+export function useCanOpenWindows(): boolean {
+  const [able, setAble] = useState(canOpenWindows);
+  useEffect(() => {
+    if (able) return undefined;
+    const check = () => setAble(canOpenWindows());
+    window.addEventListener('pywebviewready', check);
+    return () => window.removeEventListener('pywebviewready', check);
+  }, [able]);
+  return able;
 }

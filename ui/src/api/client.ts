@@ -40,6 +40,7 @@ import type {
   BudgetSummary,
   Business,
   BusinessDirectory,
+  DeletedBusiness,
   CashClassRecord,
   CashFlow,
   CashForecast,
@@ -113,6 +114,8 @@ import type {
   Page,
   PageFormatCode,
   PageFormatInfo,
+  PaymentAccount,
+  PaymentChoice,
   PaletteField,
   Party,
   PartyStatement,
@@ -140,6 +143,7 @@ import type {
   PurchaseOrder,
   PurchaseOrderInput,
   Quotation,
+  QuotationDraft,
   QuotationPage,
   QuotationPreview,
   QuotationRequest,
@@ -277,6 +281,7 @@ export class ServiceUnreachableError extends Error {
 let businessKey: string | null = readChosenBusiness();
 let sessionToken: string | null = readStoredToken(businessKey);
 let onUnauthenticated: (() => void) | null = null;
+let onBusinessGone: (() => void) | null = null;
 
 function readChosenBusiness(): string | null {
   // A window opened for another business is told which in its address.
@@ -461,6 +466,11 @@ export function setUnauthenticatedHandler(handler: (() => void) | null): void {
   onUnauthenticated = handler;
 }
 
+/** Called when a request finds its business gone from the installation: deleted elsewhere. */
+export function setBusinessGoneHandler(handler: (() => void) | null): void {
+  onBusinessGone = handler;
+}
+
 /**
  * Fetch markup rather than JSON, for the designer's preview.
  *
@@ -634,6 +644,7 @@ async function request<T>(
       },
     );
     if (error.isUnauthenticated && onUnauthenticated) onUnauthenticated();
+    if (error.code === 'business_unknown' && onBusinessGone) onBusinessGone();
     throw error;
   }
 
@@ -645,6 +656,8 @@ export const api = {
     list: () => request<BusinessDirectory>('GET', '/businesses'),
     add: () => request<{ key: string }>('POST', '/businesses'),
     remove: (key: string) => request<void>('DELETE', `/businesses/${key}`),
+    deleted: () => request<DeletedBusiness[]>('GET', '/businesses/deleted'),
+    restore: (file: string) => request<{ key: string }>('POST', '/businesses/restore', { file }),
   },
 
   setup: {
@@ -664,6 +677,22 @@ export const api = {
   business: {
     get: () => request<Business>('GET', '/business'),
     amend: (changes: Partial<Business>) => request<Business>('PATCH', '/business', changes),
+    paymentAccounts: (includeInactive = false) =>
+      request<PaymentAccount[]>('GET', '/business/payment-accounts', undefined, {
+        include_inactive: includeInactive,
+      }),
+    addPaymentAccount: (payload: Partial<PaymentAccount>) =>
+      request<PaymentAccount>('POST', '/business/payment-accounts', payload),
+    amendPaymentAccount: (id: string, changes: Partial<PaymentAccount>) =>
+      request<PaymentAccount>('PATCH', `/business/payment-accounts/${id}`, changes),
+    removePaymentAccount: (id: string) =>
+      request<void>('DELETE', `/business/payment-accounts/${id}`),
+    /** Delete the business signed in to, after a final backup. ADR-0011. */
+    delete: (password: string, confirmName: string) =>
+      request<{ backup: string }>('POST', '/business/deletion', {
+        password,
+        confirm_name: confirmName,
+      }),
     branches: (includeInactive = false) =>
       request<Branch[]>('GET', '/branches', undefined, { include_inactive: includeInactive }),
     createBranch: (payload: {
@@ -868,6 +897,8 @@ export const api = {
     read: (id: string) => request<Party>('GET', `/parties/${id}`),
     amend: (id: string, changes: Record<string, unknown>) =>
       request<Party>('PATCH', `/parties/${id}`, changes),
+    /** Deleted only while nothing names it; otherwise the service asks for a withdrawal. */
+    remove: (id: string) => request<void>('DELETE', `/parties/${id}`),
     setCreditHold: (id: string, on_hold: boolean, reason: string) =>
       request<Party>('POST', `/parties/${id}/credit-hold`, { on_hold, reason }),
     credit: (id: string) => request<Credit>('GET', `/parties/${id}/credit`),
@@ -876,6 +907,8 @@ export const api = {
     removeContact: (contactId: string) => request<void>('DELETE', `/contacts/${contactId}`),
     linkSupplierProduct: (payload: Record<string, unknown>) =>
       request<SupplierProduct>('PUT', '/supplier-products', payload),
+    unlinkSupplierProduct: (linkId: string) =>
+      request<void>('DELETE', `/supplier-products/${linkId}`),
     setCustomerPrice: (payload: Record<string, unknown>) =>
       request<{ id: string; price: string }>('PUT', '/customer-prices', payload),
     affiliateProfile: (id: string) => request<AffiliateProfile>('GET', `/parties/${id}/affiliate`),
@@ -1018,12 +1051,14 @@ export const api = {
       request<ThermalPreview>('GET', `/documents/types/${typeId}/preview/thermal`, undefined, {
         width,
       }),
-    issue: (payload: {
-      type_code: string;
-      source_type?: string;
-      source_id: string;
-      page?: string | null;
-    }) => request<IssuedDocument>('POST', '/documents/issue', payload),
+    issue: (
+      payload: {
+        type_code: string;
+        source_type?: string;
+        source_id: string;
+        page?: string | null;
+      } & PaymentChoice,
+    ) => request<IssuedDocument>('POST', '/documents/issue', payload),
     issued: (kind?: string, limit = 50) =>
       request<IssuedDocument[]>('GET', '/documents/issued', undefined, { kind, limit }),
     file: (documentId: string) => requestFile(`/documents/issued/${documentId}/file`),
@@ -1069,8 +1104,12 @@ export const api = {
       quotationId: string,
       payload: { required_by?: string | null; notes?: string | null },
     ) => request<SalesOrder>('POST', `/orders/quotations/${quotationId}/convert`, payload),
-    list: (state?: string, limit = 50) =>
-      request<SalesOrder[]>('GET', '/orders', undefined, { state, limit }),
+    list: (state?: string, limit = 50, customerId?: string) =>
+      request<SalesOrder[]>('GET', '/orders', undefined, {
+        state,
+        limit,
+        customer_id: customerId,
+      }),
     read: (orderId: string) => request<SalesOrder>('GET', `/orders/${orderId}`),
     cancelLine: (orderId: string, lineId: string, payload: { quantity: string; reason: string }) =>
       request<SalesOrder>('POST', `/orders/${orderId}/lines/${lineId}/cancel`, payload),
@@ -1557,8 +1596,9 @@ export const api = {
       request<SuggestedOrder[]>('GET', `/purchases/orders/suggest/${salesOrderId}`),
     raise: (payload: PurchaseOrderInput) =>
       request<PurchaseOrder>('POST', '/purchases/orders', payload),
-    orders: (query: { state?: string; supplier_id?: string; limit?: number } = {}) =>
-      request<PurchaseOrder[]>('GET', '/purchases/orders', undefined, query),
+    orders: (
+      query: { state?: string; supplier_id?: string; sales_order_id?: string; limit?: number } = {},
+    ) => request<PurchaseOrder[]>('GET', '/purchases/orders', undefined, query),
     order: (orderId: string) => request<PurchaseOrder>('GET', `/purchases/orders/${orderId}`),
     approve: (orderId: string) =>
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/approve`),
@@ -1566,6 +1606,8 @@ export const api = {
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/issue`),
     cancelOrder: (orderId: string, reason: string) =>
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/cancel`, { reason }),
+    /** Delete an order never sent to the supplier. */
+    removeOrder: (orderId: string) => request<void>('DELETE', `/purchases/orders/${orderId}`),
     close: (orderId: string) =>
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/close`),
 
@@ -1824,7 +1866,13 @@ export const api = {
     issueDocument: (
       shipmentId: string,
       kind: 'pick_list' | 'packing_list' | 'waybill' | 'delivery_note',
-    ) => request<IssuedDocument>('POST', `/dispatch/shipments/${shipmentId}/documents/${kind}`),
+      payment?: PaymentChoice,
+    ) =>
+      request<IssuedDocument>(
+        'POST',
+        `/dispatch/shipments/${shipmentId}/documents/${kind}`,
+        payment,
+      ),
   },
 
   designer: {
@@ -2012,6 +2060,8 @@ export const api = {
       request<QuotationRequest>('GET', `/sourcing/requests/${requestId}`),
     createRequest: (payload: Record<string, unknown>) =>
       request<QuotationRequest>('POST', '/sourcing/requests', payload),
+    deleteRequest: (requestId: string) =>
+      request<void>('DELETE', `/sourcing/requests/${requestId}`),
     setRequestState: (requestId: string, state: string, reason?: string) =>
       request<QuotationRequest>('POST', `/sourcing/requests/${requestId}/state`, {
         state,
@@ -2048,6 +2098,12 @@ export const api = {
     read: (quotationId: string) => request<Quotation>('GET', `/quotations/${quotationId}`),
     create: (payload: Record<string, unknown>) =>
       request<Quotation>('POST', '/quotations', payload),
+    /** The quotation as the builder holds it: to edit a draft, or to start from it. */
+    draft: (quotationId: string) =>
+      request<QuotationDraft>('GET', `/quotations/${quotationId}/draft`),
+    replace: (quotationId: string, payload: Record<string, unknown>) =>
+      request<Quotation>('PUT', `/quotations/${quotationId}`, payload),
+    remove: (quotationId: string) => request<void>('DELETE', `/quotations/${quotationId}`),
     /**
      * Price a draft without keeping it, so the builder can show the customer's
      * figure as the form is filled in. Nothing is computed here: the service runs

@@ -45,6 +45,9 @@ and records who approved it and why; the quantity and price are unchanged unless
 **Purchase order**: `draft → approved → issued → partially_received → received → closed`,
 with `cancelled` reachable from `draft`, `approved` and `issued`. Approval is a separate
 permission from raising, per the registry. Issue allocates the number and freezes the lines.
+An order not yet issued (`draft` or `approved`) has no number and nothing rests on it, so it
+can be deleted outright; the audit trail keeps what it held. An issued order is cancelled
+instead, because the supplier has a copy and its number is spent.
 
 **Goods receipt**: `draft → posted`. Posting writes the inventory accrual and advances the
 purchase order; a receipt is never amended after posting, only reversed by a further receipt
@@ -108,7 +111,7 @@ difference per line, summed per order. The fourth exit criterion.
 | --- | --- |
 | Read orders, purchase orders, receipts and invoices | `sales_order.view`, `purchase_order.view`, `supplier_invoice.view` (added) |
 | Record acceptance, convert, amend, cancel, substitute | `sales_order.manage` |
-| Raise and amend a purchase order | `purchase_order.manage` |
+| Raise, amend or delete an unsent purchase order | `purchase_order.manage` |
 | Approve and issue a purchase order | `purchase_order.approve` |
 | Record a goods receipt | `goods_receipt.manage` |
 | Record a supplier invoice or credit note | `supplier_invoice.manage` |
@@ -126,6 +129,31 @@ receipts or invoices.
 **Sales › Orders** — the orders converted from quotations, their fulfilment position, the
 purchase orders serving each, and the cost variance once known. Acceptance is recorded from
 the quotation row with the customer's reference and the evidence file.
+
+Each order shows its **stage**, worked out on the server from the lines, shipments,
+invoices and payments, never set by hand:
+
+| Stage | When |
+| --- | --- |
+| To source | Nothing is on order from a supplier yet |
+| Awaiting supplier | Ordered from a supplier, not all received |
+| Ready to ship | Everything is received or reserved |
+| In transit | Something has been dispatched and not yet delivered |
+| To invoice | Everything is delivered; lines that are not stock items count once received |
+| Awaiting payment | Delivered and invoiced, with something still owed |
+| Completed | Delivered, invoiced and paid |
+| Cancelled | Cancelled, or every line cancelled |
+
+An order paid in advance stays open until its goods are delivered. The order also reports
+what has been paid towards it (deposits before an invoice; afterwards, what its invoices
+have had plus any deposit still held), what is left, and what its invoices still owe, so
+the interface does no arithmetic on money.
+
+The order opens on its progress: each step from acceptance to payment, and the next one as
+a button that opens over the order — order from the supplier, receive, inspect goods held
+in quarantine, prepare and dispatch the shipment, record the delivery with the signed
+waybill, raise the invoice, record the payment. The operator never has to find the order
+again on another page.
 
 **Purchases** — four views: Orders (raise from a sales order's chosen sources or for
 replenishment, approve, issue), Receipts (record what arrived, line by line, with the stepper

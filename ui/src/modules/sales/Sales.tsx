@@ -7,15 +7,16 @@
  * on are the same screen, read with different rights.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { Button, Tabs } from "@/components/primitives";
 import { ContextBar, PageHeading, WorkSurface } from "@/components/shell";
 import { useSession } from "@/lib/session";
-import { useInstruction, useView } from "@/lib/view";
+import { liveParameters, useInstruction, useView } from "@/lib/view";
 
 import { PricingPolicy } from "./PricingPolicy";
-import { QuotationBuilder } from "./QuotationBuilder";
+import { QuotationBuilder, type BuilderMode } from "./QuotationBuilder";
 import { Orders } from "./Orders";
 import { Quotations } from "./Quotations";
 import { Requests } from "./Requests";
@@ -33,8 +34,21 @@ const NAMES = [
   "policy",
 ] as const satisfies readonly View[];
 
-/** Building a quotation takes the whole surface, so it is a state and not a tab. */
-type Building = { on: true; requestId: string | null } | { on: false };
+/**
+ * Building a quotation takes the whole surface. It is held in the address, as
+ * ?build=new, request:<id>, edit:<id> or copy:<id>, so stepping out to add a customer
+ * or a product comes back to the same quotation.
+ */
+function modeOf(build: string | null, customerId: string | null): BuilderMode | null {
+  if (!build) return null;
+  const [kind, id] = build.split(':');
+  if (kind === 'new') return { kind: 'new', customerId };
+  if (!id) return null;
+  if (kind === 'request') return { kind: 'request', requestId: id };
+  if (kind === 'edit') return { kind: 'edit', quotationId: id };
+  if (kind === 'copy') return { kind: 'copy', quotationId: id };
+  return null;
+}
 
 const VIEWS: { id: View; label: string }[] = [
   { id: "overview", label: "Overview" },
@@ -47,35 +61,68 @@ const VIEWS: { id: View; label: string }[] = [
 
 export function Sales() {
   const { can } = useSession();
-  const [view, setView] = useView<View>(NAMES, "overview");
-  const [focused, setFocused] = useState<string | null>(null);
-  const [building, setBuilding] = useState<Building>({ on: false });
+  const [view] = useView<View>(NAMES, "overview");
+  const [parameters, setParameters] = useSearchParams();
+  /* The record a view is opened on is in the address too, so coming back to the
+     page after adding a supplier or a product lands on the same record. */
+  const focused = parameters.get("focus");
   const [asked, forget] = useInstruction("new");
   const current = VIEWS.find((item) => item.id === view) ?? VIEWS[0]!;
+  const mayQuote = can("quotation.manage");
+  const mode = mayQuote ? modeOf(parameters.get("build"), parameters.get("customer")) : null;
 
-  const open = (next: View, requestId?: string) => {
-    setFocused(requestId ?? null);
-    setView(next);
-  };
+  const open = (next: View, id?: string | null) =>
+    setParameters(
+      () => {
+        const changed = liveParameters();
+        if (next === "overview") changed.delete("tab");
+        else changed.set("tab", next);
+        if (id) changed.set("focus", id);
+        else changed.delete("focus");
+        return changed;
+      },
+      { replace: true },
+    );
+  const setFocused = (id: string | null) => open(view, id);
+
+  /** Open the builder; ``build`` is new, request:<id>, edit:<id> or copy:<id>. */
+  const build = (what: string) =>
+    setParameters(() => {
+      const next = liveParameters();
+      next.set("build", what);
+      next.delete("customer");
+      return next;
+    });
 
   /* Another screen may send the operator straight into the builder. */
-  const mayQuote = can("quotation.manage");
   useEffect(() => {
     if (asked !== "quotation") return;
     forget();
-    if (mayQuote) setBuilding({ on: true, requestId: null });
+    if (mayQuote) build("new");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [asked, forget, mayQuote]);
 
-  if (building.on) {
+  if (mode) {
+    const leave = (focus?: string) =>
+      setParameters(
+        () => {
+          const next = liveParameters();
+          next.delete("build");
+          next.delete("customer");
+          if (focus) {
+            next.set("tab", "quotations");
+            next.set("focus", focus);
+          }
+          return next;
+        },
+        { replace: true },
+      );
     return (
       <QuotationBuilder
-        requestId={building.requestId}
-        onCancel={() => setBuilding({ on: false })}
-        onSaved={(quotation) => {
-          setBuilding({ on: false });
-          setFocused(quotation.id);
-          setView("quotations");
-        }}
+        key={parameters.get("build") ?? ""}
+        mode={mode}
+        onCancel={() => leave()}
+        onSaved={(quotation) => leave(quotation.id)}
       />
     );
   }
@@ -86,7 +133,7 @@ export function Sales() {
         trail={["Sales", current.label]}
         actions={
           mayQuote ? (
-            <Button tone="primary" size="compact" onClick={() => setBuilding({ on: true, requestId: null })}>
+            <Button tone="primary" size="compact" onClick={() => build("new")}>
               New quotation
             </Button>
           ) : null
@@ -105,10 +152,12 @@ export function Sales() {
         {view === "requests" ? (
           <Requests
             canManage={can("rfq.manage")}
+            focusId={focused}
+            onFocus={setFocused}
             onSource={(requestId) => open("sourcing", requestId)}
             onQuote={
               can("quotation.manage")
-                ? (requestId) => setBuilding({ on: true, requestId })
+                ? (requestId) => build(`request:${requestId}`)
                 : undefined
             }
           />
@@ -121,7 +170,7 @@ export function Sales() {
             onSelect={setFocused}
             onQuote={
               can("quotation.manage")
-                ? (requestId) => setBuilding({ on: true, requestId })
+                ? (requestId) => build(`request:${requestId}`)
                 : undefined
             }
           />
@@ -136,11 +185,9 @@ export function Sales() {
             canOrder={can("sales_order.manage")}
             focusId={focused}
             onConverted={(order) => open("orders", order.id)}
-            onNew={
-              can("quotation.manage")
-                ? () => setBuilding({ on: true, requestId: null })
-                : undefined
-            }
+            onNew={can("quotation.manage") ? () => build("new") : undefined}
+            onEdit={can("quotation.manage") ? (id) => build(`edit:${id}`) : undefined}
+            onCopy={can("quotation.manage") ? (id) => build(`copy:${id}`) : undefined}
           />
         ) : null}
         {view === "orders" ? (

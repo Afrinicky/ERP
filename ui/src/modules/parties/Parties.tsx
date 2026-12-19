@@ -5,7 +5,8 @@
  * record rather than three separate registers.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
@@ -30,11 +31,14 @@ import {
   TextInput,
   useToast,
 } from '@/components/primitives';
+import { RecordLinks, Related } from '@/components/links';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
+import { useDetourTarget } from '@/lib/detour';
+import { ServiceError } from '@/api/client';
 import { describe, fieldError } from '@/lib/errors';
 import { money } from '@/lib/format';
 import { useCurrency, useSession } from '@/lib/session';
-import { useInstruction } from '@/lib/view';
+import { useInstruction, useView } from '@/lib/view';
 
 type Scope = 'all' | 'customer' | 'supplier' | 'affiliate';
 type Role = Exclude<Scope, 'all'>;
@@ -77,19 +81,22 @@ const STANDING_LABEL: Record<string, string> = {
 
 export function Parties() {
   const { can } = useSession();
-  const [scope, setScope] = useState<Scope>('all');
+  const [scope, setScope] = useView<Scope>(SCOPES.map((item) => item.id), 'all');
   const [term, setTerm] = useState('');
   const [includeInactive, setIncludeInactive] = useState(false);
   const [offset, setOffset] = useState(0);
   const [creating, setCreating] = useState<Role | null>(null);
+  const [editing, setEditing] = useState<Party | null>(null);
   const [selected, setSelected] = useState<Party | null>(null);
   const limit = 50;
+  /* Sent here from another form to add what it needs; saving goes back to it. */
+  const detour = useDetourTarget(['customer', 'supplier', 'affiliate']);
 
   /* The "New" menu and the search open a form or a record straight away. */
   const [asked, forgetAsked] = useInstruction('new');
   const [opening, forgetOpening] = useInstruction('open');
   useEffect(() => {
-    if (asked !== 'customer' && asked !== 'supplier') return;
+    if (asked !== 'customer' && asked !== 'supplier' && asked !== 'affiliate') return;
     forgetAsked();
     setScope(asked);
     setCreating(asked);
@@ -283,9 +290,40 @@ export function Parties() {
           )}
         </Card>
 
-        {creating ? <PartyDialog role={creating} onClose={() => setCreating(null)} /> : null}
+        {creating ? (
+          <PartyDialog
+            role={creating}
+            initialName={detour?.record.name}
+            onClose={() => {
+              setCreating(null);
+              detour?.back();
+            }}
+            onSaved={(party) => {
+              setCreating(null);
+              if (detour) detour.finish({ id: party.id, name: party.name });
+            }}
+          />
+        ) : null}
+        {editing ? (
+          <PartyDialog
+            role={editing.is_customer ? 'customer' : editing.is_supplier ? 'supplier' : 'affiliate'}
+            party={editing}
+            onClose={() => setEditing(null)}
+            onSaved={(party) => {
+              setEditing(null);
+              setSelected(party);
+            }}
+          />
+        ) : null}
         {selected ? (
-          <PartyDetail party={selected} onClose={() => setSelected(null)} />
+          <PartyDetail
+            party={selected}
+            onClose={() => setSelected(null)}
+            onEdit={() => {
+              setEditing(selected);
+              setSelected(null);
+            }}
+          />
         ) : null}
       </WorkSurface>
     </>
@@ -299,52 +337,96 @@ function CreditLimit({ party }: { party: Party }) {
   return <>{money(party.credit_limit, currency)}</>;
 }
 
-function PartyDialog({ role, onClose }: { role: Role; onClose: () => void }) {
+function PartyDialog({
+  role,
+  party,
+  initialName,
+  onClose,
+  onSaved,
+}: {
+  role: Role;
+  /** Given to edit an existing record; absent to add one. */
+  party?: Party;
+  initialName?: string;
+  onClose: () => void;
+  onSaved?: (party: Party) => void;
+}) {
   const client = useQueryClient();
   const toast = useToast();
+  const editing = party !== undefined;
 
-  const [name, setName] = useState('');
+  const [name, setName] = useState(party?.name ?? initialName ?? '');
   const [code, setCode] = useState('');
-  const [partyType, setPartyType] = useState('organisation');
-  const [isCustomer, setIsCustomer] = useState(role === 'customer');
-  const [isSupplier, setIsSupplier] = useState(role === 'supplier');
-  const [isAffiliate, setIsAffiliate] = useState(role === 'affiliate');
-  const [email, setEmail] = useState('');
-  const [telephone, setTelephone] = useState('');
-  const [taxIdentifier, setTaxIdentifier] = useState('');
-  const [taxTreatment, setTaxTreatment] = useState('standard');
-  const [exemptionReference, setExemptionReference] = useState('');
-  const [termKind, setTermKind] = useState('immediate');
-  const [termDays, setTermDays] = useState('0');
-  const [creditLimit, setCreditLimit] = useState('');
+  const [partyType, setPartyType] = useState<string>(party?.party_type ?? 'organisation');
+  const [isCustomer, setIsCustomer] = useState(party ? party.is_customer : role === 'customer');
+  const [isSupplier, setIsSupplier] = useState(party ? party.is_supplier : role === 'supplier');
+  const [isAffiliate, setIsAffiliate] = useState(
+    party ? party.is_affiliate : role === 'affiliate',
+  );
+  const [email, setEmail] = useState(party?.email ?? '');
+  const [telephone, setTelephone] = useState(party?.telephone ?? '');
+  const [addressLine, setAddressLine] = useState(party?.address_line ?? '');
+  const [city, setCity] = useState(party?.city ?? '');
+  const [region, setRegion] = useState(party?.region ?? '');
+  const [digitalAddress, setDigitalAddress] = useState(party?.digital_address ?? '');
+  const [taxIdentifier, setTaxIdentifier] = useState(party?.tax_identifier ?? '');
+  const [taxTreatment, setTaxTreatment] = useState(party?.tax_treatment ?? 'standard');
+  const [exemptionReference, setExemptionReference] = useState(
+    party?.tax_exemption_reference ?? '',
+  );
+  const [termKind, setTermKind] = useState(party?.payment_term_kind ?? 'immediate');
+  const [termDays, setTermDays] = useState(String(party?.payment_term_days ?? 0));
+  const [creditLimit, setCreditLimit] = useState(party?.credit_limit ?? '');
   const [contactName, setContactName] = useState('');
-  const [notes, setNotes] = useState('');
+  const [notes, setNotes] = useState(party?.notes ?? '');
   const [error, setError] = useState<unknown>(null);
 
-  const create = useMutation({
-    mutationFn: () =>
-      api.parties.create({
-        name,
-        code: code || null,
-        party_type: partyType,
-        is_customer: isCustomer,
-        is_supplier: isSupplier,
-        is_affiliate: isAffiliate,
-        email: email || null,
-        telephone: telephone || null,
-        tax_identifier: taxIdentifier || null,
-        tax_treatment: taxTreatment,
-        tax_exemption_reference: exemptionReference || null,
-        payment_term_kind: termKind,
-        payment_term_days: Number(termDays) || 0,
-        credit_limit: creditLimit || null,
-        notes: notes || null,
-        contacts: contactName ? [{ name: contactName, is_primary: true }] : [],
-      }),
-    onSuccess: () => {
+  const fields = () => ({
+    name,
+    party_type: partyType,
+    is_customer: isCustomer,
+    is_supplier: isSupplier,
+    is_affiliate: isAffiliate,
+    email: email || null,
+    telephone: telephone || null,
+    address_line: addressLine || null,
+    city: city || null,
+    region: region || null,
+    digital_address: digitalAddress || null,
+    tax_identifier: taxIdentifier || null,
+    tax_treatment: taxTreatment,
+    tax_exemption_reference: exemptionReference || null,
+    payment_term_kind: termKind,
+    payment_term_days: termKind === 'immediate' ? 0 : Number(termDays) || 0,
+    credit_limit: creditLimit || null,
+    notes: notes || null,
+  });
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (!party) {
+        return api.parties.create({
+          ...fields(),
+          code: code || null,
+          contacts: contactName ? [{ name: contactName, is_primary: true }] : [],
+        });
+      }
+      const updated = await api.parties.amend(party.id, fields());
+      if (contactName.trim()) {
+        await api.parties.addContact(party.id, {
+          name: contactName.trim(),
+          is_primary: party.contacts.length === 0,
+        });
+        return api.parties.read(party.id);
+      }
+      return updated;
+    },
+    onSuccess: (saved) => {
       void client.invalidateQueries({ queryKey: ['parties'] });
-      toast.show('success', `${name.trim()} added.`);
-      onClose();
+      void client.invalidateQueries({ queryKey: ['credit', saved.id] });
+      toast.show('success', editing ? `${saved.name} updated.` : `${saved.name} added.`);
+      if (onSaved) onSaved(saved);
+      else onClose();
     },
     onError: setError,
   });
@@ -357,7 +439,7 @@ function PartyDialog({ role, onClose }: { role: Role; onClose: () => void }) {
 
   return (
     <Dialog
-      title={`New ${ROLE_NAME[role]}`}
+      title={party ? `Edit ${party.name}` : `New ${ROLE_NAME[role]}`}
       size="lg"
       onClose={onClose}
       footer={
@@ -367,11 +449,11 @@ function PartyDialog({ role, onClose }: { role: Role; onClose: () => void }) {
           </Button>
           <Button
             tone="primary"
-            busy={create.isPending}
+            busy={save.isPending}
             disabled={!ready}
-            onClick={() => create.mutate()}
+            onClick={() => save.mutate()}
           >
-            {`Add ${ROLE_NAME[role]}`}
+            {editing ? 'Save changes' : `Add ${ROLE_NAME[role]}`}
           </Button>
         </>
       }
@@ -409,12 +491,47 @@ function PartyDialog({ role, onClose }: { role: Role; onClose: () => void }) {
               />
             )}
           </Field>
+          <Field label="Address" optional full>
+            {(id) => (
+              <TextInput
+                id={id}
+                value={addressLine}
+                onChange={(event) => setAddressLine(event.target.value)}
+                placeholder="Street, building or P.O. Box"
+              />
+            )}
+          </Field>
+          <Field label="Town or city" optional>
+            {(id) => (
+              <TextInput id={id} value={city} onChange={(event) => setCity(event.target.value)} />
+            )}
+          </Field>
+          <Field label="Region" optional>
+            {(id) => (
+              <TextInput
+                id={id}
+                value={region}
+                onChange={(event) => setRegion(event.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="Digital address" optional>
+            {(id) => (
+              <TextInput
+                id={id}
+                value={digitalAddress}
+                onChange={(event) => setDigitalAddress(event.target.value.toUpperCase())}
+                placeholder="GA-123-4567"
+                spellCheck={false}
+              />
+            )}
+          </Field>
         </div>
 
         <Disclosure summary="More details" open={folded || undefined}>
           <div className="stack gap-4">
             <div className="form-grid form-grid--two">
-              <Field label="Contact person" optional>
+              <Field label={editing ? 'Add a contact person' : 'Contact person'} optional>
                 {(id) => (
                   <TextInput
                     id={id}
@@ -444,17 +561,24 @@ function PartyDialog({ role, onClose }: { role: Role; onClose: () => void }) {
                   />
                 )}
               </Field>
-              <Field label="Code" optional hint="Derived from the name when left blank." error={fieldError(error, 'code')}>
-                {(id, describedBy) => (
-                  <TextInput
-                    id={id}
-                    aria-describedby={describedBy}
-                    value={code}
-                    onChange={(event) => setCode(event.target.value.toUpperCase())}
-                    spellCheck={false}
-                  />
-                )}
-              </Field>
+              {editing ? null : (
+                <Field
+                  label="Code"
+                  optional
+                  hint="Derived from the name when left blank."
+                  error={fieldError(error, 'code')}
+                >
+                  {(id, describedBy) => (
+                    <TextInput
+                      id={id}
+                      aria-describedby={describedBy}
+                      value={code}
+                      onChange={(event) => setCode(event.target.value.toUpperCase())}
+                      spellCheck={false}
+                    />
+                  )}
+                </Field>
+              )}
             </div>
           <fieldset className="fieldset">
             <legend className="fieldset__legend">Type</legend>
@@ -583,12 +707,59 @@ function PartyDialog({ role, onClose }: { role: Role; onClose: () => void }) {
   );
 }
 
-function PartyDetail({ party, onClose }: { party: Party; onClose: () => void }) {
+function PartyDetail({
+  party,
+  onClose,
+  onEdit,
+}: {
+  party: Party;
+  onClose: () => void;
+  onEdit: () => void;
+}) {
   const client = useQueryClient();
   const toast = useToast();
   const currency = useCurrency();
+  const navigate = useNavigate();
   const { can } = useSession();
   const [holding, setHolding] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  /* Set when the service refused a deletion because records name the party. */
+  const [inUse, setInUse] = useState<string | null>(null);
+
+  const mayManage =
+    (party.is_customer && can('customer.manage')) ||
+    (party.is_supplier && can('supplier.manage')) ||
+    (party.is_affiliate && can('affiliate.manage'));
+
+  const remove = useMutation({
+    mutationFn: () => api.parties.remove(party.id),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['parties'] });
+      toast.show('success', `${party.name} deleted.`);
+      setDeleting(false);
+      onClose();
+    },
+    onError: (error) => {
+      if (error instanceof ServiceError && error.status === 409) {
+        setInUse(error.message);
+        return;
+      }
+      toast.show('error', describe(error).message);
+      setDeleting(false);
+    },
+  });
+
+  const setActive = useMutation({
+    mutationFn: (active: boolean) => api.parties.amend(party.id, { is_active: active }),
+    onSuccess: (updated) => {
+      void client.invalidateQueries({ queryKey: ['parties'] });
+      toast.show('success', updated.is_active ? `${party.name} restored.` : `${party.name} withdrawn.`);
+      setDeleting(false);
+      setInUse(null);
+      onClose();
+    },
+    onError: (error) => toast.show('error', describe(error).message),
+  });
 
   const credit = useQuery({
     queryKey: ['credit', party.id],
@@ -619,14 +790,40 @@ function PartyDetail({ party, onClose }: { party: Party; onClose: () => void }) 
         size="lg"
         onClose={onClose}
         footer={
-          party.is_customer && can('customer.manage') ? (
-            <Button
-              tone={party.credit_on_hold ? 'secondary' : 'destructive'}
-              onClick={() => setHolding(true)}
-            >
-              {party.credit_on_hold ? 'Release hold' : 'Place on hold'}
-            </Button>
-          ) : null
+          <>
+            {mayManage ? (
+              <Button tone="plain" onClick={() => setDeleting(true)}>
+                {party.is_active ? 'Delete' : 'Delete or restore'}
+              </Button>
+            ) : null}
+            {party.is_customer && can('customer.manage') ? (
+              <Button tone="plain" onClick={() => setHolding(true)}>
+                {party.credit_on_hold ? 'Release hold' : 'Place on hold'}
+              </Button>
+            ) : null}
+            <div className="grow" />
+            {party.is_supplier && can('purchase_order.manage') ? (
+              <Button
+                tone="secondary"
+                onClick={() => navigate(`/purchases?tab=orders&new=order&supplier=${party.id}`)}
+              >
+                New purchase order
+              </Button>
+            ) : null}
+            {party.is_customer && can('quotation.manage') ? (
+              <Button
+                tone="secondary"
+                onClick={() => navigate(`/sales?build=new&customer=${party.id}`)}
+              >
+                New quotation
+              </Button>
+            ) : null}
+            {mayManage ? (
+              <Button tone="primary" onClick={onEdit}>
+                Edit
+              </Button>
+            ) : null}
+          </>
         }
       >
         <div className="stack gap-5">
@@ -669,6 +866,10 @@ function PartyDetail({ party, onClose }: { party: Party; onClose: () => void }) 
             <dd>{party.email ?? <span className="muted">Not recorded</span>}</dd>
             <dt>Telephone</dt>
             <dd>{party.telephone ?? <span className="muted">Not recorded</span>}</dd>
+            <dt>Address</dt>
+            <dd>
+              {addressOf(party) ?? <span className="muted">Not recorded</span>}
+            </dd>
             <dt>Payment terms</dt>
             <dd>{party.payment_terms_label}</dd>
             <dt>Credit limit</dt>
@@ -678,6 +879,8 @@ function PartyDetail({ party, onClose }: { party: Party; onClose: () => void }) 
             <dt>Notes</dt>
             <dd>{party.notes ?? <span className="muted">None</span>}</dd>
           </dl>
+
+          <PartyRecords party={party} />
 
           <div className="stack gap-2">
             <SectionHeader title="Contacts" />
@@ -719,6 +922,73 @@ function PartyDetail({ party, onClose }: { party: Party; onClose: () => void }) 
         </div>
       </Dialog>
 
+      {deleting ? (
+        inUse ? (
+          <Dialog
+            title={`Withdraw ${party.name}`}
+            size="sm"
+            onClose={() => {
+              setDeleting(false);
+              setInUse(null);
+            }}
+            footer={
+              <>
+                <Button
+                  tone="plain"
+                  onClick={() => {
+                    setDeleting(false);
+                    setInUse(null);
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  tone="destructive"
+                  busy={setActive.isPending}
+                  onClick={() => setActive.mutate(false)}
+                >
+                  Withdraw
+                </Button>
+              </>
+            }
+          >
+            <p>{inUse}</p>
+          </Dialog>
+        ) : !party.is_active ? (
+          <Dialog
+            title={party.name}
+            size="sm"
+            onClose={() => setDeleting(false)}
+            footer={
+              <>
+                <Button tone="plain" onClick={() => remove.mutate()} busy={remove.isPending}>
+                  Delete
+                </Button>
+                <Button
+                  tone="primary"
+                  busy={setActive.isPending}
+                  onClick={() => setActive.mutate(true)}
+                >
+                  Restore
+                </Button>
+              </>
+            }
+          >
+            <p>Withdrawn.</p>
+          </Dialog>
+        ) : (
+          <ConfirmDialog
+            title={`Delete ${party.name}`}
+            record={`${party.code} — ${party.name}`}
+            consequence="This cannot be undone."
+            confirmLabel="Delete"
+            busy={remove.isPending}
+            onConfirm={() => remove.mutate()}
+            onClose={() => setDeleting(false)}
+          />
+        )
+      ) : null}
+
       {holding ? (
         <ConfirmDialog
           title={party.credit_on_hold ? 'Release credit hold' : 'Place account on hold'}
@@ -738,5 +1008,88 @@ function PartyDetail({ party, onClose }: { party: Party; onClose: () => void }) 
         />
       ) : null}
     </>
+  );
+}
+
+/** The party's address on one line, as far as it is recorded. */
+function addressOf(party: Party): string | null {
+  const place = [party.city, party.region].filter(Boolean).join(', ');
+  const parts = [party.address_line, place, party.digital_address].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** How many of a party's records are named before the rest are counted. */
+const NAMED = 6;
+
+function named(items: { id: string; label: string }[]) {
+  return items.slice(0, NAMED);
+}
+
+function more(count: number): string | null {
+  return count > NAMED ? ` and ${count - NAMED} more` : null;
+}
+
+/**
+ * What the business has done with this party, newest first, each opening its record:
+ * quotations, orders and invoices for a customer, purchase orders for a supplier.
+ */
+function PartyRecords({ party }: { party: Party }) {
+  const { can } = useSession();
+  const asCustomer = party.is_customer;
+  const quotations = useQuery({
+    queryKey: ['sales', 'quotations', 'for-customer', party.id],
+    queryFn: () => api.quotations.list({ customer_id: party.id, limit: 50 }),
+    enabled: asCustomer && can('quotation.view'),
+  });
+  const orders = useQuery({
+    queryKey: ['sales', 'orders', 'for-customer', party.id],
+    queryFn: () => api.orders.list(undefined, 50, party.id),
+    enabled: asCustomer && can('sales_order.view'),
+  });
+  const invoices = useQuery({
+    queryKey: ['receivables', 'invoices', 'for-customer', party.id],
+    queryFn: () => api.receivables.invoices({ customer_id: party.id }),
+    enabled: asCustomer && can('receivable.view'),
+  });
+  const purchases = useQuery({
+    queryKey: ['purchases', 'orders', 'for-supplier', party.id],
+    queryFn: () => api.purchases.orders({ supplier_id: party.id, limit: 50 }),
+    enabled: party.is_supplier && can('purchase_order.view'),
+  });
+
+  const quoted = (quotations.data?.items ?? []).map((item) => ({ id: item.id, label: item.number }));
+  const ordered = (orders.data ?? []).map((item) => ({ id: item.id, label: item.number }));
+  const billed = (invoices.data ?? []).map((item) => ({ id: item.id, label: item.number }));
+  const bought = (purchases.data ?? [])
+    .filter((item) => item.state !== 'cancelled')
+    .map((item) => ({ id: item.id, label: item.number ?? 'Draft' }));
+
+  const row = (
+    label: string,
+    kind: 'quotation' | 'order' | 'invoice' | 'purchaseOrder',
+    items: { id: string; label: string }[],
+    count: number,
+  ): [string, ReactNode] => [
+    label,
+    <>
+      <RecordLinks kind={kind} items={named(items)} empty="None yet" />
+      {more(count)}
+    </>,
+  ];
+
+  const rows = [
+    asCustomer && can('quotation.view') &&
+      row('Quotations', 'quotation', quoted, quotations.data?.total ?? quoted.length),
+    asCustomer && can('sales_order.view') && row('Orders', 'order', ordered, ordered.length),
+    asCustomer && can('receivable.view') && row('Invoices', 'invoice', billed, billed.length),
+    party.is_supplier && can('purchase_order.view') &&
+      row('Purchase orders', 'purchaseOrder', bought, bought.length),
+  ];
+  if (!rows.some(Boolean)) return null;
+  return (
+    <div className="stack gap-2">
+      <SectionHeader title="Records" />
+      <Related items={rows} />
+    </div>
   );
 }

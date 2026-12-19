@@ -58,14 +58,45 @@ before any business is chosen.
 - **Desktop.** Use "Add business" on the list of businesses. The new folder and
   database are made, the schema is brought to the current revision, and the setup wizard
   runs as on a new installation. A business added and never set up can be cancelled,
-  which removes its folder. A business that holds records is never removed from the
-  application.
+  which removes its folder.
 - **Network host.** Run `nickland-host business add`. It creates the database, owned by
   the schema owner, and gives the service role its rights. It then brings the schema to
   the current revision and lists the business. It prints a one-time setup code, and keeps
   only a digest of it. The running host serves the new business without a restart. A
   workstation cannot add a business on the host, because the host's service role cannot
   create databases, by design.
+
+### Deleting a business
+
+Any business can be deleted, the first one included. A deleted business is kept as its
+final backup, and nothing else of it remains.
+
+- **Desktop.** Only the business's own administrator can delete it, signed in to it,
+  from "Delete business" in its business settings. They type its name and their
+  password. A wrong password counts toward lockout, as at sign-in. The deletion is
+  recorded in the business's own audit trail and every session in it is ended. Then a
+  backup is taken and verified, and kept in `deleted-businesses/` in the data directory
+  with a note of the business, the time and who deleted it. Nothing is deleted unless
+  that backup verifies. The business is then taken off the list and its database,
+  attachments and backups are deleted. A file still held open is deleted at the next
+  start. Any other window showing the business returns to the list of businesses at its
+  next request.
+- **The first business.** Deleting it while others remain deletes its database,
+  attachments and backups from the data directory, and `businesses.json` records that it
+  is gone. Deleting the last business leaves a new, empty first business, so the window
+  opens on the setup wizard.
+- **Bringing one back.** "Restore a business" on the list of businesses offers each kept
+  final backup. A restored business comes back under a new key, with its own users and
+  records, and its users sign in again. The backup moves among the business's own
+  backups. A final backup stays in `deleted-businesses/` until its owner deletes the
+  file.
+- **Network host.** Workstations cannot delete or restore a business.
+  `nickland-host business remove KEY` asks for the business's name, takes and verifies
+  the final backup, and takes the business off the list. The running host closes the
+  business's database within seconds, and the command then drops it.
+  `nickland-host business restore ARCHIVE` restores a final backup into a new database
+  and lists the business again. The first business on a host is the database
+  `NICKLAND_DATABASE_URL` names, and is not removed by the command.
 
 ### Switching and windows
 
@@ -96,3 +127,5 @@ enforce PRD §10 scoping within it.
   `transfer` and `drill` act on the first business unless `--business` names another.
   If `pg_hba.conf` names each database, it needs lines for each new one, which
   `business add` prints.
+- A deleted business's final backup holds all its records and attachments, and stays on
+  the computer until its owner deletes the file.

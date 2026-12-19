@@ -20,7 +20,7 @@ import uvicorn
 
 from nickland.interface.application import build_runtime, create_application
 from nickland.interface.static import interface_root
-from nickland.platform.businesses import KEY_PATTERN
+from nickland.platform.businesses import KEY_PATTERN, BusinessRegistry
 from nickland.platform.config import DeploymentMode, Settings, get_settings
 from nickland.platform.logging import configure_logging, get_logger
 
@@ -113,13 +113,16 @@ def start_local_service(settings: Settings | None = None) -> LocalService:
     from nickland.persistence.schema import ensure_current
 
     resolved.ensure_directories()
-    engine = create_database_engine(resolved)
-    try:
-        before, after = ensure_current(resolved, engine)
-        if before != after:
-            logger.info("Database schema upgraded from %s to %s", before or "nothing", after)
-    finally:
-        engine.dispose()
+    # The first business may have been deleted while others remain: then there is no
+    # database of its own to prepare. Each other business is prepared when first opened.
+    if not BusinessRegistry(resolved).primary_removed:
+        engine = create_database_engine(resolved)
+        try:
+            before, after = ensure_current(resolved, engine)
+            if before != after:
+                logger.info("Database schema upgraded from %s to %s", before or "nothing", after)
+        finally:
+            engine.dispose()
 
     runtime = build_runtime(resolved, local_token=token)
     application = create_application(runtime=runtime, static_root=interface_root())

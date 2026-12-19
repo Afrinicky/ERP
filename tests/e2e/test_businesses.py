@@ -22,7 +22,7 @@ from nickland.platform.businesses import (
     setup_code_digest,
 )
 from nickland.platform.config import DeploymentMode, Settings
-from tests.e2e.conftest import API, LOCAL_TOKEN
+from tests.e2e.conftest import API, LOCAL_TOKEN, SETUP_PAYLOAD
 
 # Each added business is a SQLite file in its own folder, whatever the first one uses.
 sqlite_installation = pytest.mark.parametrize("engine_name", ["sqlite"], indirect=True)
@@ -276,6 +276,23 @@ class TestTheNetworkHost:
             assert client.post(f"{API}/businesses").status_code == 403
             assert client.delete(f"{API}/businesses/{PRIMARY_KEY}").status_code == 403
 
+    def test_businesses_are_deleted_and_restored_on_the_host_only(
+        self, host: tuple[TestClient, str]
+    ) -> None:
+        client, _ = host
+        with client:
+            made = client.post(
+                f"{API}/setup", json=SETUP_PAYLOAD, headers={BUSINESS_HEADER: PRIMARY_KEY}
+            )
+            assert made.status_code == 201, made.text
+            first = sign_in(client, PRIMARY_KEY, "proprietor")
+            response = client.post(f"{API}/business/deletion", json=FIRST_DELETION, headers=first)
+            assert response.status_code == 403
+            assert response.json()["error"]["code"] == "managed_on_host"
+            assert client.get(f"{API}/businesses/deleted").json() == []
+            restored = client.post(f"{API}/businesses/restore", json={"file": "any.zip"})
+            assert restored.status_code == 403
+
     def test_a_business_added_on_the_host_is_set_up_with_its_own_code(
         self, host: tuple[TestClient, str]
     ) -> None:
@@ -292,3 +309,225 @@ class TestTheNetworkHost:
                 f"{API}/setup", json={**SECOND, "setup_code": "abcd efgh jklm"}, headers=headers
             )
             assert right.status_code == 201, right.text
+
+
+HARBOUR_DELETION = {"password": "Provision9Admin", "confirm_name": "Harbour Hardware"}
+FIRST_DELETION = {"password": "Provision9Admin", "confirm_name": "Nicholas Nickland Enterprise"}
+
+
+def kept(settings: Settings) -> list[Path]:
+    return sorted((settings.data_directory / "deleted-businesses").glob("*.zip"))
+
+
+@sqlite_installation
+class TestDeletion:
+    def test_its_administrator_deletes_it_and_a_final_backup_is_kept(
+        self, two_businesses: tuple[TestClient, str], settings: Settings
+    ) -> None:
+        client, key = two_businesses
+        second = sign_in(client, key, "harbour")
+        response = client.post(f"{API}/business/deletion", json=HARBOUR_DELETION, headers=second)
+        assert response.status_code == 200, response.text
+        (archive,) = kept(settings)
+        assert response.json() == {"backup": archive.name}
+        assert archive.name.startswith("harbour-hardware-")
+        assert not (settings.data_directory / "businesses" / key).exists()
+        listed = client.get(f"{API}/businesses").json()["businesses"]
+        assert [item["key"] for item in listed] == [PRIMARY_KEY]
+        gone = client.get(f"{API}/session/current", headers=second)
+        assert gone.status_code == 404
+        assert gone.json()["error"]["code"] == "business_unknown"
+        (deleted,) = client.get(f"{API}/businesses/deleted").json()
+        assert deleted["name"] == "Harbour Hardware"
+        assert deleted["deleted_by"] == "H. Owner"
+        assert deleted["file"] == archive.name
+
+    def test_the_final_backup_records_its_own_deletion_and_ends_every_session(
+        self, two_businesses: tuple[TestClient, str], settings: Settings, tmp_path: Path
+    ) -> None:
+        import sqlite3
+        import zipfile
+
+        client, key = two_businesses
+        second = sign_in(client, key, "harbour")
+        client.post(f"{API}/business/deletion", json=HARBOUR_DELETION, headers=second)
+        (archive,) = kept(settings)
+        with zipfile.ZipFile(archive) as bundle:
+            assert "deleted.json" in bundle.namelist()
+            bundle.extract("database/nickland.db", tmp_path / "final")
+        database = sqlite3.connect(tmp_path / "final" / "database" / "nickland.db")
+        try:
+            actions = {row[0] for row in database.execute("SELECT action FROM audit_events")}
+            open_sessions = database.execute(
+                "SELECT COUNT(*) FROM sessions WHERE revoked_at IS NULL"
+            ).fetchone()[0]
+        finally:
+            database.close()
+        assert "business_deleted" in actions
+        assert open_sessions == 0
+
+    def test_the_name_must_be_typed_and_the_password_given(
+        self, two_businesses: tuple[TestClient, str], settings: Settings
+    ) -> None:
+        client, key = two_businesses
+        second = sign_in(client, key, "harbour")
+        for wrong, field in (
+            ({**HARBOUR_DELETION, "confirm_name": "harbour hardware"}, "confirm_name"),
+            ({**HARBOUR_DELETION, "password": "Not-The-Password-1"}, "password"),
+        ):
+            response = client.post(f"{API}/business/deletion", json=wrong, headers=second)
+            assert response.status_code == 422, response.text
+            assert response.json()["error"]["field"] == field
+        assert client.get(f"{API}/session/current", headers=second).status_code == 200
+        assert not kept(settings)
+
+    def test_nothing_is_deleted_when_the_final_backup_fails(
+        self,
+        two_businesses: tuple[TestClient, str],
+        settings: Settings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from nickland.application.services import retirement
+        from nickland.domain.errors import ConflictError
+
+        def refuse(*_: object, **__: object) -> Path:
+            raise ConflictError("The final backup did not verify, so nothing was deleted.")
+
+        monkeypatch.setattr(retirement, "take_final_backup", refuse)
+        client, key = two_businesses
+        second = sign_in(client, key, "harbour")
+        response = client.post(f"{API}/business/deletion", json=HARBOUR_DELETION, headers=second)
+        assert response.status_code == 409
+        assert (settings.data_directory / "businesses" / key / "nickland.db").is_file()
+        again = sign_in(client, key, "harbour")
+        actions = [
+            entry["action"] for entry in client.get(f"{API}/audit", headers=again).json()["items"]
+        ]
+        assert actions.index("business_deletion_failed") < actions.index("business_deleted")
+        assert not kept(settings)
+
+    def test_wrong_passwords_lock_the_account_as_at_sign_in(
+        self, two_businesses: tuple[TestClient, str], settings: Settings
+    ) -> None:
+        client, key = two_businesses
+        second = sign_in(client, key, "harbour")
+        wrong = {**HARBOUR_DELETION, "password": "Not-The-Password-1"}
+        for _ in range(settings.lockout_threshold):
+            client.post(f"{API}/business/deletion", json=wrong, headers=second)
+        refused = client.post(
+            f"{API}/session",
+            json={"username": "harbour", "password": "Provision9Admin"},
+            headers={BUSINESS_HEADER: key},
+        )
+        assert refused.status_code == 423
+
+    def test_only_an_administrator_may_delete_it(
+        self, two_businesses: tuple[TestClient, str], settings: Settings
+    ) -> None:
+        client, key = two_businesses
+        second = sign_in(client, key, "harbour")
+        made = client.post(
+            f"{API}/users",
+            json={
+                "username": "seller",
+                "full_name": "A. Seller",
+                "password": "Provision9Admin",
+                "role_codes": ["sales_person"],
+            },
+            headers=second,
+        )
+        assert made.status_code == 201, made.text
+        seller = sign_in(client, key, "seller")
+        attempt = {**HARBOUR_DELETION}
+        response = client.post(f"{API}/business/deletion", json=attempt, headers=seller)
+        assert response.status_code == 403
+        unsigned = client.post(
+            f"{API}/business/deletion", json=attempt, headers={BUSINESS_HEADER: key}
+        )
+        assert unsigned.status_code == 401
+        assert not kept(settings)
+
+    def test_the_first_business_can_be_deleted_and_the_others_carry_on(
+        self, two_businesses: tuple[TestClient, str], settings: Settings
+    ) -> None:
+        client, key = two_businesses
+        first = sign_in(client, PRIMARY_KEY, "proprietor")
+        second = sign_in(client, key, "harbour")
+        response = client.post(f"{API}/business/deletion", json=FIRST_DELETION, headers=first)
+        assert response.status_code == 200, response.text
+        listed = client.get(f"{API}/businesses").json()["businesses"]
+        assert [(item["key"], item["name"]) for item in listed] == [(key, "Harbour Hardware")]
+        assert not settings.attachment_directory.exists()
+        assert client.get(f"{API}/session/current", headers=second).status_code == 200
+        assert client.get(f"{API}/session/current", headers=first).status_code == 404
+        # With one business left, a request need not name it.
+        assert (
+            client.get(f"{API}/business", headers={SESSION_HEADER: second[SESSION_HEADER]}).json()[
+                "name"
+            ]
+            == "Harbour Hardware"
+        )
+
+    def test_deleting_the_last_business_leaves_a_new_one_to_set_up(
+        self, provisioned_client: TestClient, settings: Settings
+    ) -> None:
+        first = sign_in(provisioned_client, PRIMARY_KEY, "proprietor")
+        response = provisioned_client.post(
+            f"{API}/business/deletion", json=FIRST_DELETION, headers=first
+        )
+        assert response.status_code == 200, response.text
+        listed = provisioned_client.get(f"{API}/businesses").json()["businesses"]
+        assert [(item["key"], item["setup_required"]) for item in listed] == [(PRIMARY_KEY, True)]
+        assert provisioned_client.get(f"{API}/setup").json()["setup_required"] is True
+        assert len(kept(settings)) == 1
+
+
+@sqlite_installation
+class TestRestoringADeletedBusiness:
+    @pytest.fixture
+    def deleted(self, two_businesses: tuple[TestClient, str]) -> tuple[TestClient, str]:
+        client, key = two_businesses
+        second = sign_in(client, key, "harbour")
+        response = client.post(f"{API}/business/deletion", json=HARBOUR_DELETION, headers=second)
+        assert response.status_code == 200, response.text
+        return client, str(response.json()["backup"])
+
+    def test_it_comes_back_with_its_own_users_and_records(
+        self, deleted: tuple[TestClient, str], settings: Settings
+    ) -> None:
+        client, file = deleted
+        response = client.post(f"{API}/businesses/restore", json={"file": file})
+        assert response.status_code == 201, response.text
+        key = str(response.json()["key"])
+        listed = client.get(f"{API}/businesses").json()["businesses"]
+        assert (key, "Harbour Hardware") in [(item["key"], item["name"]) for item in listed]
+        restored = sign_in(client, key, "harbour")
+        assert client.get(f"{API}/business", headers=restored).json()["name"] == "Harbour Hardware"
+        assert client.get(f"{API}/businesses/deleted").json() == []
+        folder = settings.data_directory / "businesses" / key
+        assert (folder / "backups" / file).is_file()
+        trail = client.get(f"{API}/audit", headers=restored)
+        assert trail.status_code == 200, trail.text
+        assert {"business_deleted", "business_restored"} <= {
+            entry["action"] for entry in trail.json()["items"]
+        }
+
+    def test_only_a_kept_final_backup_can_be_restored(
+        self, deleted: tuple[TestClient, str], settings: Settings
+    ) -> None:
+        client, _ = deleted
+        for file in ("missing.zip", "../businesses.json", "../../test.db"):
+            response = client.post(f"{API}/businesses/restore", json={"file": file})
+            assert response.status_code == 404, file
+        listed = client.get(f"{API}/businesses").json()["businesses"]
+        assert [item["key"] for item in listed] == [PRIMARY_KEY]
+
+    def test_what_a_deletion_left_open_goes_at_the_next_start(
+        self, runtime: Runtime, settings: Settings
+    ) -> None:
+        stray = settings.data_directory / "businesses" / "0badf00d"
+        (stray / "attachments").mkdir(parents=True)
+        (stray / "nickland.db").write_bytes(b"held open when deleted")
+        with TestClient(create_application(runtime=runtime)):
+            pass
+        assert not stray.exists()

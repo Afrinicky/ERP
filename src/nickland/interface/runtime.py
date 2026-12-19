@@ -13,6 +13,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from nickland.domain.identity import LockoutPolicy, PasswordPolicy, SessionPolicy
+from nickland.platform.businesses import PRIMARY_KEY
 from nickland.platform.clock import Clock
 from nickland.platform.config import Settings
 
@@ -33,6 +34,8 @@ class Runtime:
     setup_code_digest: str | None = None
     """A business added to a LAN host with ``nickland-host business add`` is given its
     code by that command, which keeps only this digest of it."""
+    key: str = PRIMARY_KEY
+    """Which business on the installation this runtime serves."""
 
     @property
     def setup_code_required(self) -> bool:

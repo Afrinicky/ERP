@@ -32,6 +32,7 @@ import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { describe, fieldError } from '@/lib/errors';
 import { money } from '@/lib/format';
 import { useCurrency, useSession } from '@/lib/session';
+import { useDetourTarget, useResume } from '@/lib/detour';
 import { useInstruction } from '@/lib/view';
 
 import { Classification } from './Classification';
@@ -40,6 +41,8 @@ import {
   CLASS_LABEL,
   CLASS_TONE,
   ProductRecord,
+  type LinkDraft,
+  type RecordView,
   TRACKING_LABEL,
 } from './ProductRecord';
 
@@ -65,11 +68,29 @@ export function Products() {
     if (mayManage) setCreating(true);
   }, [asked, forget, mayManage]);
   const [opening, forgetOpening] = useInstruction('open');
+  const [openView, forgetOpenView] = useInstruction('view');
+  const [recordView, setRecordView] = useState<RecordView | undefined>(undefined);
   useEffect(() => {
     if (!opening) return;
     forgetOpening();
+    setRecordView((openView as RecordView | null) ?? undefined);
+    if (openView) forgetOpenView();
     void api.catalogue.read(opening).then(setSelected, () => undefined);
-  }, [opening, forgetOpening]);
+  }, [opening, forgetOpening, openView, forgetOpenView]);
+
+  /* Sent here from another form to add a product; saving goes back to it. */
+  const detour = useDetourTarget('product');
+
+  /* Back from adding a supplier while linking one: reopen the link as it was left. */
+  const [linking, setLinking] = useState<LinkDraft | null>(null);
+  useResume<LinkDraft>((state, slot, created) => {
+    if (slot !== 'product-supplier') return;
+    setLinking({
+      ...state,
+      supplier: created ? { id: created.id, name: created.name } : state.supplier,
+    });
+    setRecordView('suppliers');
+  });
   const limit = 50;
 
   const units = useQuery({ queryKey: ['units'], queryFn: () => api.catalogue.units() });
@@ -290,7 +311,16 @@ export function Products() {
           <ProductDialog
             units={units.data ?? []}
             categories={categories.data ?? []}
-            onClose={() => setCreating(false)}
+            initialName={detour?.record.name}
+            initialClass={detour?.record.preset.item_class as Product['item_class'] | undefined}
+            onClose={() => {
+              setCreating(false);
+              detour?.back();
+            }}
+            onSaved={(product) => {
+              setCreating(false);
+              if (detour) detour.finish({ id: product.id, name: product.name });
+            }}
           />
         ) : null}
 
@@ -299,7 +329,14 @@ export function Products() {
             product={selected}
             units={units.data ?? []}
             categories={categories.data ?? []}
-            onClose={() => setSelected(null)}
+            initialView={recordView}
+            linking={linking}
+            onLinked={() => setLinking(null)}
+            onClose={() => {
+              setSelected(null);
+              setLinking(null);
+              setRecordView(undefined);
+            }}
             onAddStock={(product) => {
               setSelected(null);
               navigate(`/inventory?record=${encodeURIComponent(product.sku)}`);
@@ -316,21 +353,27 @@ export function Products() {
 function ProductDialog({
   units,
   categories,
+  initialName,
+  initialClass,
   onClose,
+  onSaved,
 }: {
   units: Unit[];
   categories: Category[];
+  initialName?: string;
+  initialClass?: Product['item_class'];
   onClose: () => void;
+  onSaved?: (product: Product) => void;
 }) {
   const client = useQueryClient();
   const toast = useToast();
   const each = units.find((unit) => unit.code === 'ea') ?? units[0];
 
-  const [name, setName] = useState('');
+  const [name, setName] = useState(initialName ?? '');
   /* The SKU follows the name until it is typed over. */
   const [typedSku, setTypedSku] = useState<string | null>(null);
   const sku = typedSku ?? suggestSku(name);
-  const [itemClass, setItemClass] = useState<Product['item_class']>('stocked');
+  const [itemClass, setItemClass] = useState<Product['item_class']>(initialClass ?? 'stocked');
   /* The units may still be loading when the form opens: fall back to the default once they arrive. */
   const [chosenUnit, setStockUnit] = useState('');
   const stockUnit = chosenUnit || each?.id || '';
@@ -363,10 +406,11 @@ function ProductDialog({
         requires_expiry: holdsStock && requiresExpiry,
         barcodes: barcode ? [{ value: barcode, kind: barcodeKind }] : [],
       }),
-    onSuccess: () => {
+    onSuccess: (product) => {
       void client.invalidateQueries({ queryKey: ['products'] });
       toast.show('success', `${name.trim()} added.`);
-      onClose();
+      if (onSaved) onSaved(product);
+      else onClose();
     },
     onError: setError,
   });

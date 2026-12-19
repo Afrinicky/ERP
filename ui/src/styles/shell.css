@@ -812,6 +812,38 @@ a.breadcrumb__link:hover {
   list-style: none;
 }
 
+.deleted-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.deleted-list__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-top: var(--border-hairline) solid var(--colour-border-subtle);
+}
+
+.deleted-list__item:first-child {
+  border-top: 0;
+}
+
+.deleted-list__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.deleted-list__name {
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .business-list__alert {
   padding: var(--space-4) var(--space-4) var(--space-2);
 }
@@ -1247,4 +1279,50 @@ a.breadcrumb__link:hover {
   .header__identity-body {
     display: none;
   }
+}
+
+/* ================================================================ detour bar */
+
+.detour-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--layout-gutter);
+  background: var(--colour-accent-primary-surface);
+  border-bottom: var(--border-hairline) solid var(--colour-accent-primary-border);
+  font-size: var(--size-sm);
+  flex: 0 0 auto;
+}
+
+.detour-bar__text strong {
+  font-weight: 600;
+}
+
+.detour-bar__back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-hairline) solid var(--colour-border-default);
+  border-radius: var(--radius-md);
+  background: var(--colour-surface-raised);
+  color: var(--colour-text-primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.detour-bar__back:hover {
+  background: var(--colour-surface-sunken);
+}
+
+.detour-bar__back:focus-visible {
+  outline: 2px solid var(--colour-focus-ring);
+  outline-offset: 2px;
+}
+
+.detour-bar__back svg {
+  width: 16px;
+  height: 16px;
 }

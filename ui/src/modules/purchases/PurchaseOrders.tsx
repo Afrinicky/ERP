@@ -4,6 +4,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -17,11 +18,13 @@ import {
   Alert,
   Button,
   Card,
+  ConfirmDialog,
   Details,
   Dialog,
   EmptyState,
   Field,
   RadioGroup,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
@@ -30,11 +33,13 @@ import {
   TextInput,
   useToast,
 } from "@/components/primitives";
-import { ProductFinder } from "@/components/finders";
+import { PartyFinder, ProductFinder } from "@/components/finders";
+import { useDetour, useResume } from "@/lib/detour";
+import { liveParameters, useInstruction } from "@/lib/view";
+import { RecordLink, Related } from "@/components/links";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
-import { useCurrency } from "@/lib/session";
-import { useInstruction } from "@/lib/view";
+import { useCurrency, useSession } from "@/lib/session";
 
 type Tone = "neutral" | "info" | "ok" | "warning" | "error";
 
@@ -64,16 +69,61 @@ export function PurchaseOrders({
   const toast = useToast();
   const [state, setState] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
-  const [raising, setRaising] = useState(false);
-  const [asked, forget] = useInstruction("new");
+  const [raising, setRaising] = useState<RaiseState | null>(null);
+  const [parameters, setParameters] = useSearchParams();
+  const asked = parameters.get("new");
+  const forSupplier = parameters.get("supplier");
   const [cancelling, setCancelling] = useState<PurchaseOrder | null>(null);
+  const [removing, setRemoving] = useState<PurchaseOrder | null>(null);
 
-  /* The "New" menu opens the form straight away. */
+  /* The "New" menu opens the form straight away; a supplier's page names the supplier. */
   useEffect(() => {
     if (asked !== "order") return;
-    forget();
-    if (canManage) setRaising(true);
-  }, [asked, forget, canManage]);
+    /* Both are cleared in one change, so the instruction is not read twice. */
+    setParameters(
+      () => {
+        const changed = liveParameters();
+        changed.delete("new");
+        changed.delete("supplier");
+        return changed;
+      },
+      { replace: true },
+    );
+    if (!canManage) return;
+    if (!forSupplier) {
+      setRaising(blankRaise());
+      return;
+    }
+    void api.parties.read(forSupplier).then(
+      (party) => setRaising({ ...blankRaise(), supplier: { id: party.id, name: party.name } }),
+      () => setRaising(blankRaise()),
+    );
+  }, [asked, forSupplier, setParameters, canManage]);
+
+  /* Back from adding a supplier or a product: the form as it was, with the new record in it. */
+  useResume<RaiseState>((saved, slot, created) => {
+    if (created && slot === "supplier") {
+      setRaising({ ...saved, supplier: created });
+      return;
+    }
+    if (created && slot.startsWith("product:")) {
+      const index = Number(slot.split(":")[1]);
+      void api.catalogue.read(created.id).then(
+        (product) =>
+          setRaising({
+            ...saved,
+            lines: saved.lines.map((line, position) =>
+              position === index
+                ? { ...line, product_id: product.id, description: product.name }
+                : line,
+            ),
+          }),
+        () => setRaising(saved),
+      );
+      return;
+    }
+    setRaising(saved);
+  });
 
   const orders = useQuery({
     queryKey: ["purchases", "orders", state],
@@ -81,12 +131,15 @@ export function PurchaseOrders({
   });
 
   const act = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: "approve" | "issue" | "close" }) =>
-      action === "approve"
-        ? api.purchases.approve(id)
-        : action === "issue"
-          ? api.purchases.issue(id)
-          : api.purchases.close(id),
+    mutationFn: async ({ id, action }: { id: string; action: "approve" | "issue" | "close" }) => {
+      if (action === "approve") return api.purchases.approve(id);
+      if (action === "close") return api.purchases.close(id);
+      const issued = await api.purchases.issue(id);
+      await openPurchaseOrder(issued.id).catch((error: unknown) =>
+        toast.show("error", describe(error).message),
+      );
+      return issued;
+    },
     onSuccess: (updated) => {
       toast.show("success", `${updated.number ?? "The order"} is now ${humanise(updated.state)}.`);
       void client.invalidateQueries({ queryKey: ["purchases"] });
@@ -95,10 +148,41 @@ export function PurchaseOrders({
     onError: (error) => toast.show("error", describe(error).message),
   });
 
-  const open = (orders.data ?? []).find((item) => item.id === openId) ?? null;
+  /* An order never sent to the supplier leaves no trace but the audit trail. */
+  const remove = useMutation({
+    mutationFn: (order: PurchaseOrder) => api.purchases.removeOrder(order.id),
+    onSuccess: (_, order) => {
+      toast.show("success", `Draft for ${order.supplier_name ?? "the supplier"} deleted.`);
+      setRemoving(null);
+      if (openId === order.id) setOpenId(null);
+      void client.invalidateQueries({ queryKey: ["purchases"] });
+      void client.invalidateQueries({ queryKey: ["sales"] });
+    },
+    onError: (error) => {
+      setRemoving(null);
+      toast.show("error", describe(error).message);
+    },
+  });
+
+  /* ?open=<id> arrives from a record that names this purchase order: show it. */
+  const [opening, forgetOpening] = useInstruction("open");
+  useEffect(() => {
+    if (!opening) return;
+    forgetOpening();
+    setOpenId(opening);
+  }, [opening, forgetOpening]);
+  const inList = (orders.data ?? []).find((item) => item.id === openId) ?? null;
+  const single = useQuery({
+    queryKey: ["purchases", "orders", "one", openId],
+    queryFn: () => api.purchases.order(openId!),
+    enabled: openId !== null && orders.isSuccess && inList === null,
+  });
+  const open = inList ?? (single.data?.id === openId ? single.data : null) ?? null;
 
   return (
     <div className="stack gap-5">
+      {/* The order opened sits above the list, as an order does in Sales. */}
+      {open ? <OrderLines order={open} /> : null}
       <Card
         title={`${orders.data?.length ?? 0} purchase orders`}
         actions={
@@ -118,7 +202,7 @@ export function PurchaseOrders({
               <option value="cancelled">Cancelled</option>
             </Select>
             {canManage ? (
-              <Button tone="primary" onClick={() => setRaising(true)}>
+              <Button tone="primary" onClick={() => setRaising(blankRaise())}>
                 New purchase order
               </Button>
             ) : null}
@@ -135,7 +219,7 @@ export function PurchaseOrders({
             title="No purchase orders yet"
             action={
               canManage ? (
-                <Button tone="primary" onClick={() => setRaising(true)}>
+                <Button tone="primary" onClick={() => setRaising(blankRaise())}>
                   New purchase order
                 </Button>
               ) : null
@@ -162,9 +246,19 @@ export function PurchaseOrders({
                 {(orders.data ?? []).map((item) => (
                   <tr key={item.id} className={item.id === openId ? "table__row--on" : undefined}>
                     <td className="numeric">{item.number ?? <span className="caption">Draft</span>}</td>
-                    <td>{item.supplier_name ?? "—"}</td>
+                    <td>
+                      <RecordLink kind="party" id={item.supplier_fk}>
+                        {item.supplier_name ?? "—"}
+                      </RecordLink>
+                    </td>
                     <td className="caption">
-                      {item.sales_order_number ?? humanise(item.purpose)}
+                      {item.sales_order_fk ? (
+                        <RecordLink kind="order" id={item.sales_order_fk}>
+                          {item.sales_order_number ?? "Order"}
+                        </RecordLink>
+                      ) : (
+                        humanise(item.purpose)
+                      )}
                     </td>
                     <td>{formatDate(item.ordered_on)}</td>
                     <td>{item.expected_on ? formatDate(item.expected_on) : "—"}</td>
@@ -196,20 +290,6 @@ export function PurchaseOrders({
                           Receive
                         </Button>
                       ) : null}
-                      {canManage && item.state === "partially_received" ? (
-                        <Button
-                          tone="plain"
-                          size="compact"
-                          onClick={() => act.mutate({ id: item.id, action: "close" })}
-                        >
-                          Close short
-                        </Button>
-                      ) : null}
-                      {canManage && ["draft", "approved", "issued"].includes(item.state) ? (
-                        <Button tone="plain" size="compact" onClick={() => setCancelling(item)}>
-                          Cancel
-                        </Button>
-                      ) : null}
                       <Button
                         tone="plain"
                         size="compact"
@@ -217,6 +297,36 @@ export function PurchaseOrders({
                       >
                         {item.id === openId ? "Close" : "Open"}
                       </Button>
+                      <RowMenu
+                        label={`More for ${item.number ?? "draft purchase order"}`}
+                        items={[
+                          item.number !== null &&
+                            !["draft", "approved", "cancelled"].includes(item.state) && {
+                              label: "Purchase order PDF",
+                              onSelect: () =>
+                                void openPurchaseOrder(item.id).catch((error: unknown) =>
+                                  toast.show("error", describe(error).message),
+                                ),
+                            },
+                          canManage &&
+                            item.state === "partially_received" && {
+                              label: "Close short",
+                              onSelect: () => act.mutate({ id: item.id, action: "close" }),
+                            },
+                          canManage &&
+                            UNSENT.includes(item.state) && {
+                              label: "Delete",
+                              tone: "danger",
+                              onSelect: () => setRemoving(item),
+                            },
+                          canManage &&
+                            item.state === "issued" && {
+                              label: "Cancel order",
+                              tone: "danger",
+                              onSelect: () => setCancelling(item),
+                            },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -226,25 +336,52 @@ export function PurchaseOrders({
         )}
       </Card>
 
-      {open ? <OrderLines order={open} /> : null}
-      {raising ? <RaiseDialog onClose={() => setRaising(false)} /> : null}
+      {raising ? <RaiseDialog restored={raising} onClose={() => setRaising(null)} /> : null}
       {cancelling ? (
         <CancelDialog order={cancelling} onClose={() => setCancelling(null)} />
+      ) : null}
+      {removing ? (
+        <ConfirmDialog
+          title="Delete purchase order"
+          record={`Draft for ${removing.supplier_name ?? "supplier"} · ${money(removing.total, currency)}`}
+          consequence="This cannot be undone."
+          confirmLabel="Delete"
+          busy={remove.isPending}
+          onConfirm={() => remove.mutate(removing)}
+          onClose={() => setRemoving(null)}
+        />
       ) : null}
     </div>
   );
 }
 
+/** Never sent to the supplier: still the business's own to change or throw away. */
+const UNSENT = ["draft", "approved"];
+
 function OrderLines({ order }: { order: PurchaseOrder }) {
   const currency = useCurrency();
   return (
-    <Card
-      title={order.number ?? "Draft purchase order"}
-      subtitle={`${order.supplier_name ?? "Supplier"} · ${order.currency_code}${
-        order.supplier_reference ? ` · their ref ${order.supplier_reference}` : ""
-      }`}
-      flush
-    >
+    <Card title={order.number ?? "Draft purchase order"} flush>
+      <div className="card__related">
+        <Related
+          items={[
+            [
+              "Supplier",
+              <RecordLink kind="party" id={order.supplier_fk}>
+                {order.supplier_name ?? "Supplier"}
+              </RecordLink>,
+            ],
+            order.sales_order_fk !== null && [
+              "For order",
+              <RecordLink kind="order" id={order.sales_order_fk}>
+                {order.sales_order_number ?? "Order"}
+              </RecordLink>,
+            ],
+            ["Currency", order.currency_code],
+            order.supplier_reference !== null && ["Their reference", order.supplier_reference],
+          ]}
+        />
+      </div>
       <div className="table-frame">
         <table className="table table--compact">
           <thead>
@@ -297,25 +434,76 @@ function OrderLines({ order }: { order: PurchaseOrder }) {
  * Raising an order: from a sales order's chosen sources, one draft per supplier, or
  * typed for replenishment.
  */
-function RaiseDialog({ onClose }: { onClose: () => void }) {
+/** Put an issued purchase order on paper and open it, to send to the supplier. */
+export async function openPurchaseOrder(orderId: string): Promise<void> {
+  const issued = await api.documents.issue({
+    type_code: "purchase_order",
+    source_type: "purchase_order",
+    source_id: orderId,
+  });
+  const url = await api.documents.file(issued.id);
+  window.open(url, "_blank", "noreferrer");
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/** What a purchase order for stock holds while it is being written. */
+export interface RaiseState {
+  supplier: { id: string; name: string } | null;
+  lines: PurchaseLineInput[];
+  notes: string;
+}
+
+const RAISE_ORIGIN = "/purchases?tab=orders";
+
+export function blankRaise(): RaiseState {
+  return { supplier: null, lines: [{ description: "", quantity: "1", unit_cost: "0" }], notes: "" };
+}
+
+export function RaiseDialog({
+  onClose,
+  presetSalesOrderId,
+  restored,
+  onRaised,
+}: {
+  onClose: () => void;
+  /** Buying for this customer order: the order is chosen and the suggestions shown. */
+  presetSalesOrderId?: string;
+  /** Buying for stock, as it was left: on coming back from adding a supplier or product. */
+  restored?: RaiseState;
+  onRaised?: (orders: PurchaseOrder[]) => void;
+}) {
+  const detour = useDetour();
   const client = useQueryClient();
   const toast = useToast();
   const currency = useCurrency();
-  const [chosenMode, setMode] = useState<"order" | "replenishment" | null>(null);
-  const [salesOrderId, setSalesOrderId] = useState("");
-  const [supplierId, setSupplierId] = useState("");
-  const [lines, setLines] = useState<PurchaseLineInput[]>([
-    { description: "", quantity: "1", unit_cost: "0" },
-  ]);
-  const [notes, setNotes] = useState("");
+  const { can } = useSession();
+  const mayIssue = can("purchase_order.approve");
+  const resumed = restored && (restored.supplier !== null || restored.lines.some((line) => line.description));
+  const [chosenMode, setMode] = useState<"order" | "replenishment" | null>(
+    presetSalesOrderId ? "order" : resumed ? "replenishment" : null,
+  );
+  const [salesOrderId, setSalesOrderId] = useState(presetSalesOrderId ?? "");
+  const start = restored ?? blankRaise();
+  const [supplier, setSupplier] = useState(start.supplier);
+  const [lines, setLines] = useState<PurchaseLineInput[]>(start.lines);
+  const [notes, setNotes] = useState(start.notes);
+  const supplierId = supplier?.id ?? "";
+
+  /* Leave to add a supplier or a product, and come back to this form as it was. */
+  const away = (kind: "supplier" | "product", slot: string, typed: string) =>
+    detour<RaiseState>({
+      kind,
+      slot,
+      from: "New purchase order",
+      name: typed,
+      state: { supplier, lines, notes },
+      origin: RAISE_ORIGIN,
+      preset: kind === "product" ? { item_class: "stocked" } : undefined,
+    });
 
   const salesOrders = useQuery({
     queryKey: ["sales", "orders", "for-purchasing"],
     queryFn: () => api.orders.list(undefined, 100),
-  });
-  const suppliers = useQuery({
-    queryKey: ["parties", "suppliers"],
-    queryFn: () => api.parties.search({ kind: "supplier", limit: 200 }),
   });
   /* With no customer order to buy for, buying for stock is the only sensible start. */
   const pending = (salesOrders.data ?? []).filter(
@@ -330,7 +518,46 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
   });
 
   const raise = useMutation({
-    mutationFn: async (payloads: SuggestedOrder[] | null) => {
+    mutationFn: async ({
+      payloads,
+      send,
+    }: {
+      payloads: SuggestedOrder[] | null;
+      send: boolean;
+    }) => {
+      const drafts = await raiseDrafts(payloads);
+      if (!send) return drafts;
+      // Approved, numbered and put on paper in one step, for whoever may approve.
+      const sent: PurchaseOrder[] = [];
+      for (const draft of drafts) {
+        await api.purchases.approve(draft.id);
+        const issued = await api.purchases.issue(draft.id);
+        sent.push(issued);
+        // The order stands once issued; a page that fails to open is printed again later.
+        await openPurchaseOrder(issued.id).catch((error: unknown) =>
+          toast.show("error", describe(error).message),
+        );
+      }
+      return sent;
+    },
+    onSuccess: (raised) => {
+      const numbers = raised.map((order) => order.number).filter(Boolean);
+      toast.show(
+        "success",
+        numbers.length > 0
+          ? `${numbers.join(", ")} issued.`
+          : raised.length === 1
+            ? "Purchase order saved as a draft."
+            : `${raised.length} draft purchase orders saved, one per supplier.`,
+      );
+      void client.invalidateQueries({ queryKey: ["purchases"] });
+      void client.invalidateQueries({ queryKey: ["sales"] });
+      onRaised?.(raised);
+      onClose();
+    },
+  });
+
+  const raiseDrafts = async (payloads: SuggestedOrder[] | null) => {
       if (payloads) {
         const raised: PurchaseOrder[] = [];
         for (const suggestion of payloads) {
@@ -356,18 +583,7 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
           notes: notes || null,
         }),
       ];
-    },
-    onSuccess: (raised) => {
-      toast.show(
-        "success",
-        raised.length === 1
-          ? "Purchase order created as a draft."
-          : `${raised.length} draft purchase orders created, one per supplier.`,
-      );
-      void client.invalidateQueries({ queryKey: ["purchases"] });
-      onClose();
-    },
-  });
+  };
 
   const amend = (index: number, patch: Partial<PurchaseLineInput>) =>
     setLines((rows) => rows.map((row, position) => (position === index ? { ...row, ...patch } : row)));
@@ -389,14 +605,33 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
             Cancel
           </Button>
           <Button
-            onClick={() => raise.mutate(mode === "order" ? (suggestions.data ?? []) : null)}
-            busy={raise.isPending}
-            disabled={!ready}
+            tone={mayIssue ? "secondary" : "primary"}
+            onClick={() =>
+              raise.mutate({
+                payloads: mode === "order" ? (suggestions.data ?? []) : null,
+                send: false,
+              })
+            }
+            busy={raise.isPending && raise.variables?.send === false}
+            disabled={!ready || raise.isPending}
           >
-            {mode === "order" && (suggestions.data ?? []).length > 1
-              ? `Create ${suggestions.data?.length} drafts`
-              : "Create draft"}
+            Save draft
           </Button>
+          {mayIssue ? (
+            <Button
+              tone="primary"
+              onClick={() =>
+                raise.mutate({
+                  payloads: mode === "order" ? (suggestions.data ?? []) : null,
+                  send: true,
+                })
+              }
+              busy={raise.isPending && raise.variables?.send === true}
+              disabled={!ready || raise.isPending}
+            >
+              Issue to supplier
+            </Button>
+          ) : null}
         </>
       }
     >
@@ -425,7 +660,7 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
                   <option value="">Choose an order</option>
                   {openOrders.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.number} · {item.customer_name ?? "Customer"} · {humanise(item.state)}
+                      {item.number} · {item.customer_name ?? "Customer"}
                     </option>
                   ))}
                 </Select>
@@ -462,22 +697,14 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
           </>
         ) : (
           <>
-            <Field label="Supplier" required>
-              {(id) => (
-                <Select
-                  id={id}
-                  value={supplierId}
-                  onChange={(event) => setSupplierId(event.target.value)}
-                >
-                  <option value="">Choose a supplier</option>
-                  {(suppliers.data?.items ?? []).map((party) => (
-                    <option key={party.id} value={party.id}>
-                      {party.name}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
+            <PartyFinder
+              label="Supplier"
+              kind="supplier"
+              selected={supplier}
+              onSelect={(party) => setSupplier(party ? { id: party.id, name: party.name } : null)}
+              onCreate={(typed) => away("supplier", "supplier", typed)}
+              autoFocus={!supplier}
+            />
             <p className="caption caption--strong">Items</p>
             {lines.map((line, index) => (
               <div className="form-grid" key={index}>
@@ -488,6 +715,7 @@ function RaiseDialog({ onClose }: { onClose: () => void }) {
                       onSelect={(product) =>
                         amend(index, { product_id: product.id, description: product.name })
                       }
+                      onCreate={(typed) => away("product", `product:${index}`, typed)}
                     />
                   )}
                 </Field>

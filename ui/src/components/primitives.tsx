@@ -367,10 +367,13 @@ export function Alert({
   tone,
   title,
   children,
+  actions,
 }: {
   tone: 'error' | 'warning' | 'info' | 'success';
   title?: string;
   children?: ReactNode;
+  /** Buttons for what follows, at the end of the alert. */
+  actions?: ReactNode;
 }) {
   return (
     <div className={`alert alert--${tone}`} role={tone === 'error' ? 'alert' : 'status'}>
@@ -378,6 +381,7 @@ export function Alert({
         {title ? <span className="alert__title">{title}</span> : null}
         {children ? <span className="alert__detail">{children}</span> : null}
       </div>
+      {actions ? <div className="alert__actions">{actions}</div> : null}
     </div>
   );
 }
@@ -632,6 +636,129 @@ export function ConfirmDialog({
   );
 }
 
+/* ------------------------------------------------------------------ Row menu */
+
+export interface RowMenuItem {
+  label: string;
+  onSelect: () => void;
+  tone?: 'danger';
+}
+
+/**
+ * The less frequent actions on a row, behind one "More" button. The panel is fixed to
+ * the viewport, so a scrolling table does not clip it.
+ */
+export function RowMenu({ label, items }: { label: string; items: (RowMenuItem | null | false)[] }) {
+  const shown = items.filter((item): item is RowMenuItem => Boolean(item));
+  const [place, setPlace] = useState<{ top: number; right: number; up: boolean } | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!place) return;
+    const close = (event: Event) => {
+      if (
+        panel.current?.contains(event.target as Node) ||
+        trigger.current?.contains(event.target as Node)
+      )
+        return;
+      setPlace(null);
+    };
+    const away = () => setPlace(null);
+    document.addEventListener('mousedown', close);
+    window.addEventListener('scroll', away, true);
+    window.addEventListener('resize', away);
+    panel.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    return () => {
+      document.removeEventListener('mousedown', close);
+      window.removeEventListener('scroll', away, true);
+      window.removeEventListener('resize', away);
+    };
+  }, [place]);
+
+  if (shown.length === 0) return null;
+
+  const toggle = () => {
+    if (place) {
+      setPlace(null);
+      return;
+    }
+    const box = trigger.current!.getBoundingClientRect();
+    const up = box.bottom + 48 * shown.length + 24 > window.innerHeight;
+    setPlace({
+      top: up ? box.top - 4 : box.bottom + 4,
+      right: window.innerWidth - box.right,
+      up,
+    });
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const entries = Array.from(
+      panel.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [],
+    );
+    const index = entries.indexOf(document.activeElement as HTMLElement);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setPlace(null);
+      trigger.current?.focus();
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      entries[(index + 1) % entries.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      entries[(index - 1 + entries.length) % entries.length]?.focus();
+    } else if (event.key === 'Tab') {
+      setPlace(null);
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        ref={trigger}
+        className="icon-button"
+        aria-label={label}
+        title="More"
+        aria-haspopup="menu"
+        aria-expanded={Boolean(place)}
+        onClick={toggle}
+      >
+        <Icons.more />
+      </button>
+      {place ? (
+        <div
+          ref={panel}
+          role="menu"
+          aria-label={label}
+          className="row-menu"
+          onKeyDown={onKeyDown}
+          style={{
+            top: place.top,
+            right: place.right,
+            transform: place.up ? 'translateY(-100%)' : undefined,
+          }}
+        >
+          {shown.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              className={`row-menu__item${item.tone === 'danger' ? ' row-menu__item--danger' : ''}`}
+              onClick={() => {
+                setPlace(null);
+                item.onSelect();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 /* ------------------------------------------------------------------ Toast */
 
 interface ToastEntry {
@@ -803,6 +930,29 @@ export function PickerOption({
         {unavailable ? <em className="picker__unavailable"> ({unavailable})</em> : null}
       </span>
       {secondary ? <span className="picker__secondary">{secondary}</span> : null}
+    </button>
+  );
+}
+
+/**
+ * The last entry of a picker: an action rather than a match, such as adding the
+ * customer that was searched for and not found.
+ */
+export function PickerAction({ label, onSelect }: { label: string; onSelect: () => void }) {
+  return (
+    <button
+      type="button"
+      role="option"
+      aria-selected={false}
+      className="picker__option picker__option--action"
+      onClick={onSelect}
+    >
+      <span className="picker__label">
+        <span className="picker__plus" aria-hidden="true">
+          +
+        </span>
+        {label}
+      </span>
     </button>
   );
 }

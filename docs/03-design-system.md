@@ -312,7 +312,10 @@ each with its own accent; the window title and the sign-in lockup carry the chos
 business's name. **Switch business**, in the account menu and under the sign-in form,
 returns to the list without signing out. Where the installation allows adding, the list
 ends in **Add business**, and the account menu offers **Add a business** while there is
-only one.
+only one. **Restore a business** appears beside it while a deleted business's final
+backup is kept. A business's administrator deletes it from **Delete business**, the last
+panel of its business settings: a dialog asks for the business's name, typed out, and the
+administrator's password, and the button stays disabled until both are given.
 
 ### Forms
 

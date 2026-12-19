@@ -12,7 +12,13 @@ import { useQuery } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
 import type { Party, Product } from '@/api/types';
-import { Field, PickerList, PickerOption, SearchField } from '@/components/primitives';
+import {
+  Field,
+  PickerAction,
+  PickerList,
+  PickerOption,
+  SearchField,
+} from '@/components/primitives';
 
 /** How long a keystroke waits before it becomes a request. */
 const SETTLE_MS = 200;
@@ -53,16 +59,20 @@ export function PartyFinder({
   error,
   hint,
   autoFocus,
+  onCreate,
 }: {
   label: string;
   /** customer, supplier, affiliate — whichever role the party must hold. */
   kind: 'customer' | 'supplier' | 'affiliate';
-  selected: Party | null;
+  /** The chosen party; only its name is shown, so a remembered choice needs no fetch. */
+  selected: { name: string } | null;
   onSelect: (party: Party | null) => void;
   required?: boolean;
   error?: string | null;
   hint?: string;
   autoFocus?: boolean;
+  /** Offer to add the one searched for, with what was typed. */
+  onCreate?: (typed: string) => void;
 }) {
   const [term, setTerm] = useState('');
   const [open, setOpen] = useState(false);
@@ -118,7 +128,7 @@ export function PartyFinder({
               empty={
                 results.isPending
                   ? 'Searching…'
-                  : (results.data?.items.length ?? 0) === 0
+                  : (results.data?.items.length ?? 0) === 0 && !onCreate
                     ? term
                       ? `No ${kind} matches “${term}”.`
                       : `No ${kind} is recorded yet.`
@@ -137,6 +147,15 @@ export function PartyFinder({
                   }}
                 />
               ))}
+              {onCreate && !results.isPending ? (
+                <PickerAction
+                  label={term.trim() ? `Add “${term.trim()}” as a new ${kind}` : `Add a new ${kind}`}
+                  onSelect={() => {
+                    setOpen(false);
+                    onCreate(term.trim());
+                  }}
+                />
+              ) : null}
             </PickerList>
           ) : null}
         </div>
@@ -152,6 +171,7 @@ export function ProductFinder({
   itemClass,
   placeholder = 'Type a name, SKU or barcode',
   autoFocus,
+  onCreate,
 }: {
   label?: string;
   onSelect: (product: Product) => void;
@@ -159,6 +179,8 @@ export function ProductFinder({
   itemClass?: string;
   placeholder?: string;
   autoFocus?: boolean;
+  /** Offer to add the product searched for, with what was typed. */
+  onCreate?: (typed: string) => void;
 }) {
   const [term, setTerm] = useState('');
   const [open, setOpen] = useState(false);
@@ -195,7 +217,7 @@ export function ProductFinder({
           empty={
             results.isPending
               ? 'Searching…'
-              : (results.data?.items.length ?? 0) === 0
+              : (results.data?.items.length ?? 0) === 0 && !onCreate
                 ? `No product matches “${term}”.`
                 : undefined
           }
@@ -212,6 +234,100 @@ export function ProductFinder({
               }}
             />
           ))}
+          {onCreate && !results.isPending ? (
+            <PickerAction
+              label={`Add “${term.trim()}” as a new product`}
+              onSelect={() => {
+                setOpen(false);
+                onCreate(term.trim());
+              }}
+            />
+          ) : null}
+        </PickerList>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * An item on a document line: what the customer will read, with the catalogue
+ * searched as it is typed. Choosing a match takes the catalogue item; carrying on
+ * typing keeps the words as a description of something not catalogued; or the item
+ * can be added to the catalogue there and then.
+ */
+export function ItemInput({
+  description,
+  sku,
+  productId,
+  onType,
+  onTake,
+  onAddProduct,
+  label = 'Item',
+  placeholder = 'Type an item or search the catalogue',
+}: {
+  description: string;
+  sku: string | null;
+  productId: string | null;
+  onType: (description: string) => void;
+  onTake: (product: Product) => void;
+  onAddProduct?: (typed: string) => void;
+  label?: string;
+  placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const settled = useSettled(description);
+  const frame = useDismiss(() => setOpen(false));
+
+  const term = settled.trim();
+  const results = useQuery({
+    queryKey: ['products', 'finder', term, true],
+    queryFn: () => api.catalogue.search({ term, sellable_only: true, limit: 6 }),
+    enabled: open && term.length >= 2,
+    staleTime: 30_000,
+  });
+
+  return (
+    <div className="quote-item finder" ref={frame}>
+      <div className="quote-item__field">
+        {sku ? <span className="quote-item__sku">{sku}</span> : null}
+        <input
+          className="input quote-input quote-input--item"
+          aria-label={label}
+          value={description}
+          placeholder={placeholder}
+          autoComplete="off"
+          onFocus={() => setOpen(true)}
+          onChange={(event) => {
+            onType(event.target.value);
+            setOpen(true);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' || event.key === 'Tab') setOpen(false);
+          }}
+        />
+      </div>
+      {open && term.length >= 2 && !productId ? (
+        <PickerList empty={results.isPending ? 'Searching…' : undefined}>
+          {(results.data?.items ?? []).map((product) => (
+            <PickerOption
+              key={product.id}
+              label={product.name}
+              secondary={product.sku}
+              onSelect={() => {
+                setOpen(false);
+                onTake(product);
+              }}
+            />
+          ))}
+          {onAddProduct && !results.isPending ? (
+            <PickerAction
+              label={`Add “${term}” as a new product`}
+              onSelect={() => {
+                setOpen(false);
+                onAddProduct(term);
+              }}
+            />
+          ) : null}
         </PickerList>
       ) : null}
     </div>

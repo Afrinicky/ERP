@@ -39,9 +39,11 @@ from nickland.domain.money import ZERO, money
 from nickland.domain.pricing import InstalmentFrequency, QuotationState
 from nickland.persistence.catalogue_models import Product
 from nickland.persistence.finance_models import SalesInvoice
-from nickland.persistence.models import Address, Business, Contact
+from nickland.persistence.models import Business, Contact
 from nickland.persistence.models import Party as PartyRow
+from nickland.persistence.order_models import PurchaseOrder
 from nickland.persistence.pricing_models import Quotation
+from nickland.persistence.tax_models import TaxRule, TaxRuleVersion
 from nickland.platform.clock import Clock, SystemClock
 
 ISSUABLE_STATES = frozenset(
@@ -216,6 +218,83 @@ class DocumentSourceService:
             notes=[part for part in (invoice.notes,) if part],
         )
 
+    def purchase_order_of(self, actor: AnyActor, order_id: uuid.UUID) -> PurchaseOrder:
+        """The purchase order itself, issued: a draft has no number to print."""
+        actor.require("purchase_order.view")
+        order = self._db.get(PurchaseOrder, order_id)
+        if order is None or order.business_id != actor.business_id:
+            raise NotFoundError("Purchase order not found.")
+        if order.number is None or order.state in {"draft", "approved", "cancelled"}:
+            raise ConflictError(
+                "Only an issued purchase order is sent to the supplier. Issue it first."
+            )
+        return order
+
+    def context_for_purchase_order(
+        self, actor: AnyActor, order_id: uuid.UUID, kind: DocumentKind
+    ) -> DocumentContext:
+        """A purchase order as the supplier receives it, under its own number.
+
+        The order was numbered when it was issued, so the page carries that number
+        rather than a second one: the supplier quotes it on their invoice and the two
+        must match. The customer the goods are for is not named; a supplier who sees
+        who the end buyer is can sell to them direct.
+        """
+        order = self.purchase_order_of(actor, order_id)
+        business = self._db.get(Business, order.business_id)
+        issuer = self._records.issuer_for(order.business_id)
+        product_ids = {line.product_fk for line in order.lines if line.product_fk is not None}
+        skus = (
+            {
+                row.id: row.sku
+                for row in self._db.scalars(select(Product).where(Product.id.in_(product_ids)))
+            }
+            if product_ids
+            else {}
+        )
+        lines = [
+            Line(
+                sku=skus.get(line.product_fk, "") if line.product_fk else "",
+                name=line.description,
+                quantity=money(line.quantity_ordered),
+                unit_price=money(line.unit_cost),
+                line_total=money(line.line_total),
+            )
+            for line in sorted(order.lines, key=lambda row: row.position)
+        ]
+        grand = money(order.total)
+        terms: list[tuple[str, str]] = []
+        if order.expected_on is not None:
+            terms.append(("Deliver by", _on(order.expected_on)))
+        return DocumentContext(
+            kind=kind,
+            number=order.number or "",
+            issued_on=order.ordered_on,
+            issuer=issuer,
+            currency_code=order.currency_code,
+            currency_symbol=business.currency_symbol if business else "GH₵",
+            currency_precision=business.currency_precision if business else 2,
+            bill_to=self._party(order.supplier_fk, None),
+            ship_to=Party(
+                name=issuer.name,
+                address_lines=issuer.branch_address_lines or issuer.address_lines,
+                telephone=issuer.telephone,
+            ),
+            customer_reference=order.supplier_reference,
+            our_reference=order.number,
+            prepared_by=actor.full_name,
+            lines=lines,
+            totals=Totals(
+                total_units=sum((line.quantity for line in lines), Decimal("0")),
+                subtotal=money(order.net_total),
+                tax=money(order.tax_total),
+                grand_total=grand,
+                amount_in_words=amount_in_words(grand),
+            ),
+            terms=terms,
+            notes=[part for part in (order.notes,) if part],
+        )
+
     # -- pieces -----------------------------------------------------------------------
 
     def _invoice_skus(self, invoice: SalesInvoice) -> dict[uuid.UUID, str]:
@@ -239,10 +318,33 @@ class DocumentSourceService:
             for name, amount in (row.tax_breakdown or {}).items():
                 basis, total = gathered.get(name, (ZERO, ZERO))
                 gathered[name] = (basis + money(row.net), total + money(amount))
-        return tuple(
-            TaxComponent(name=name, rate=ZERO, basis=basis, amount=amount)
-            for name, (basis, amount) in sorted(gathered.items())
+        components: list[TaxComponent] = []
+        for code, (base, charged) in sorted(gathered.items()):
+            label, rate = self._tax_rule(invoice.business_id, code, invoice.issued_on)
+            components.append(TaxComponent(name=label, rate=rate, basis=base, amount=charged))
+        return tuple(components)
+
+    def _tax_rule(self, business_id: uuid.UUID, code: str, on: date) -> tuple[str, Decimal]:
+        """The tax's own name, and the percentage in force on the day, for its label.
+
+        The amount is never derived from this rate; it is what the lines recorded. A rule
+        no longer on file, or one charged by another method, keeps its code and no rate.
+        """
+        rule = self._db.scalar(
+            select(TaxRule).where(TaxRule.business_id == business_id, TaxRule.code == code)
         )
+        if rule is None:
+            return code, ZERO
+        version = self._db.scalar(
+            select(TaxRuleVersion).where(
+                TaxRuleVersion.rule_fk == rule.id,
+                TaxRuleVersion.effective_from <= on,
+                (TaxRuleVersion.effective_to.is_(None)) | (TaxRuleVersion.effective_to >= on),
+            )
+        )
+        if version is None or version.method != "percentage":
+            return rule.name, ZERO
+        return rule.name, version.rate
 
     def _skus(self, quotation: Quotation) -> dict[int, str]:
         """The catalogue reference for each line that has one, by position.
@@ -294,21 +396,8 @@ class DocumentSourceService:
         party = self._db.get(PartyRow, customer_id)
         if party is None:
             raise NotFoundError("The customer on this record no longer exists.")
-        address = self._db.scalar(
-            select(Address).where(Address.owner_type == "party", Address.owner_id == party.id)
-        )
-        lines: tuple[str, ...] = ()
-        if address is not None:
-            lines = tuple(
-                part
-                for part in (
-                    address.line_one,
-                    address.line_two,
-                    ", ".join(part for part in (address.city, address.region) if part),
-                    address.country,
-                )
-                if part
-            )
+        address = party.address
+        lines = address.lines() if address is not None else ()
         contact = self._db.get(Contact, contact_id) if contact_id else None
         return Party(
             name=party.name,

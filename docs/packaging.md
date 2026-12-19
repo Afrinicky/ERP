@@ -35,7 +35,7 @@ A build that fails either self-test is not packaged.
 | Item | Where |
 | --- | --- |
 | `NicklandERP.exe` | The application. Standalone by default; a LAN workstation when configured as one |
-| `nickland-host.exe` | The LAN host's command: certificates, database roles, businesses, upgrade, transfer, serve, backup, drill |
+| `nickland-host.exe` | The LAN host's command: certificates, database roles, businesses (add, list, remove, restore), upgrade, transfer, serve, backup, drill |
 | The interface, the migrations, the PDF libraries | Beside them, in `_internal` |
 | Shortcuts | Start menu (the application and the host tools), optionally the desktop |
 
@@ -44,7 +44,8 @@ backups, logs, certificates) lives in the user's local application data folder,
 `%LOCALAPPDATA%\Nickland\Nickland ERP`, and is never touched by uninstalling or
 upgrading. The first business is kept in that folder itself. Each business added later
 has its own folder under `businesses\`, with its own database, attachments and backups
-([ADR-0011](decisions/adr-0011-several-businesses.md)).
+([ADR-0011](decisions/adr-0011-several-businesses.md)). The final backup of each deleted
+business is kept under `deleted-businesses\` until its owner deletes the file.
 
 The window is drawn by Microsoft Edge WebView2, part of Windows 10 and 11. The installer
 says so if a computer lacks it.

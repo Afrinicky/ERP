@@ -44,6 +44,7 @@ from nickland.application.services.orders import SalesOrderService
 from nickland.application.services.organisation import OrganisationService
 from nickland.application.services.parties import PartyService
 from nickland.application.services.payables import PayablesService
+from nickland.application.services.payment_accounts import PaymentAccountService
 from nickland.application.services.periods import PeriodService
 from nickland.application.services.pos import PosService
 from nickland.application.services.pricing_lists import PriceListService
@@ -230,7 +231,14 @@ def get_health_service(session: SessionDependency, runtime: RuntimeDependency) -
     return HealthService(session, runtime.engine, runtime.settings, clock=runtime.clock)
 
 
+def get_payment_account_service(
+    session: SessionDependency, runtime: RuntimeDependency
+) -> PaymentAccountService:
+    return PaymentAccountService(session, clock=runtime.clock)
+
+
 SetupDependency = Annotated[SetupService, Depends(get_setup_service)]
+PaymentAccountDependency = Annotated[PaymentAccountService, Depends(get_payment_account_service)]
 OrganisationDependency = Annotated[OrganisationService, Depends(get_organisation_service)]
 ThemeDependency = Annotated[ThemeService, Depends(get_theme_service)]
 CustomFieldDependency = Annotated[CustomFieldService, Depends(get_custom_field_service)]

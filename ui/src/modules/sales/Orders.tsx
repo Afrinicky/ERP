@@ -7,8 +7,7 @@
  * a sales officer reads the order and the proprietor reads what it is costing.
  */
 
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -30,14 +29,47 @@ import {
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
+import { RecordLink, RecordLinks, Related, RequestLink } from "@/components/links";
+
+import { OrderSteps } from "./OrderSteps";
 
 type Tone = "neutral" | "info" | "ok" | "warning" | "error";
 
-export const ORDER_TONE: Record<SalesOrder["state"], Tone> = {
-  open: "info",
-  partially_fulfilled: "warning",
-  fulfilled: "ok",
+export const STAGE_TONE: Record<SalesOrder["stage"], Tone> = {
+  to_source: "info",
+  awaiting_supplier: "warning",
+  ready_to_ship: "info",
+  in_transit: "info",
+  to_invoice: "warning",
+  awaiting_payment: "warning",
+  completed: "ok",
   cancelled: "neutral",
+};
+
+export const STAGE_LABEL: Record<SalesOrder["stage"], string> = {
+  to_source: "To source",
+  awaiting_supplier: "Awaiting supplier",
+  ready_to_ship: "Ready to ship",
+  in_transit: "In transit",
+  to_invoice: "To invoice",
+  awaiting_payment: "Awaiting payment",
+  completed: "Completed",
+  cancelled: "Cancelled",
+};
+
+type Show = "" | "active" | "completed" | "cancelled";
+
+function shows(order: SalesOrder, show: Show): boolean {
+  if (show === "") return true;
+  if (show === "active") return order.stage !== "completed" && order.stage !== "cancelled";
+  return order.stage === show;
+}
+
+const LINE_LABEL: Record<SalesOrderLine["state"], string> = {
+  open: "To source",
+  backordered: "Awaiting supplier",
+  fulfilled: "Sourced",
+  cancelled: "Cancelled",
 };
 
 const LINE_TONE: Record<SalesOrderLine["state"], Tone> = {
@@ -57,31 +89,50 @@ export function Orders({
   focusId?: string | null;
 }) {
   const currency = useCurrency();
-  const [state, setState] = useState("");
+  const [show, setShow] = useState<Show>("");
   const [openId, setOpenId] = useState<string | null>(focusId ?? null);
   const [cancelling, setCancelling] = useState<SalesOrder | null>(null);
 
   const orders = useQuery({
-    queryKey: ["sales", "orders", state],
-    queryFn: () => api.orders.list(state || undefined, 50),
+    queryKey: ["sales", "orders"],
+    queryFn: () => api.orders.list(undefined, 200),
   });
 
-  const open = (orders.data ?? []).find((item) => item.id === openId) ?? null;
+  /* A link from another record names the order to open, whether or not it is listed. */
+  useEffect(() => {
+    if (focusId) setOpenId(focusId);
+  }, [focusId]);
+  const inList = (orders.data ?? []).find((item) => item.id === openId) ?? null;
+  const single = useQuery({
+    queryKey: ["sales", "orders", "one", openId],
+    queryFn: () => api.orders.read(openId!),
+    enabled: openId !== null && orders.isSuccess && inList === null,
+  });
+
+  const listed = (orders.data ?? []).filter((item) => shows(item, show));
+  const open = inList ?? (single.data?.id === openId ? single.data : null) ?? null;
 
   return (
     <div className="stack gap-5">
+      {open ? (
+        <OrderDetail
+          order={open}
+          canManage={canManage}
+          canSeeCosting={canSeeCosting}
+          onCancel={() => setCancelling(open)}
+        />
+      ) : null}
       <Card
-        title={`${orders.data?.length ?? 0} orders`}
+        title={`${listed.length} order${listed.length === 1 ? "" : "s"}`}
         actions={
           <Select
-            aria-label="Filter by state"
-            value={state}
-            onChange={(event) => setState(event.target.value)}
+            aria-label="Show"
+            value={show}
+            onChange={(event) => setShow(event.target.value as Show)}
           >
-            <option value="">Every state</option>
-            <option value="open">Open</option>
-            <option value="partially_fulfilled">Partially fulfilled</option>
-            <option value="fulfilled">Fulfilled</option>
+            <option value="">All orders</option>
+            <option value="active">In progress</option>
+            <option value="completed">Completed</option>
             <option value="cancelled">Cancelled</option>
           </Select>
         }
@@ -91,10 +142,8 @@ export function Orders({
           <div style={{ padding: "var(--space-4)" }}>
             <Skeleton rows={5} />
           </div>
-        ) : (orders.data ?? []).length === 0 ? (
-          <EmptyState
-            title="No orders yet"
-          />
+        ) : listed.length === 0 ? (
+          <EmptyState title={(orders.data ?? []).length === 0 ? "No orders yet" : "No orders here"} />
         ) : (
           <div className="table-frame">
             <table className="table">
@@ -107,13 +156,12 @@ export function Orders({
                   <th style={{ width: "14%" }} className="numeric">
                     Total
                   </th>
-                  <th style={{ width: "12%" }}>Progress</th>
-                  <th style={{ width: "13%" }}>Standing</th>
+                  <th style={{ width: "15%" }}>Stage</th>
                   <th />
                 </tr>
               </thead>
               <tbody>
-                {(orders.data ?? []).map((item) => (
+                {listed.map((item) => (
                   <tr key={item.id} className={item.id === openId ? "table__row--on" : undefined}>
                     <td className="numeric">
                       {item.number}
@@ -121,15 +169,16 @@ export function Orders({
                         <span className="cell-note">Their ref {item.customer_reference}</span>
                       ) : null}
                     </td>
-                    <td>{item.customer_name ?? "—"}</td>
+                    <td>
+                      <RecordLink kind="party" id={item.customer_fk}>
+                        {item.customer_name ?? "—"}
+                      </RecordLink>
+                    </td>
                     <td>{formatDate(item.ordered_on)}</td>
                     <td>{item.required_by ? formatDate(item.required_by) : "—"}</td>
                     <td className="numeric">{money(item.total_payable, currency)}</td>
                     <td>
-                      <Progress order={item} />
-                    </td>
-                    <td>
-                      <StatusChip tone={ORDER_TONE[item.state]}>{humanise(item.state)}</StatusChip>
+                      <StatusChip tone={STAGE_TONE[item.stage]}>{STAGE_LABEL[item.stage]}</StatusChip>
                     </td>
                     <td className="table__actions">
                       <Button
@@ -148,15 +197,6 @@ export function Orders({
         )}
       </Card>
 
-      {open ? (
-        <OrderDetail
-          order={open}
-          canManage={canManage}
-          canSeeCosting={canSeeCosting}
-          onCancel={() => setCancelling(open)}
-        />
-      ) : null}
-
       {cancelling ? (
         <CancelDialog order={cancelling} onClose={() => setCancelling(null)} />
       ) : null}
@@ -165,23 +205,6 @@ export function Orders({
 }
 
 /** Units received against units ordered, as a short bar with the figures beside it. */
-function Progress({ order }: { order: SalesOrder }) {
-  const ordered = order.lines.reduce(
-    (sum, line) => sum + Number(line.quantity_ordered) - Number(line.quantity_cancelled),
-    0,
-  );
-  const received = order.lines.reduce((sum, line) => sum + Number(line.quantity_received), 0);
-  const share = ordered > 0 ? Math.min(100, Math.round((received / ordered) * 100)) : 0;
-  return (
-    <div className="progress" title={`${received} of ${ordered} units received`}>
-      <div className="progress__track">
-        <div className="progress__bar" style={{ transform: `scaleX(${share / 100})` }} />
-      </div>
-      <span className="caption">{share}%</span>
-    </div>
-  );
-}
-
 function OrderDetail({
   order,
   canManage,
@@ -197,14 +220,9 @@ function OrderDetail({
   const live = order.state !== "cancelled" && order.state !== "fulfilled";
   return (
     <div className="stack gap-5">
-      <NextStep order={order} />
+      <OrderSteps order={order} />
       <Card
         title={order.number}
-        subtitle={`${order.customer_name ?? "Customer"} · ${humanise(order.payment_plan)} · ${
-          order.purchase_order_numbers.length
-            ? `served by ${order.purchase_order_numbers.join(", ")}`
-            : "no purchase order raised yet"
-        }`}
         actions={
           canManage && live ? (
             <Button tone="plain" size="compact" onClick={onCancel}>
@@ -214,6 +232,9 @@ function OrderDetail({
         }
         flush
       >
+        <div className="card__related">
+          <OrderRelated order={order} />
+        </div>
         <div className="table-frame">
           <table className="table table--compact">
             <thead>
@@ -236,7 +257,7 @@ function OrderDetail({
                 <th style={{ width: "12%" }} className="numeric">
                   Amount
                 </th>
-                <th style={{ width: "12%" }}>Standing</th>
+                <th style={{ width: "12%" }}>Sourcing</th>
               </tr>
             </thead>
             <tbody>
@@ -264,7 +285,7 @@ function OrderDetail({
                   <td className="numeric">{money(line.unit_price, currency)}</td>
                   <td className="numeric">{money(line.line_total, currency)}</td>
                   <td>
-                    <StatusChip tone={LINE_TONE[line.state]}>{humanise(line.state)}</StatusChip>
+                    <StatusChip tone={LINE_TONE[line.state]}>{LINE_LABEL[line.state]}</StatusChip>
                   </td>
                 </tr>
               ))}
@@ -288,14 +309,18 @@ function OrderDetail({
 }
 
 /**
- * The order's position in the fulfilment sequence, and the next action available.
+ * What the order is tied to, each opening its own record: the customer, the quotation
+ * and request it came from, and what has been raised for it since.
  *
- * Each stage is marked complete from the records dispatch and receivables return,
- * never from a field held on the order.
+ * The queries are the ones the progress card makes, so naming them costs nothing.
  */
-function NextStep({ order }: { order: SalesOrder }) {
+function OrderRelated({ order }: { order: SalesOrder }) {
   const { can } = useSession();
-
+  const purchases = useQuery({
+    queryKey: ["purchases", "for-order", order.id],
+    queryFn: () => api.purchases.orders({ sales_order_id: order.id, limit: 50 }),
+    enabled: can("purchase_order.view"),
+  });
   const shipments = useQuery({
     queryKey: ["dispatch", "shipments", order.id],
     queryFn: () => api.dispatch.shipments({ order_id: order.id }),
@@ -306,67 +331,54 @@ function NextStep({ order }: { order: SalesOrder }) {
     queryFn: () => api.receivables.invoices({ order_id: order.id }),
     enabled: can("receivable.view"),
   });
-
-  const consignments = shipments.data ?? [];
-  const bills = invoices.data ?? [];
-  const dispatched = consignments.some((item) => item.waybill !== null);
-  const delivered = consignments.some((item) => item.state === "delivered");
-  const invoiced = bills.length > 0;
-  const settled = invoiced && bills.every((bill) => bill.state === "settled");
-
-  const stages: { label: string; done: boolean }[] = [
-    { label: "Agreed", done: true },
-    { label: "Dispatched", done: dispatched },
-    { label: "Delivered", done: delivered },
-    { label: "Invoiced", done: invoiced },
-  ];
-
-  const next = !dispatched
-    ? can("dispatch.manage")
-      ? { label: "Prepare shipment and issue waybill", to: `/dispatch?order=${order.id}` }
-      : null
-    : !invoiced
-      ? can("sales_invoice.issue")
-        ? { label: "Raise invoice", to: "/finance?tab=receivables" }
-        : null
-      : !settled
-        ? can("receipt.manage")
-          ? { label: "Record receipt", to: "/finance?tab=receivables" }
-          : null
-        : null;
-
+  const raised = (purchases.data ?? []).filter((item) => item.state !== "cancelled");
+  const sent = (shipments.data ?? []).filter((item) => item.state !== "cancelled");
   return (
-    <Card
-      title="Fulfilment"
-      subtitle={settled ? "Delivered, invoiced and settled" : undefined}
-      actions={
-        next ? (
-          <Link to={next.to} className="button button--primary button--compact">
-            {next.label}
-          </Link>
-        ) : undefined
-      }
-    >
-      <ol className="journey">
-        {stages.map((stage) => (
-          <li
-            key={stage.label}
-            className={`journey__stage${stage.done ? " journey__stage--done" : ""}`}
-          >
-            {stage.label}
-          </li>
-        ))}
-      </ol>
-      {dispatched ? (
-        <p className="caption" style={{ marginTop: "var(--space-3)" }}>
-          {consignments
-            .filter((item) => item.waybill)
-            .map((item) => `Waybill ${item.waybill!.number}`)
-            .join(" · ")}
-          {" · available for reprint under Documents."}
-        </p>
-      ) : null}
-    </Card>
+    <Related
+      items={[
+        [
+          "Customer",
+          <RecordLink kind="party" id={order.customer_fk}>
+            {order.customer_name ?? "Customer"}
+          </RecordLink>,
+        ],
+        [
+          "Quotation",
+          <RecordLink kind="quotation" id={order.quotation_fk}>
+            {order.quotation_number ?? "Quotation"}
+          </RecordLink>,
+        ],
+        order.request_fk !== null && [
+          "Request",
+          <RequestLink id={order.request_fk} />,
+        ],
+        ["Payment", humanise(order.payment_plan)],
+        can("purchase_order.view") && [
+          "Purchase orders",
+          <RecordLinks
+            kind="purchaseOrder"
+            items={raised.map((item) => ({ id: item.id, label: item.number ?? "Draft" }))}
+            empty="None yet"
+          />,
+        ],
+        can("dispatch.view") && [
+          "Shipments",
+          <RecordLinks
+            kind="shipment"
+            items={sent.map((item) => ({ id: item.id, label: item.number }))}
+            empty="None yet"
+          />,
+        ],
+        can("receivable.view") && [
+          "Invoices",
+          <RecordLinks
+            kind="invoice"
+            items={(invoices.data ?? []).map((item) => ({ id: item.id, label: item.number }))}
+            empty="None yet"
+          />,
+        ],
+      ]}
+    />
   );
 }
 

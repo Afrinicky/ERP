@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import date
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
 from nickland.application.services.payables import BatchItem, PaymentDraft
 from nickland.application.services.procurement import (
@@ -294,11 +294,18 @@ def list_orders(
     orders: SalesOrderDependency,
     state: str | None = None,
     supplier_id: uuid.UUID | None = None,
+    sales_order_id: uuid.UUID | None = None,
     limit: int = 50,
 ) -> list[PurchaseOrderReply]:
     return [
         _order_reply(actor, parties, orders, item)
-        for item in procurement.orders(actor, state=state, supplier_id=supplier_id, limit=limit)
+        for item in procurement.orders(
+            actor,
+            state=state,
+            supplier_id=supplier_id,
+            sales_order_id=sales_order_id,
+            limit=limit,
+        )
     ]
 
 
@@ -349,6 +356,15 @@ def cancel_order(
     return _order_reply(
         actor, parties, orders, procurement.cancel(actor, order_id, reason=payload.reason)
     )
+
+
+@router.delete("/orders/{order_id}", status_code=204, summary="Delete an unsent order")
+def delete_order(
+    order_id: uuid.UUID, actor: ActorDependency, procurement: ProcurementDependency
+) -> Response:
+    """Delete a purchase order never sent to the supplier."""
+    procurement.delete(actor, order_id)
+    return Response(status_code=204)
 
 
 @router.post("/orders/{order_id}/close", response_model=PurchaseOrderReply, summary="Close short")

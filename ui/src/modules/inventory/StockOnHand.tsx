@@ -29,6 +29,7 @@ import {
 } from "@/components/primitives";
 import { describe } from "@/lib/errors";
 import { money, quantity } from "@/lib/format";
+import { useDetour, useResume } from "@/lib/detour";
 import { useCurrency } from "@/lib/session";
 
 import {
@@ -69,6 +70,44 @@ export function StockOnHand({
     (recordFor || startOpening) && canAdjust ? "opening" : null,
   );
   const [relocating, setRelocating] = useState<StockPosition | null>(null);
+  const [restored, setRestored] = useState<OpeningState | null>(null);
+  const client = useQueryClient();
+  const detour = useDetour();
+
+  /* An item not yet in the catalogue: add it, then come back to the stock being added. */
+  const addProduct = (key: number, typed: string, state: OpeningState) =>
+    detour<OpeningState>({
+      kind: "product",
+      slot: `opening:${key}`,
+      from: "Add stock",
+      name: typed,
+      state,
+      origin: "/inventory",
+    });
+  useResume<OpeningState>((saved, slot, created) => {
+    if (!slot.startsWith("opening:")) return;
+    const key = Number(slot.split(":")[1]);
+    const reopen = (next: OpeningState) => {
+      setRestored(next);
+      setDialogue("opening");
+    };
+    if (!created) {
+      reopen(saved);
+      return;
+    }
+    /* The new item joins the list the picker reads, and goes on the line it was added for. */
+    void client.invalidateQueries({ queryKey: ["inventory", "products"] });
+    void api.catalogue.read(created.id).then(
+      (product) =>
+        reopen({
+          ...saved,
+          entries: saved.entries.map((entry) =>
+            entry.key === key ? { ...entry, product, product_id: product.id } : entry,
+          ),
+        }),
+      () => reopen(saved),
+    );
+  });
 
   const positions = useQuery({
     queryKey: ["inventory", "positions", warehouseId, term],
@@ -157,7 +196,9 @@ export function StockOnHand({
         </div>
         {positions.isPending ? (
           <div style={{ padding: "var(--space-4)" }}>
-            <TableSkeleton columns={8} />
+            <table className="table table--compact">
+              <TableSkeleton columns={8} />
+            </table>
           </div>
         ) : rows.length === 0 ? (
           <EmptyState
@@ -241,8 +282,11 @@ export function StockOnHand({
       {dialogue === "opening" ? (
         <OpeningDialog
           startWith={recordFor ?? null}
+          restored={restored}
+          onNewProduct={addProduct}
           onClose={() => {
             setDialogue(null);
+            setRestored(null);
             onRecorded?.();
           }}
         />
@@ -276,21 +320,44 @@ function blank(key: number): Entry {
   };
 }
 
+/** Stock being added, kept while an item it needs is added to the catalogue. */
+interface OpeningState {
+  warehouseId: string;
+  reference: string;
+  entries: Entry[];
+}
+
 function OpeningDialog({
   startWith,
+  restored,
+  onNewProduct,
   onClose,
 }: {
   /** A SKU to put on the first line, where the operator arrived from a product. */
   startWith?: string | null;
+  /** As it was left, on coming back from adding an item. */
+  restored?: OpeningState | null;
+  /** Leave to add an item not in the catalogue, for the line with this key. */
+  onNewProduct?: (key: number, typed: string, state: OpeningState) => void;
   onClose: () => void;
 }) {
   const client = useQueryClient();
   const toast = useToast();
   const warehouses = useWarehouses();
   const products = useStockedProducts();
-  const [warehouseId, setWarehouseId] = useState("");
-  const [reference, setReference] = useState("");
-  const [entries, setEntries] = useState<Entry[]>([blank(1)]);
+  const [warehouseId, setWarehouseId] = useState(restored?.warehouseId ?? "");
+  const [reference, setReference] = useState(restored?.reference ?? "");
+  const [entries, setEntries] = useState<Entry[]>(restored?.entries ?? [blank(1)]);
+  /* The item just added may not be in the list yet: count it as known until it is. */
+  const known = [
+    ...(products.data ?? []),
+    ...entries
+      .map((entry) => entry.product)
+      .filter(
+        (product): product is Product =>
+          product !== null && !(products.data ?? []).some((item) => item.id === product.id),
+      ),
+  ];
 
   /* One warehouse is the common case; choosing it for them removes a required step. */
   const only = warehouses.data?.length === 1 ? warehouses.data[0] : undefined;
@@ -382,8 +449,13 @@ function OpeningDialog({
           <div className="stock-line" key={entry.key}>
             <ProductSelect
               value={entry.product_id}
-              products={products.data ?? []}
+              products={known}
               onChange={(product) => amend(entry.key, { product, product_id: product?.id ?? "" })}
+              onCreate={
+                onNewProduct
+                  ? (typed) => onNewProduct(entry.key, typed, { warehouseId, reference, entries })
+                  : undefined
+              }
             />
             <Field label="Quantity">
               {(id) => (

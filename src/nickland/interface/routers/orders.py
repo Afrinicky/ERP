@@ -35,16 +35,21 @@ def _reply(
 ) -> SalesOrderReply:
     customer = parties.require(actor, order.customer_fk)
     linked = orders.purchase_orders_for(actor, order.id)
+    settlement = orders.settlement(order)
+    quotation = orders.quotation_of(order)
     precision = order.precision
     return SalesOrderReply(
         id=order.id,
         number=order.number,
         quotation_fk=order.quotation_fk,
+        quotation_number=quotation.number if quotation else None,
+        request_fk=quotation.request_fk if quotation else None,
         acceptance_fk=order.acceptance_fk,
         customer_fk=order.customer_fk,
         customer_name=customer.name,
         customer_reference=order.customer_reference,
         state=order.state,
+        stage=orders.stage(order),
         ordered_on=order.ordered_on,
         required_by=order.required_by,
         currency_code=order.currency_code,
@@ -53,6 +58,9 @@ def _reply(
         net_total=present(order.net_total, precision),
         tax_total=present(order.tax_total, precision),
         total_payable=present(order.total_payable, precision),
+        amount_paid=present(settlement.paid, 2),
+        balance_due=present(settlement.balance, 2),
+        invoice_outstanding=present(settlement.owed, 2),
         notes=order.notes,
         cancelled_at=order.cancelled_at,
         cancellation_reason=order.cancellation_reason,
@@ -147,11 +155,12 @@ def list_orders(
     orders: SalesOrderDependency,
     parties: PartyDependency,
     state: str | None = None,
+    customer_id: uuid.UUID | None = None,
     limit: int = 50,
 ) -> list[SalesOrderReply]:
     return [
         _reply(orders, actor, parties, item)
-        for item in orders.orders(actor, state=state, limit=limit)
+        for item in orders.orders(actor, state=state, customer_id=customer_id, limit=limit)
     ]
 
 

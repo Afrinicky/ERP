@@ -449,6 +449,60 @@ class CreateQuotationContract(Contract):
     )(_refuse_float)
 
 
+class DraftSourceReply(Reply):
+    kind: str
+    quantity: Decimal
+    unit_cost: Decimal | None
+    supplier_id: uuid.UUID | None
+    supplier_name: str | None = None
+    supplier_quotation_line_id: uuid.UUID | None
+    warehouse_id: uuid.UUID | None
+    currency_code: str | None
+    exchange_rate: Decimal | None
+    lead_time_days: int | None
+
+
+class DraftLineReply(Reply):
+    description: str
+    quantity: Decimal
+    product_id: uuid.UUID | None
+    sku: str | None = None
+    request_line_id: uuid.UUID | None
+    specification: str | None
+    unit_id: uuid.UUID | None
+    sources: list[DraftSourceReply]
+    unit_cost: Decimal | None
+    line_weight: Decimal
+    margin_method: str | None
+    margin_rate: Decimal | None
+    discount_method: str
+    discount_value: Decimal
+
+
+class DraftExpenseReply(Reply):
+    category: str
+    amount: Decimal
+    reference: str | None
+    method: str
+
+
+class QuotationDraftReply(Reply):
+    """What the builder holds to write the quotation again: to edit it, or to copy it."""
+
+    number: str
+    state: str
+    customer_id: uuid.UUID
+    customer_name: str | None = None
+    request_id: uuid.UUID | None
+    customer_reference: str | None
+    valid_until: date | None
+    document_discount_value: Decimal
+    terms: str | None
+    notes: str | None
+    lines: list[DraftLineReply]
+    expenses: list[DraftExpenseReply]
+
+
 class QuotationLineReply(Reply):
     """A line as the customer may see it. Nothing here is confidential."""
 

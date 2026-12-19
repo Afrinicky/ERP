@@ -146,6 +146,45 @@ class Address(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin):
 
     __table_args__ = (Index("ix_addresses_owner", "business_id", "owner_type", "owner_id"),)
 
+    def lines(self) -> tuple[str, ...]:
+        """The address as a document prints it, one part a line."""
+        parts = (
+            self.line_one,
+            self.line_two,
+            ", ".join(part for part in (self.city, self.region) if part),
+            self.digital_address,
+            self.country,
+        )
+        return tuple(part for part in parts if part)
+
+
+class PaymentAccount(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin):
+    """Where the business is paid: a bank account, a mobile money wallet or other.
+
+    Printed in the payment details block of a quotation, pro forma, invoice or waybill.
+    Those marked to print by default are offered ticked when a document is generated.
+    """
+
+    __tablename__ = "payment_accounts"
+
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="bank")
+    """``bank``, ``mobile_money`` or ``other``."""
+    provider: Mapped[str] = mapped_column(String(120), nullable=False)
+    """The bank's name, the mobile money network, or the heading of another method."""
+    account_name: Mapped[str | None] = mapped_column(String(160))
+    account_number: Mapped[str | None] = mapped_column(String(60))
+    branch: Mapped[str | None] = mapped_column(String(120))
+    swift: Mapped[str | None] = mapped_column(String(20))
+    currency_code: Mapped[str | None] = mapped_column(String(3))
+    note: Mapped[str | None] = mapped_column(String(300))
+    print_by_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('bank', 'mobile_money', 'other')", name="payment_account_kind"),
+    )
+
 
 class NumberSequence(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin):
     """A document-numbering sequence, per PRD 6.7.

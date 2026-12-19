@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     JSON as SA_JSON,
@@ -34,6 +34,9 @@ from nickland.persistence.base import (
     TimestampedMixin,
 )
 from nickland.persistence.types import Money, Quantity, Rate, UtcDateTime, Uuid
+
+if TYPE_CHECKING:
+    from nickland.persistence.models import Address
 
 # --------------------------------------------------------------------------------------
 # Units of measure
@@ -429,6 +432,18 @@ class Party(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin):
     contacts: Mapped[list[Contact]] = relationship(
         back_populates="party", cascade="all, delete-orphan", lazy="selectin"
     )
+    addresses: Mapped[list[Address]] = relationship(
+        "Address",
+        primaryjoin="and_(Party.id == foreign(Address.owner_id), Address.owner_type == 'party')",
+        viewonly=True,
+        lazy="selectin",
+    )
+
+    @property
+    def address(self) -> Address | None:
+        """The address documents print: the primary one, else the first recorded."""
+        ranked = sorted(self.addresses, key=lambda row: not row.is_primary)
+        return ranked[0] if ranked else None
 
     __table_args__ = (
         UniqueConstraint("business_id", "code", name=None),

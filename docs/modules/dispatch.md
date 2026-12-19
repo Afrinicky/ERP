@@ -42,6 +42,17 @@ order.
 Carrier, own vehicle, courier, and customer collection. A collection needs no driver or
 vehicle, and its waybill names the person who collected.
 
+A delivery goes to the customer's address unless the operator names another place when
+preparing or dispatching. The customer's address is kept on the customer (address, town or
+city, region, digital address) and is filled into the dispatch form, so the waybill always
+says where the goods went.
+
+Shipments can be prepared, packed and dispatched from the sales order itself as well as
+from **Deliveries**. Dispatching issues the waybill and opens it for printing. The delivery
+is recorded from the order too, with the signed waybill as a photo or scan the customer sent
+back, or a signature drawn on screen. An order whose lines are none of them stock items has
+nothing to ship and goes from receipt straight to invoicing.
+
 ## Movements and postings
 
 | Event | Stock | Debit | Credit |

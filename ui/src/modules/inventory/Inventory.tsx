@@ -11,7 +11,7 @@ import { useSearchParams } from "react-router-dom";
 import { Tabs } from "@/components/primitives";
 import { ContextBar, PageHeading, WorkSurface } from "@/components/shell";
 import { useSession } from "@/lib/session";
-import { useInstruction, useView } from "@/lib/view";
+import { liveParameters, useInstruction, useView } from "@/lib/view";
 
 import { Assembly } from "./Assembly";
 import { Counts } from "./Counts";
@@ -101,8 +101,14 @@ export function Inventory() {
             startOpening={startOpening}
             onRecorded={() => {
               setStartOpening(false);
-              parameters.delete("record");
-              setParameters(parameters, { replace: true });
+              setParameters(
+                () => {
+                  const next = liveParameters();
+                  next.delete("record");
+                  return next;
+                },
+                { replace: true },
+              );
             }}
           />
         ) : null}

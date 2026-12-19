@@ -121,7 +121,7 @@ export function AcceptanceDialog({
             Cancel
           </Button>
           <Button onClick={() => record.mutate()} busy={record.isPending} disabled={!ready}>
-            {convert ? "Record and convert to order" : "Record acceptance"}
+            {convert ? "Accept and create order" : "Record acceptance"}
           </Button>
         </>
       }
@@ -140,7 +140,7 @@ export function AcceptanceDialog({
               </Select>
             )}
           </Field>
-          <Field label="Accepted on" optional hint="Today if left blank.">
+          <Field label="Accepted on" optional>
             {(id) => (
               <TextInput
                 id={id}
@@ -152,9 +152,8 @@ export function AcceptanceDialog({
           </Field>
           {!verbal ? (
             <Field
-              label="Their reference"
+              label={method === "purchase_order" ? "Their PO number" : "Their reference"}
               required={!file}
-              hint="The customer's purchase order number, or how they refer to it."
               error={fieldError(record.error, "reference")}
             >
               {(id) => (
@@ -169,10 +168,10 @@ export function AcceptanceDialog({
           ) : null}
           {!verbal ? (
             <Field
-              label="The document"
+              label="Attachment"
               optional={reference.trim().length > 0}
               required={reference.trim().length === 0}
-              hint={file ? file.name : "PDF or image, kept unaltered."}
+              hint={file ? file.name : undefined}
               error={tooLarge ? "That file is larger than 25 MB." : undefined}
             >
               {(id) => (
@@ -204,8 +203,7 @@ export function AcceptanceDialog({
           )}
         </Field>
         <Checkbox
-          label="Convert to a sales order straight away"
-          hint="Every quoted figure is carried across; nothing is typed again."
+          label="Create the sales order now"
           checked={convert}
           onChange={setConvert}
         />

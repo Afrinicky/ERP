@@ -5,15 +5,17 @@
  * to switch. Each business opens to its own sign-in.
  */
 
-import { useMutation } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
-import type { BusinessDirectory, ListedBusiness } from '@/api/types';
+import type { BusinessDirectory, DeletedBusiness, ListedBusiness } from '@/api/types';
 import { Mark } from '@/components/brand';
 import { Icons } from '@/components/icons';
-import { Alert, Button, Card, StatusChip } from '@/components/primitives';
-import { businessName, canOpenWindows, openInNewWindow } from '@/lib/businesses';
+import { Alert, Button, Card, Dialog, StatusChip, useToast } from '@/components/primitives';
+import { businessName, openInNewWindow, useCanOpenWindows } from '@/lib/businesses';
 import { describe } from '@/lib/errors';
+import { dateTime } from '@/lib/format';
 
 export function BusinessPicker({
   directory,
@@ -26,7 +28,13 @@ export function BusinessPicker({
     mutationFn: api.businesses.add,
     onSuccess: (added) => onChoose(added.key),
   });
-  const windows = canOpenWindows() && directory.businesses.length > 1;
+  const windows = useCanOpenWindows() && directory.businesses.length > 1;
+  const deleted = useQuery({
+    queryKey: ['businesses', 'deleted'],
+    queryFn: api.businesses.deleted,
+    enabled: directory.can_add,
+  });
+  const [restoring, setRestoring] = useState(false);
 
   return (
     <div className="centred">
@@ -45,9 +53,16 @@ export function BusinessPicker({
           flush
           footer={
             directory.can_add ? (
-              <Button icon={<Icons.plus />} busy={add.isPending} onClick={() => add.mutate()}>
-                Add business
-              </Button>
+              <>
+                {deleted.data?.length ? (
+                  <Button tone="plain" onClick={() => setRestoring(true)}>
+                    Restore a business
+                  </Button>
+                ) : null}
+                <Button icon={<Icons.plus />} busy={add.isPending} onClick={() => add.mutate()}>
+                  Add business
+                </Button>
+              </>
             ) : undefined
           }
         >
@@ -68,7 +83,63 @@ export function BusinessPicker({
           </ul>
         </Card>
       </div>
+      {restoring && deleted.data ? (
+        <RestoreDialog
+          deleted={deleted.data}
+          onClose={() => setRestoring(false)}
+          onRestored={onChoose}
+        />
+      ) : null}
     </div>
+  );
+}
+
+/* A deleted business comes back from its final backup with its own users and records. */
+function RestoreDialog({
+  deleted,
+  onClose,
+  onRestored,
+}: {
+  deleted: DeletedBusiness[];
+  onClose: () => void;
+  onRestored: (key: string) => void;
+}) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const restore = useMutation({
+    mutationFn: (item: DeletedBusiness) => api.businesses.restore(item.file),
+    onSuccess: async (restored, item) => {
+      await client.invalidateQueries({ queryKey: ['businesses'] });
+      toast.show('success', `${item.name} restored.`);
+      onRestored(restored.key);
+    },
+  });
+
+  return (
+    <Dialog title="Restore a business" size="sm" onClose={onClose}>
+      <div className="stack gap-3">
+        {restore.error ? <Alert tone="error">{describe(restore.error).message}</Alert> : null}
+        <ul className="deleted-list">
+          {deleted.map((item) => (
+            <li key={item.file} className="deleted-list__item">
+              <span className="deleted-list__text">
+                <span className="deleted-list__name">{item.name}</span>
+                <span className="muted">Deleted {dateTime(item.deleted_at)}</span>
+              </span>
+              <Button
+                tone="secondary"
+                size="compact"
+                busy={restore.isPending && restore.variables?.file === item.file}
+                disabled={restore.isPending}
+                onClick={() => restore.mutate(item)}
+              >
+                Restore
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </Dialog>
   );
 }
 

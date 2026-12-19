@@ -6,11 +6,14 @@
  * condition is met. The screen shows the same distinction in its words.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
-import type { CustomerDeposit, SalesInvoice } from "@/api/types";
+import type { CustomerDeposit, PaymentChoice, SalesInvoice } from "@/api/types";
+import { PartyFinder } from "@/components/finders";
+import { RecordLink, Related } from "@/components/links";
+import { GenerateDocumentDialog } from "@/components/payment";
 import {
   Alert,
   Button,
@@ -32,7 +35,9 @@ import {
 import { isZero } from "@/lib/decimal";
 import { describe } from "@/lib/errors";
 import { date as formatDate, money, quantity } from "@/lib/format";
+import { useDetour, useResume } from "@/lib/detour";
 import { useCurrency, useSession } from "@/lib/session";
+import { useInstruction } from "@/lib/view";
 
 type View = "invoices" | "collections" | "ageing" | "receipts" | "deposits";
 
@@ -47,10 +52,35 @@ export function Receivables() {
   const { can } = useSession();
   const [view, setView] = useState<View>("invoices");
   const [issuing, setIssuing] = useState(false);
-  const [receiving, setReceiving] = useState(false);
-  const [depositing, setDepositing] = useState(false);
+  const [receiving, setReceiving] = useState<ReceiptState | null>(null);
+  const [depositing, setDepositing] = useState<DepositState | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [statementFor, setStatementFor] = useState<{ id: string; name: string } | null>(null);
+  const detour = useDetour();
+
+  /* ?invoice=<id> arrives from a record that names the invoice: open it. */
+  const [asked, forgetAsked] = useInstruction("invoice");
+  useEffect(() => {
+    if (!asked) return;
+    forgetAsked();
+    setOpenId(asked);
+  }, [asked, forgetAsked]);
+
+  /* A payer not yet on file: add them, and come back to the payment as it was left. */
+  const addCustomer = (slot: "receipt" | "deposit", from: string, typed: string, state: unknown) =>
+    detour({
+      kind: "customer",
+      slot,
+      from,
+      name: typed,
+      state,
+      origin: "/finance?tab=receivables",
+    });
+  useResume<ReceiptState | DepositState>((saved, slot, created) => {
+    const customer = created ?? saved.customer;
+    if (slot === "receipt") setReceiving({ ...(saved as ReceiptState), customer });
+    if (slot === "deposit") setDepositing({ ...(saved as DepositState), customer });
+  });
 
   return (
     <div className="stack gap-5">
@@ -69,8 +99,8 @@ export function Receivables() {
         <div className="row gap-2">
           {can("receipt.manage") ? (
             <>
-              <Button onClick={() => setDepositing(true)}>Take a deposit</Button>
-              <Button onClick={() => setReceiving(true)}>Record a receipt</Button>
+              <Button onClick={() => setDepositing(blankDeposit())}>Take a deposit</Button>
+              <Button onClick={() => setReceiving(blankReceipt())}>Record a receipt</Button>
             </>
           ) : null}
           {can("sales_invoice.issue") ? (
@@ -96,8 +126,20 @@ export function Receivables() {
           }}
         />
       ) : null}
-      {receiving ? <ReceiptDialog onClose={() => setReceiving(false)} /> : null}
-      {depositing ? <DepositDialog onClose={() => setDepositing(false)} /> : null}
+      {receiving ? (
+        <ReceiptDialog
+          restored={receiving}
+          onClose={() => setReceiving(null)}
+          onNewCustomer={(typed, state) => addCustomer("receipt", "Record a receipt", typed, state)}
+        />
+      ) : null}
+      {depositing ? (
+        <DepositDialog
+          restored={depositing}
+          onClose={() => setDepositing(null)}
+          onNewCustomer={(typed, state) => addCustomer("deposit", "Take a deposit", typed, state)}
+        />
+      ) : null}
       {openId ? <InvoiceDialog invoiceId={openId} onClose={() => setOpenId(null)} /> : null}
       {statementFor ? (
         <StatementDialog customer={statementFor} onClose={() => setStatementFor(null)} />
@@ -147,10 +189,20 @@ function InvoiceList({ onOpen }: { onOpen: (id: string) => void }) {
                     {item.number}
                   </button>
                   <div className="cell-note">
-                    {item.origin === "pos_sale" ? "Register sale on account" : item.order_number}
+                    {item.origin === "pos_sale" ? (
+                      "Register sale on account"
+                    ) : (
+                      <RecordLink kind="order" id={item.order_id}>
+                        {item.order_number}
+                      </RecordLink>
+                    )}
                   </div>
                 </td>
-                <td>{item.customer}</td>
+                <td>
+                  <RecordLink kind="party" id={item.customer_id}>
+                    {item.customer}
+                  </RecordLink>
+                </td>
                 <td>
                   {formatDate(item.due_on)}
                   {item.days_overdue > 0 ? (
@@ -330,7 +382,11 @@ function ReceiptList() {
                     {item.reference ? ` · ${item.reference}` : ""}
                   </div>
                 </td>
-                <td>{item.customer}</td>
+                <td>
+                  <RecordLink kind="party" id={item.customer_id}>
+                    {item.customer}
+                  </RecordLink>
+                </td>
                 <td>{item.account}</td>
                 <td className="numeric">{money(item.amount, currency)}</td>
                 <td className="numeric">
@@ -377,10 +433,21 @@ function DepositList() {
                   {item.number}
                   <div className="cell-note">
                     {formatDate(item.received_on)}
-                    {item.order_number ? ` · ${item.order_number}` : ""}
+                    {item.order_number ? (
+                      <>
+                        {" · "}
+                        <RecordLink kind="order" id={item.order_id}>
+                          {item.order_number}
+                        </RecordLink>
+                      </>
+                    ) : null}
                   </div>
                 </td>
-                <td>{item.customer}</td>
+                <td>
+                  <RecordLink kind="party" id={item.customer_id}>
+                    {item.customer}
+                  </RecordLink>
+                </td>
                 <td>{item.condition_label}</td>
                 <td>
                   <StatusChip tone={depositTone(item)}>{item.state.replace("_", " ")}</StatusChip>
@@ -406,75 +473,56 @@ function useAccounts() {
   return useQuery({ queryKey: ["treasury", "accounts"], queryFn: () => api.treasury.accounts() });
 }
 
-function useCustomers(term: string) {
-  return useQuery({
-    queryKey: ["receivables", "customers", term],
-    queryFn: () => api.parties.search({ term, kind: "customer", limit: 8 }),
-    enabled: term.trim().length >= 2,
-  });
+type Payer = { id: string; name: string } | null;
+
+/** A receipt as it is being written, kept while the payer is added. */
+export interface ReceiptState {
+  customer: Payer;
+  amount: string;
+  account: string;
+  reference: string;
 }
 
-function CustomerField({
-  value,
-  onChoose,
+export function blankReceipt(): ReceiptState {
+  return { customer: null, amount: "", account: "", reference: "" };
+}
+
+/** A deposit as it is being written, kept while the payer is added. */
+export interface DepositState {
+  customer: Payer;
+  amount: string;
+  account: string;
+  order: string;
+  condition: "on_invoice" | "on_delivery";
+}
+
+export function blankDeposit(): DepositState {
+  return { customer: null, amount: "", account: "", order: "", condition: "on_invoice" };
+}
+
+export function ReceiptDialog({
+  onClose,
+  preset,
+  restored,
+  onNewCustomer,
+  title = "Record a receipt",
 }: {
-  value: { id: string; name: string } | null;
-  onChoose: (customer: { id: string; name: string }) => void;
+  onClose: () => void;
+  /** From a record that knows who is paying and how much is owed. */
+  preset?: { customer: { id: string; name: string }; amount?: string };
+  /** As it was left, on coming back from adding the payer. */
+  restored?: ReceiptState;
+  /** Offer to add a payer not yet on file, putting this receipt aside meanwhile. */
+  onNewCustomer?: (typed: string, state: ReceiptState) => void;
+  title?: string;
 }) {
-  const [term, setTerm] = useState("");
-  const found = useCustomers(term);
-  if (value) {
-    return (
-      <Field label="Customer" required>
-        {(id) => (
-          <div className="row gap-2" id={id}>
-            <strong>{value.name}</strong>
-            <Button size="compact" tone="plain" onClick={() => onChoose({ id: "", name: "" })}>
-              Change
-            </Button>
-          </div>
-        )}
-      </Field>
-    );
-  }
-  return (
-    <div className="stack gap-2">
-      <Field label="Customer" required>
-        {(id) => (
-          <TextInput
-            id={id}
-            autoFocus
-            value={term}
-            onChange={(e) => setTerm(e.target.value)}
-            placeholder="Name or code"
-          />
-        )}
-      </Field>
-      <div className="register__matches">
-        {(found.data?.items ?? []).map((party) => (
-          <button
-            key={party.id}
-            type="button"
-            className="register__match"
-            onClick={() => onChoose({ id: party.id, name: party.name })}
-          >
-            <span>{party.name}</span>
-            <span className="cell-note">{party.code}</span>
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function ReceiptDialog({ onClose }: { onClose: () => void }) {
   const queries = useQueryClient();
   const toast = useToast();
   const accounts = useAccounts();
-  const [customer, setCustomer] = useState<{ id: string; name: string } | null>(null);
-  const [amount, setAmount] = useState("");
-  const [account, setAccount] = useState("");
-  const [reference, setReference] = useState("");
+  const [customer, setCustomer] = useState<Payer>(restored?.customer ?? preset?.customer ?? null);
+  const [amount, setAmount] = useState(restored?.amount ?? preset?.amount ?? "");
+  const [account, setAccount] = useState(restored?.account ?? "");
+  const [reference, setReference] = useState(restored?.reference ?? "");
   const chosen = customer && customer.id ? customer : null;
 
   const save = useMutation({
@@ -488,14 +536,15 @@ function ReceiptDialog({ onClose }: { onClose: () => void }) {
     onSuccess: (made) => {
       void queries.invalidateQueries({ queryKey: ["receivables"] });
       void queries.invalidateQueries({ queryKey: ["treasury"] });
-      toast.show("success", `${made.number}: allocated to the oldest invoices first.`);
+      void queries.invalidateQueries({ queryKey: ["sales"] });
+      toast.show("success", `${made.number} recorded.`);
       onClose();
     },
   });
 
   return (
     <Dialog
-      title="Record a receipt"
+      title={title}
       onClose={onClose}
       footer={
         <>
@@ -509,14 +558,25 @@ function ReceiptDialog({ onClose }: { onClose: () => void }) {
             disabled={!chosen || !amount}
             onClick={() => save.mutate()}
           >
-            Record receipt
+            Record payment
           </Button>
         </>
       }
     >
       <div className="stack gap-4">
         {save.isError ? <Alert tone="error" title={describe(save.error).message} /> : null}
-        <CustomerField value={chosen} onChoose={(next) => setCustomer(next.id ? next : null)} />
+        <PartyFinder
+          label="Customer"
+          kind="customer"
+          autoFocus={!chosen}
+          selected={chosen}
+          onSelect={(party) => setCustomer(party ? { id: party.id, name: party.name } : null)}
+          onCreate={
+            onNewCustomer
+              ? (typed) => onNewCustomer(typed, { customer: null, amount, account, reference })
+              : undefined
+          }
+        />
         <div className="form-grid">
           <Field label="Amount received" required>
             {(id) => (
@@ -553,15 +613,26 @@ function ReceiptDialog({ onClose }: { onClose: () => void }) {
             )}
           </Field>
         </div>
-        <p className="cell-note">
-          Settles the customer's oldest invoices first. Anything over stays as their credit.
-        </p>
       </div>
     </Dialog>
   );
 }
 
-function DepositDialog({ onClose }: { onClose: () => void }) {
+export function DepositDialog({
+  onClose,
+  preset,
+  restored,
+  onNewCustomer,
+  title = "Take a deposit",
+}: {
+  onClose: () => void;
+  preset?: { customer: { id: string; name: string }; orderId: string; amount?: string };
+  /** As it was left, on coming back from adding the payer. */
+  restored?: DepositState;
+  /** Offer to add a payer not yet on file, putting this deposit aside meanwhile. */
+  onNewCustomer?: (typed: string, state: DepositState) => void;
+  title?: string;
+}) {
   const queries = useQueryClient();
   const toast = useToast();
   const accounts = useAccounts();
@@ -569,11 +640,13 @@ function DepositDialog({ onClose }: { onClose: () => void }) {
     queryKey: ["orders", "open"],
     queryFn: () => api.orders.list(undefined, 100),
   });
-  const [customer, setCustomer] = useState<{ id: string; name: string } | null>(null);
-  const [amount, setAmount] = useState("");
-  const [account, setAccount] = useState("");
-  const [order, setOrder] = useState("");
-  const [condition, setCondition] = useState<"on_invoice" | "on_delivery">("on_invoice");
+  const [customer, setCustomer] = useState<Payer>(restored?.customer ?? preset?.customer ?? null);
+  const [amount, setAmount] = useState(restored?.amount ?? preset?.amount ?? "");
+  const [account, setAccount] = useState(restored?.account ?? "");
+  const [order, setOrder] = useState(restored?.order ?? preset?.orderId ?? "");
+  const [condition, setCondition] = useState<"on_invoice" | "on_delivery">(
+    restored?.condition ?? "on_invoice",
+  );
   const chosen = customer && customer.id ? customer : null;
   const theirs = (orders.data ?? []).filter((item) => item.customer_fk === chosen?.id);
 
@@ -589,14 +662,15 @@ function DepositDialog({ onClose }: { onClose: () => void }) {
     onSuccess: (made) => {
       void queries.invalidateQueries({ queryKey: ["receivables"] });
       void queries.invalidateQueries({ queryKey: ["treasury"] });
-      toast.show("success", `${made.number}: held in customer deposits.`);
+      void queries.invalidateQueries({ queryKey: ["sales"] });
+      toast.show("success", `${made.number} recorded.`);
       onClose();
     },
   });
 
   return (
     <Dialog
-      title="Take a deposit"
+      title={title}
       onClose={onClose}
       footer={
         <>
@@ -610,14 +684,29 @@ function DepositDialog({ onClose }: { onClose: () => void }) {
             disabled={!chosen || !amount}
             onClick={() => save.mutate()}
           >
-            Take deposit
+            Record payment
           </Button>
         </>
       }
     >
       <div className="stack gap-4">
         {save.isError ? <Alert tone="error" title={describe(save.error).message} /> : null}
-        <CustomerField value={chosen} onChoose={(next) => setCustomer(next.id ? next : null)} />
+        <PartyFinder
+          label="Customer"
+          kind="customer"
+          autoFocus={!chosen}
+          selected={chosen}
+          onSelect={(party) => {
+            setCustomer(party ? { id: party.id, name: party.name } : null);
+            setOrder("");
+          }}
+          onCreate={
+            onNewCustomer
+              ? (typed) =>
+                  onNewCustomer(typed, { customer: null, amount, account, order: "", condition })
+              : undefined
+          }
+        />
         <div className="form-grid">
           <Field label="Amount" required>
             {(id) => (
@@ -676,12 +765,17 @@ function DepositDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-function IssueDialog({
+export function IssueDialog({
   onClose,
   onIssued,
+  presetOrderId,
+  presetBasis,
 }: {
   onClose: () => void;
   onIssued: (id: string) => void;
+  presetOrderId?: string;
+  /** Bill the order as ordered, for orders that are never shipped. */
+  presetBasis?: "delivered" | "ordered";
 }) {
   const queries = useQueryClient();
   const currency = useCurrency();
@@ -689,8 +783,8 @@ function IssueDialog({
     queryKey: ["orders", "open"],
     queryFn: () => api.orders.list(undefined, 100),
   });
-  const [orderId, setOrderId] = useState("");
-  const [basis, setBasis] = useState<"delivered" | "ordered">("delivered");
+  const [orderId, setOrderId] = useState(presetOrderId ?? "");
+  const [basis, setBasis] = useState<"delivered" | "ordered">(presetBasis ?? "delivered");
   const [override, setOverride] = useState("");
   const lines = useQuery({
     queryKey: ["receivables", "invoiceable", orderId],
@@ -707,6 +801,7 @@ function IssueDialog({
       }),
     onSuccess: (made) => {
       void queries.invalidateQueries({ queryKey: ["receivables"] });
+      void queries.invalidateQueries({ queryKey: ["sales"] });
       onIssued(made.id);
     },
   });
@@ -786,11 +881,7 @@ function IssueDialog({
           </table>
         ) : null}
         {overLimit ? (
-          <Field
-            label="Reason for exceeding the credit limit"
-            required
-            hint="Needs payment approval."
-          >
+          <Field label="Reason for exceeding the credit limit" required>
             {(id) => (
               <TextInput id={id} value={override} onChange={(e) => setOverride(e.target.value)} />
             )}
@@ -815,6 +906,7 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
   const [kind, setKind] = useState<"contact" | "promise" | "dispute" | "resolved">("contact");
   const [promisedOn, setPromisedOn] = useState("");
   const [creditQuantities, setCreditQuantities] = useState<Record<string, string>>({});
+  const [generating, setGenerating] = useState(false);
 
   const refresh = () => {
     void queries.invalidateQueries({ queryKey: ["receivables"] });
@@ -849,11 +941,12 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
   });
   /* Rendered by the service from the invoice, then opened. */
   const onPaper = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (choice: PaymentChoice) => {
       const issued = await api.documents.issue({
         type_code: "invoice",
         source_type: "sales_invoice",
         source_id: invoiceId,
+        ...choice,
       });
       const url = await api.documents.file(issued.id);
       window.open(url, "_blank", "noreferrer");
@@ -861,9 +954,11 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
       return issued;
     },
     onSuccess: (issued) => {
+      setGenerating(false);
       void queries.invalidateQueries({ queryKey: ["documents"] });
       toast.show("success", `Invoice ${issued.number} rendered. A copy is kept under Documents.`);
     },
+    onError: (error) => toast.show("error", describe(error).message),
   });
   const writeOff = useMutation({
     mutationFn: () => api.receivables.writeOff(invoiceId, text),
@@ -872,8 +967,20 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
       toast.show("success", "Written off.");
     },
   });
-  const failure = note.error ?? credit.error ?? writeOff.error ?? onPaper.error;
+  const failure = note.error ?? credit.error ?? writeOff.error;
   const data = invoice.data;
+
+  // One modal at a time: choosing what the invoice prints replaces the record, and returns to it.
+  if (data && generating) {
+    return (
+      <GenerateDocumentDialog
+        title={`Invoice ${data.number}`}
+        busy={onPaper.isPending}
+        onClose={() => setGenerating(false)}
+        onGenerate={(choice) => onPaper.mutate(choice)}
+      />
+    );
+  }
 
   return (
     <Dialog title={data ? `Invoice ${data.number}` : "Invoice"} size="lg" onClose={onClose}>
@@ -882,9 +989,24 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
       ) : (
         <div className="stack gap-5">
           {failure ? <Alert tone="error" title={describe(failure).message} /> : null}
+          <Related
+            items={[
+              [
+                "Customer",
+                <RecordLink kind="party" id={data.customer_id}>
+                  {data.customer ?? "Customer"}
+                </RecordLink>,
+              ],
+              data.order_id !== null && [
+                "Order",
+                <RecordLink kind="order" id={data.order_id}>
+                  {data.order_number ?? "Order"}
+                </RecordLink>,
+              ],
+            ]}
+          />
           <Details
             rows={[
-              ["Customer", data.customer],
               ["Issued", formatDate(data.issued_on)],
               [
                 "Due",
@@ -943,8 +1065,7 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
               {can("document.issue") ? (
                 <Button
                   tone="primary"
-                  busy={onPaper.isPending}
-                  onClick={() => onPaper.mutate()}
+                  onClick={() => setGenerating(true)}
                 >
                   Invoice PDF
                 </Button>

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session as DbSession
 
 from nickland.application.audit import AuditRecorder
 from nickland.application.context import AnyActor
+from nickland.application.references import in_words, uses_of
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
 from nickland.domain.money import ZERO, divide, money, multiply
 from nickland.domain.organisation import DocumentKind
@@ -48,6 +49,10 @@ ONE = Decimal("1")
 # --------------------------------------------------------------------------------------
 # Drafts
 # --------------------------------------------------------------------------------------
+
+
+#: A request still at the counter: sourcing or quoting moves it on by itself.
+_NOT_YET_SOURCING = frozenset({RequestState.DRAFT.value, RequestState.OPEN.value})
 
 
 @dataclass(slots=True)
@@ -327,6 +332,29 @@ class SourcingService:
         )
         return request
 
+    def delete_request(self, actor: AnyActor, request_id: uuid.UUID) -> None:
+        """Delete a request recorded in error, while nothing has been built on it."""
+        actor.require("rfq.manage")
+        request = self.require_request(actor, request_id)
+        uses = uses_of(self._db, "quotation_requests", request.id)
+        if uses:
+            raise ConflictError(
+                f"{request.number} is on {in_words(uses)}, so it cannot be deleted. "
+                "Cancel it instead."
+            )
+        before = as_dict(request)
+        self._db.delete(request)
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "quotation_request_deleted",
+            entity_type="quotation_request",
+            entity_id=request_id,
+            entity_label=request.number,
+            before=before,
+            after=None,
+        )
+
     # -- requests to suppliers --------------------------------------------------------
 
     def create_supplier_request(
@@ -425,7 +453,8 @@ class SourcingService:
 
         if supplier_request.request_fk is not None:
             request = self._db.get(QuotationRequest, supplier_request.request_fk)
-            if request is not None and request.state == RequestState.OPEN.value:
+            # Asking a supplier is the sourcing; the request moves on without a click.
+            if request is not None and request.state in _NOT_YET_SOURCING:
                 request.state = RequestState.SOURCING.value
 
         self._db.flush()
@@ -560,6 +589,11 @@ class SourcingService:
             supplier_request = self.require_supplier_request(actor, draft.supplier_request_id)
             if supplier_request.state == SupplierRequestState.SENT.value:
                 supplier_request.state = SupplierRequestState.ANSWERED.value
+        if request_id is not None:
+            # A supplier's price against the request is sourcing it.
+            request = self._db.get(QuotationRequest, request_id)
+            if request is not None and request.state in _NOT_YET_SOURCING:
+                request.state = RequestState.SOURCING.value
                 self._db.flush()
 
         self._audit.record(

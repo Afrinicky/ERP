@@ -20,6 +20,7 @@ import {
   Tabs,
   type Tone,
 } from "@/components/primitives";
+import { RecordLink } from "@/components/links";
 import { ContextBar, PageHeading, WorkSurface } from "@/components/shell";
 import { date as formatDate, quantity } from "@/lib/format";
 import { useSession } from "@/lib/session";
@@ -71,6 +72,13 @@ export function Dispatch() {
     if (mayDispatch) setPreparing(true);
     else forget();
   }, [forOrder, forget, mayDispatch]);
+  /* ?shipment=<id> opens that shipment, for the step an order is waiting on. */
+  const [forShipment, forgetShipment] = useInstruction("shipment");
+  useEffect(() => {
+    if (!forShipment) return;
+    setOpenId(forShipment);
+    forgetShipment();
+  }, [forShipment, forgetShipment]);
   const current = VIEWS.find((item) => item.id === view) ?? VIEWS[0]!;
 
   const shipments = useQuery({
@@ -175,7 +183,18 @@ function ShipmentTable({ rows, onOpen }: { rows: Shipment[]; onOpen: (id: string
                   <span className="cell-note">Waybill {item.waybill.number}</span>
                 ) : null}
               </td>
-              <td>{item.customer ?? "—"}</td>
+              <td>
+                <RecordLink kind="party" id={item.customer_id}>
+                  {item.customer ?? "—"}
+                </RecordLink>
+                {item.order_number ? (
+                  <span className="cell-note">
+                    <RecordLink kind="order" id={item.order_id}>
+                      {item.order_number}
+                    </RecordLink>
+                  </span>
+                ) : null}
+              </td>
               <td>
                 {item.lines.map((line) => `${quantity(line.quantity)} × ${line.sku}`).join(", ")}
                 {item.exceptions.length ? (

@@ -329,6 +329,7 @@ class BankAccount:
     account_number: str | None = None
     currency: str | None = None
     swift: str | None = None
+    note: str | None = None
 
 
 @dataclass(slots=True)

@@ -158,6 +158,7 @@ class InvoiceReply(Reply):
     origin: str
     customer_id: uuid.UUID
     customer: str | None
+    order_id: uuid.UUID | None = None
     order_number: str | None
     issued_on: date
     due_on: date
@@ -258,6 +259,7 @@ class DepositReply(Reply):
     number: str
     customer_id: uuid.UUID
     customer: str | None
+    order_id: uuid.UUID | None = None
     order_number: str | None
     received_on: date
     amount: Decimal
