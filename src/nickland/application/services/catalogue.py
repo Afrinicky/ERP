@@ -23,7 +23,7 @@ from nickland.domain.catalogue import (
     assert_tracking_consistent,
     derive_variant_sku,
     sku_category,
-    sku_stem,
+    sku_initials,
     validate_barcode,
     validate_sku,
     variant_label,
@@ -879,9 +879,9 @@ _SKU_EXHAUSTED = (
 
 
 def _sku_values(name: str, category: ProductCategory | None) -> dict[str, str]:
-    """What an automatic SKU is built from: ``{name}`` and ``{category}``."""
+    """What an automatic SKU is built from: ``{initials}`` and ``{category}``."""
     return {
-        "name": sku_stem(name) or "ITEM",
+        "initials": sku_initials(name),
         "category": sku_category(category.code if category else None),
     }
 

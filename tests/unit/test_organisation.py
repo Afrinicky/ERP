@@ -86,16 +86,21 @@ def test_invalid_codes(raw: str) -> None:
 
 
 class TestSkuPattern:
-    def test_a_sku_is_the_name_then_a_running_number(self) -> None:
-        assert SKU_PATTERN.render(counter=7, on=ON, values={"name": "PAT-MON"}) == "PAT-MON-0007"
+    def test_a_sku_is_initials_a_running_number_and_a_check_letter(self) -> None:
+        assert SKU_PATTERN.render(counter=1, on=ON, values={"initials": "PM"}) == "PM0001G"
+        assert SKU_PATTERN.render(counter=107, on=ON, values={"initials": "CT"}) == "CT0107B"
 
     def test_a_blank_part_leaves_no_stray_separator(self) -> None:
-        pattern = NumberPattern("{category}-{name}-{counter:4}")
-        assert pattern.render(counter=1, on=ON, values={"name": "PAT-MON"}) == "PAT-MON-0001"
+        pattern = NumberPattern("{category}-{initials}{counter:4}{check}")
+        assert pattern.render(counter=1, on=ON, values={"initials": "PM"}) == "PM0001G"
         assert (
-            pattern.render(counter=1, on=ON, values={"name": "PAT-MON", "category": "MED"})
-            == "MED-PAT-MON-0001"
+            pattern.render(counter=1, on=ON, values={"initials": "PM", "category": "ME"})
+            == "ME-PM0001Q"
         )
+
+    def test_the_check_letter_covers_what_comes_before_it(self) -> None:
+        pattern = NumberPattern("{initials}{counter:4}{check}-{year2}")
+        assert pattern.render(counter=1, on=ON, values={"initials": "PM"}) == "PM0001G-26"
 
     def test_document_numbers_are_rendered_as_before(self) -> None:
         pattern = NumberPattern("{prefix}-{branch}-{counter}")
@@ -108,12 +113,15 @@ class TestSkuPattern:
             ResetCadence.ANNUALLY,
         )
 
-    def test_name_and_category_are_refused_in_a_document_pattern(self) -> None:
+    @pytest.mark.parametrize("template", ["{category}-{counter}", "{initials}{counter}{check}"])
+    def test_product_parts_are_refused_in_a_document_pattern(self, template: str) -> None:
         with pytest.raises(ValidationError, match="product SKU pattern"):
-            check_pattern("quotation", NumberPattern("{category}-{counter}"), "QTN")
+            check_pattern("quotation", NumberPattern(template), "QTN")
 
     def test_a_sku_pattern_that_can_overrun_forty_characters_is_refused(self) -> None:
         with pytest.raises(ValidationError, match="not a valid SKU"):
             check_pattern(
-                "product", NumberPattern("{prefix}-{year}{month}{day}-{name}-{counter:30}"), "SKU"
+                "product",
+                NumberPattern("{prefix}-{year}{month}{day}-{initials}-{counter:30}"),
+                "SKU",
             )

@@ -434,7 +434,7 @@ class OrganisationService:
         """Allocate the next document number.
 
         Allocation occurs inside the caller's transaction, so a rolled-back document
-        leaves no gap. ``values`` fills ``{name}`` and ``{category}`` in a SKU pattern.
+        leaves no gap. ``values`` fills ``{initials}`` and ``{category}`` in a SKU pattern.
 
         The counter is claimed by one statement that both reads and writes it, rather
         than by reading the row, adding one and writing it back. The read-then-write
@@ -580,5 +580,5 @@ class OrganisationService:
         return sequence
 
 
-_SAMPLE_PRODUCT = {"name": "PAT-MON", "category": "MED"}
-"""What a SKU pattern is previewed with: a patient monitor, in a medical category."""
+_SAMPLE_PRODUCT = {"initials": "PM", "category": "ME"}
+"""What a SKU pattern is previewed with: a patient monitor, in medical equipment."""

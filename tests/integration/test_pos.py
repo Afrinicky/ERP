@@ -44,6 +44,7 @@ from nickland.documents.render import warm_up_pdf
 from nickland.documents.service import DocumentRenderService
 from nickland.domain.errors import (
     ConflictError,
+    NotFoundError,
     PermissionDeniedError,
     StateTransitionError,
     ValidationError,
@@ -252,6 +253,18 @@ class TestTheCart:
         sale = pos.current_sale(admin)
         with pytest.raises(Exception, match="No item carries"):
             pos.scan(admin, sale.id, "0000000")
+
+    def test_a_mistyped_automatic_sku_is_named_as_mistyped(
+        self, pos: PosService, admin: Actor, shift
+    ) -> None:
+        """PM0001G is a valid automatic SKU; PM0011G fails its check letter."""
+        sale = pos.current_sale(admin)
+        with pytest.raises(NotFoundError, match="may have been mistyped") as mistyped:
+            pos.scan(admin, sale.id, "PM0011G")
+        assert mistyped.value.context == {"reason": "check_letter"}
+        with pytest.raises(NotFoundError) as unknown:
+            pos.scan(admin, sale.id, "PM0001G")
+        assert "mistyped" not in unknown.value.message
 
     def test_a_quantity_of_zero_removes_the_line(
         self, pos: PosService, admin: Actor, world: dict, shift

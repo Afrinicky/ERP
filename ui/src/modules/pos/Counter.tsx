@@ -139,6 +139,8 @@ function SalePanel({
   const [editing, setEditing] = useState<PosSaleLine | null>(null);
   const [choosingCustomer, setChoosingCustomer] = useState(false);
   const scanField = useRef<HTMLInputElement>(null);
+  /* A code refused as mistyped is not offered as a search as well. */
+  const mistyped = useRef("");
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -166,7 +168,9 @@ function SalePanel({
       setSearch("");
       return;
     }
-    const timer = window.setTimeout(() => setSearch(typed), 200);
+    const timer = window.setTimeout(() => {
+      if (typed !== mistyped.current) setSearch(typed);
+    }, 200);
     return () => window.clearTimeout(timer);
   }, [code]);
 
@@ -178,10 +182,14 @@ function SalePanel({
       setSearch("");
     },
     onError: (error, value) => {
-      if (error instanceof ServiceError && error.status === 404 && /[a-z]/i.test(value)) {
+      const unknown = error instanceof ServiceError && error.status === 404;
+      if (unknown && error.detail.reason === "check_letter") {
+        mistyped.current = value;
+      } else if (unknown && /[a-z]/i.test(value)) {
         setSearch(value);
         return;
       }
+      setSearch("");
       toast.show("error", describe(error).message);
     },
   });

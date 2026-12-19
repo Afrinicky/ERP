@@ -130,29 +130,59 @@ _LINKING_WORDS = frozenset(
 )
 
 
-def sku_stem(name: str, *, words: int = 2, letters: int = 3) -> str:
-    """The part of an automatic SKU taken from the name: ``Patient monitor`` → ``PAT-MON``.
+def sku_initials(name: str) -> str:
+    """Two letters for an automatic SKU: ``Patient monitor`` → ``PM``.
 
-    The first letters of the first words, as Zoho builds a SKU from the item name, so
-    the code is readable on a shelf. Linking words are passed over while others remain,
-    so ``Box of gloves`` gives ``BOX-GLO``; accents are dropped, so ``Café`` gives
-    ``CAF``. A name with no letters or digits gives an empty stem, and the pattern
-    then closes up around it.
+    The initials of the first two words, or the first two letters of a one-word name,
+    so ``Stethoscope`` gives ``ST``. Linking words are passed over while others remain,
+    so ``Box of gloves`` gives ``BG``; accents are dropped, so ``Écran plat`` gives
+    ``EP``; figures are passed over, so ``Patient monitor, 5-parameter`` still gives
+    ``PM``. A name with fewer than two letters is made up with ``X``.
     """
     plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
-    found = re.findall(r"[A-Z0-9]+", plain.upper())
-    meaningful = [word for word in found if word not in _LINKING_WORDS] or found
-    return "-".join(word[:letters] for word in meaningful[:words])
+    found: list[str] = re.findall(r"[A-Z]+", plain.upper())
+    words = [word for word in found if word not in _LINKING_WORDS] or found
+    if len(words) >= 2:
+        return words[0][0] + words[1][0]
+    return (words[0][:2] if words else "").ljust(2, "X")
 
 
 def sku_category(code: str | None) -> str:
-    """The part of an automatic SKU taken from a category code: ``medical_equipment`` → ``MED``.
+    """Two letters for an automatic SKU from a category code: ``medical_equipment`` → ``ME``.
 
-    A category code is a machine code made from the category's name, so only the first
-    letters of its first word are taken, as a SKU's category part is a short department
-    mark rather than the whole name.
+    A category code is a machine code made from the category's name, so its initials
+    are taken as the name's are. No category gives nothing, and the pattern closes up.
     """
-    return sku_stem(code or "", words=1)
+    return sku_initials(code.replace("_", " ")) if code and code.strip() else ""
+
+
+_CHECK_LETTERS = "ABCDEFGHJKLMNPQRSTVWXYZ"
+"""Twenty-three letters: I, O and U are left out, being read as 1, 0 and V."""
+
+_AUTOMATIC_SHAPE = re.compile(r"^[A-Z]{2}\d{4,}[A-Z]$")
+
+
+def check_letter(body: str) -> str:
+    """The check letter of an automatic SKU, worked out from the characters before it.
+
+    Each character takes its base-36 value (0 to 9, then A to Z as 10 to 35), weighted
+    by its position; the remainder of the sum on division by 23 picks one of 23 letters,
+    as the control letter of the Spanish identity card is picked. Because 23 is prime
+    and neighbouring weights differ, a wrong digit or two neighbouring digits swapped
+    always gives a different letter, and so does a wrong letter unless A, B or C is
+    mistaken for X, Y or Z, whose values are 23 apart. A mistyped SKU therefore fails the
+    check rather than naming another product. Separators are not counted.
+    """
+    total = 0
+    for position, character in enumerate(re.findall(r"[A-Z0-9]", body.upper())):
+        total += (position % 22 + 1) * int(character, 36)
+    return _CHECK_LETTERS[total % 23]
+
+
+def looks_mistyped(code: str) -> bool:
+    """Whether a code has the shape of an automatic SKU but fails its check letter."""
+    candidate = code.strip().upper()
+    return bool(_AUTOMATIC_SHAPE.match(candidate)) and check_letter(candidate[:-1]) != candidate[-1]
 
 
 def check_digit(digits: str) -> int:

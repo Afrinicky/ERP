@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
 
+from nickland.domain.catalogue import check_letter, validate_sku
 from nickland.domain.errors import ValidationError
 
 
@@ -80,16 +81,29 @@ class ResetCadence(StrEnum):
 
 
 _PLACEHOLDER = re.compile(
-    r"\{(prefix|branch|year|year2|month|day|name|category|counter(?::\d+)?)\}"
+    r"\{(prefix|branch|year|year2|month|day|initials|category|check|counter(?::\d+)?)\}"
 )
 _ALLOWED = frozenset(
-    {"prefix", "branch", "year", "year2", "month", "day", "name", "category", "counter"}
+    {
+        "prefix",
+        "branch",
+        "year",
+        "year2",
+        "month",
+        "day",
+        "initials",
+        "category",
+        "check",
+        "counter",
+    }
 )
 
-PRODUCT_PLACEHOLDERS = frozenset({"name", "category"})
+PRODUCT_PLACEHOLDERS = frozenset({"initials", "category", "check"})
 """Placeholders filled from the product being numbered, so a SKU pattern alone takes them."""
 
 _DOUBLED_SEPARATOR = re.compile(r"([-._/])[-._/]+")
+_CHECK_MARK = "\x00"
+"""Holds the place of ``{check}`` until what comes before it is known."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +112,8 @@ class NumberPattern:
 
     Supported placeholders: ``{prefix}``, ``{branch}``, ``{year}``, ``{year2}``,
     ``{month}``, ``{day}`` and ``{counter}`` or ``{counter:N}`` for zero padding. A SKU
-    pattern may also take ``{name}`` and ``{category}``, filled from the product.
+    pattern may also take ``{initials}`` and ``{category}``, filled from the product, and
+    ``{check}``, a check letter worked out from whatever comes before it.
     """
 
     template: str
@@ -133,10 +148,11 @@ class NumberPattern:
     ) -> str:
         """Produce a document number.
 
-        ``values`` fills ``{name}`` and ``{category}``. Either may be blank, as for a
+        ``values`` fills ``{initials}`` and ``{category}``. Either may be blank, as for a
         product with no category, so where the pattern uses them a separator left
-        doubled or hanging at either end is closed up: ``{category}-{name}-{counter}``
-        gives ``PAT-MON-0001``, not ``-PAT-MON-0001``.
+        doubled or hanging at either end is closed up: ``{category}-{initials}{counter}``
+        gives ``PM0001``, not ``-PM0001``. ``{check}`` is filled last, from the letters
+        and digits before it once everything else is in place.
         """
         given = values or {}
 
@@ -152,19 +168,23 @@ class NumberPattern:
                 "year2": f"{on.year % 100:02d}",
                 "month": f"{on.month:02d}",
                 "day": f"{on.day:02d}",
-                "name": given.get("name", ""),
+                "initials": given.get("initials", ""),
                 "category": given.get("category", ""),
+                "check": _CHECK_MARK,
             }[token]
 
         rendered = _PLACEHOLDER.sub(substitute, self.template)
         if self.placeholders & PRODUCT_PLACEHOLDERS:
             rendered = _DOUBLED_SEPARATOR.sub(r"\1", rendered).strip("-._/")
+        while _CHECK_MARK in rendered:
+            at = rendered.index(_CHECK_MARK)
+            rendered = rendered[:at] + check_letter(rendered[:at]) + rendered[at + 1 :]
         return rendered
 
 
 DEFAULT_PATTERN = NumberPattern("{prefix}-{year}-{counter:4}")
-SKU_PATTERN = NumberPattern("{name}-{counter:4}")
-"""Letters of the product's name, then a running number: ``PAT-MON-0001``."""
+SKU_PATTERN = NumberPattern("{initials}{counter:4}{check}")
+"""The name's initials, a running number and a check letter: ``PM0001G``."""
 
 
 def default_numbering(kind: DocumentKind) -> tuple[NumberPattern, ResetCadence]:
@@ -192,9 +212,9 @@ def check_pattern(document_kind: str, pattern: NumberPattern, prefix: str) -> No
 
     ``document_kind`` is a sequence's kind: a built-in kind or a designed type's code.
 
-    ``{name}`` and ``{category}`` come from a product, so a document pattern cannot use
-    them. A SKU pattern must make a valid SKU even from the longest name and category,
-    and the largest running number, it will meet.
+    ``{initials}``, ``{category}`` and ``{check}`` belong to a product's SKU, so a document
+    pattern cannot use them. A SKU pattern must make a valid SKU even from the longest
+    initials and category, and the largest running number, it will meet.
     """
     if document_kind != DocumentKind.PRODUCT:
         used = sorted(pattern.placeholders & PRODUCT_PLACEHOLDERS)
@@ -205,13 +225,11 @@ def check_pattern(document_kind: str, pattern: NumberPattern, prefix: str) -> No
             )
         return
 
-    from nickland.domain.catalogue import validate_sku
-
     longest = pattern.render(
         counter=9_999_999,
         prefix=prefix,
         on=date(2099, 12, 31),
-        values={"name": "WWW-WWW", "category": "WWW"},
+        values={"initials": "WW", "category": "WW"},
     )
     shortest = pattern.render(counter=1, prefix=prefix, on=date(2099, 12, 31), values={})
     for sample in (longest, shortest):

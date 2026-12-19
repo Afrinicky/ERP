@@ -44,8 +44,9 @@ const PLACEHOLDERS = [
 
 /* The SKU series is numbered from the product, not from a branch or a document. */
 const SKU_PLACEHOLDERS = [
-  ['{name}', 'First letters of the product name, such as PAT-MON'],
-  ['{category}', 'First letters of the category code, such as MED'],
+  ['{initials}', 'Initials of the product name, such as PM'],
+  ['{category}', 'Initials of the category, such as ME'],
+  ['{check}', 'A check letter worked out from what comes before it'],
   ...PLACEHOLDERS.filter(([token]) => token !== '{branch}'),
 ];
 

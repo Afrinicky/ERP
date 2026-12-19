@@ -225,7 +225,7 @@ class TestRowsWithoutSku:
         report = importer.commit(admin, kind=ImportKind.PRODUCTS, filename="a.csv", content=content)
         assert report.committed
         assert report.to_create == 2
-        assert set(db.scalars(select(Product.sku))) == {"PAT-MON-0001", "SYR-PUM-0002"}
+        assert set(db.scalars(select(Product.sku))) == {"PM0001G", "SP0002Y"}
 
     def test_importing_the_same_file_again_amends_by_name(
         self, importer: ImportService, admin: Actor, db: Session

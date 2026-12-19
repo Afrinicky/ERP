@@ -1,9 +1,10 @@
 """product sku series
 
 Seeds, into every business set up before this revision, the numbering sequence a new
-product's SKU is taken from when none is typed: the first letters of the name and a
-running number that never restarts, ``{name}-{counter:4}``, so the first product added
-is ``PAT-MON-0001``. Existing SKUs are left as they are.
+product's SKU is taken from when none is typed: the initials of the name, a running
+number that never restarts and a check letter, ``{initials}{counter:4}{check}``, so the
+first product added, a patient monitor, is ``PM0001G``. Existing SKUs are left as they
+are.
 
 Revision: 5c2e8f1a9d47
 Previous: 2303100c84fb
@@ -52,7 +53,7 @@ def upgrade() -> None:
         ).bindparams(
             *([sa.bindparam("id_prefix", "5c2e8f1a")] if sqlite else []),
             # Bound rather than written in: text() would read the ":4" as a parameter.
-            sa.bindparam("pattern", "{name}-{counter:4}"),
+            sa.bindparam("pattern", "{initials}{counter:4}{check}"),
         )
     )
 

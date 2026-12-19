@@ -15,10 +15,12 @@ from nickland.domain.catalogue import (
     assert_stock_permitted,
     assert_tracking_consistent,
     check_digit,
+    check_letter,
     convert,
     derive_variant_sku,
+    looks_mistyped,
     sku_category,
-    sku_stem,
+    sku_initials,
     validate_barcode,
     validate_sku,
     variant_label,
@@ -207,27 +209,70 @@ class TestVariants:
 
 class TestAutomaticSkuParts:
     @pytest.mark.parametrize(
-        ("name", "stem"),
+        ("name", "initials"),
         [
-            ("Patient monitor, 5-parameter", "PAT-MON"),
-            ("Syringe pump, single channel", "SYR-PUM"),
-            ("Box of gloves", "BOX-GLO"),
-            ("The pump", "PUM"),
-            ("Stethoscope", "STE"),
-            ("3M Micropore tape", "3M-MIC"),
-            ("Café crème", "CAF-CRE"),
+            ("Patient monitor, 5-parameter", "PM"),
+            ("Syringe pump, single channel", "SP"),
+            ("Box of gloves", "BG"),
+            ("The pump", "PU"),
+            ("Stethoscope", "ST"),
+            ("3M Micropore tape", "MM"),
+            ("Écran plat", "EP"),
             ("Of", "OF"),
-            ("---", ""),
+            ("---", "XX"),
+            ("x", "XX"),
         ],
     )
-    def test_the_name_gives_the_first_letters_of_its_first_words(
-        self, name: str, stem: str
-    ) -> None:
-        assert sku_stem(name) == stem
+    def test_the_name_gives_two_initials(self, name: str, initials: str) -> None:
+        assert sku_initials(name) == initials
 
     @pytest.mark.parametrize(
         ("code", "part"),
-        [("medical_equipment", "MED"), ("eqp", "EQP"), ("", ""), (None, "")],
+        [("medical_equipment", "ME"), ("eqp", "EQ"), ("", ""), (None, "")],
     )
-    def test_a_category_code_gives_its_first_letters(self, code: str | None, part: str) -> None:
+    def test_a_category_code_gives_its_initials(self, code: str | None, part: str) -> None:
         assert sku_category(code) == part
+
+
+class TestCheckLetter:
+    @pytest.mark.parametrize(
+        ("body", "letter"),
+        [("CT0107", "B"), ("PM0001", "G"), ("PM0002", "N"), ("SP0001", "R")],
+    )
+    def test_the_check_letter_is_worked_out_from_the_rest(self, body: str, letter: str) -> None:
+        assert check_letter(body) == letter
+
+    def test_separators_and_case_are_not_counted(self) -> None:
+        assert check_letter("me-pm0001") == check_letter("MEPM0001")
+
+    def test_a_check_letter_is_never_one_read_as_a_figure(self) -> None:
+        letters = {check_letter(f"PM{number:04d}") for number in range(1, 500)}
+        assert letters.isdisjoint({"I", "O", "U"})
+        assert len(letters) == 23
+
+    def test_one_wrong_or_two_swapped_digits_change_the_letter(self) -> None:
+        body = "CT0107"
+        for at in range(2, len(body)):
+            for digit in "0123456789":
+                if digit != body[at]:
+                    wrong = body[:at] + digit + body[at + 1 :]
+                    assert check_letter(wrong) != check_letter(body)
+        for at in range(2, len(body) - 1):
+            if body[at] != body[at + 1]:
+                swapped = body[:at] + body[at + 1] + body[at] + body[at + 2 :]
+                assert check_letter(swapped) != check_letter(body)
+
+    @pytest.mark.parametrize(
+        ("code", "mistyped"),
+        [
+            ("CT0107B", False),
+            (" ct0107b ", False),
+            ("CT0107C", True),
+            ("CT0170B", True),
+            ("CT0107", False),
+            ("MON-12L", False),
+            ("GLOVE-M", False),
+        ],
+    )
+    def test_only_an_automatic_shaped_code_is_checked(self, code: str, mistyped: bool) -> None:
+        assert looks_mistyped(code) is mistyped
