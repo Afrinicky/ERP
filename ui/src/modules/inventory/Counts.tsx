@@ -15,12 +15,14 @@ import {
   Card,
   Dialog,
   EmptyState,
+  RowMenu,
   Skeleton,
   StatusChip,
   TextInput,
   type Tone,
   useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, quantity } from "@/lib/format";
 
@@ -36,6 +38,7 @@ const STATE: Record<StockCountSheet["state"], [string, Tone]> = {
 export function Counts({ canCount, canApprove }: { canCount: boolean; canApprove: boolean }) {
   const [opening, setOpening] = useState(false);
   const [sheetId, setSheetId] = useState<string | null>(null);
+  const purge = usePurge();
   const counts = useQuery({
     queryKey: ["inventory", "counts"],
     queryFn: () => api.inventory.counts(),
@@ -101,6 +104,10 @@ export function Counts({ canCount, canApprove }: { canCount: boolean; canApprove
                       <Button tone="plain" size="compact" onClick={() => setSheetId(item.id)}>
                         Open
                       </Button>
+                      <RowMenu
+                        label={`More for ${item.number ?? "count"}`}
+                        items={[purge.item("count", item.id)]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -118,6 +125,7 @@ export function Counts({ canCount, canApprove }: { canCount: boolean; canApprove
           }}
         />
       ) : null}
+      {purge.dialog}
       {sheetId ? (
         <Sheet
           countId={sheetId}

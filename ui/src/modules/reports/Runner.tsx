@@ -8,6 +8,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 
 import { api } from "@/api/client";
+import { saveFile } from "@/lib/paper";
 import type { ReportCatalogueEntry, ReportParameters, ReportResult, ReportRow } from "@/api/types";
 import {
   Alert,
@@ -63,13 +64,7 @@ export function today(): string {
   return `${now.getFullYear()}-${m}-${d}`;
 }
 
-export function saveFile(url: string, name: string) {
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
-}
+export { saveFile };
 
 export function fileName(report: { title: string; header: { period: string } }, ext: string) {
   const stem = `${report.title} ${report.header.period}`

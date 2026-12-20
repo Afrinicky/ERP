@@ -4046,3 +4046,59 @@ export interface QuotationDraft {
   }[];
   expenses: { category: string; amount: string; reference: string | null; method: string }[];
 }
+
+/* ------------------------------------------------------------------ Permanent delete */
+
+export type PurgeKind =
+  | 'party'
+  | 'product'
+  | 'category'
+  | 'unit'
+  | 'customer-request'
+  | 'quotation'
+  | 'supplier-request'
+  | 'supplier-quotation'
+  | 'sales-order'
+  | 'purchase-order'
+  | 'goods-receipt'
+  | 'supplier-invoice'
+  | 'supplier-payment'
+  | 'supplier-credit-note'
+  | 'invoice'
+  | 'receipt'
+  | 'deposit'
+  | 'credit-note'
+  | 'shipment'
+  | 'pos-sale'
+  | 'pos-refund'
+  | 'transfer'
+  | 'count'
+  | 'inspection'
+  | 'landed-charge'
+  | 'expense'
+  | 'recurring-expense'
+  | 'price-list'
+  | 'customer-price'
+  | 'margin-policy'
+  | 'instalment-plan'
+  | 'discount-limit'
+  | 'commission'
+  | 'journal'
+  | 'document'
+  | 'loan'
+  | 'debt'
+  | 'tax-payment'
+  | 'account-transfer'
+  | 'budget'
+  | 'stock-operation';
+
+export interface PurgePlan {
+  kind: PurgeKind;
+  record_id: string;
+  reference: string;
+  /** Typed exactly (ignoring case and spacing) to confirm. */
+  sentence: string;
+  items: { noun: string; reference: string; root: boolean }[];
+  more: number;
+  counts: { label: string; count: number }[];
+}

@@ -7,6 +7,7 @@ import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
+import { showDocument } from "@/lib/paper";
 import type { DeliveryOutcomeInput, DispatchModeName, Shipment } from "@/api/types";
 import {
   Alert,
@@ -79,10 +80,7 @@ export function DispatchDetailsDialog({
       const waybill = await api.dispatch.issueDocument(shipment.id, "waybill", choice);
       await api.documents
         .file(waybill.id)
-        .then((url) => {
-          window.open(url, "_blank", "noreferrer");
-          window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-        })
+        .then((url) => showDocument(url, waybill.number))
         .catch((error: unknown) => toast.show("error", describe(error).message));
       return api.dispatch.shipment(next.id);
     },

@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
+import { showDocument } from "@/lib/paper";
 import type { CustomerDeposit, PaymentChoice, SalesInvoice } from "@/api/types";
 import { PartyFinder } from "@/components/finders";
 import { RecordLink, Related } from "@/components/links";
@@ -19,19 +20,21 @@ import {
   Button,
   Card,
   Checkbox,
-  Dialog,
   Details,
+  Dialog,
   EmptyState,
   Field,
   RadioGroup,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
   Tabs,
   TextInput,
-  useToast,
   type Tone,
+  useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { isZero } from "@/lib/decimal";
 import { describe } from "@/lib/errors";
 import { date as formatDate, money, quantity } from "@/lib/format";
@@ -354,7 +357,10 @@ function ReceiptList() {
     queryKey: ["receivables", "receipts"],
     queryFn: () => api.receivables.receipts(),
   });
+  const purge = usePurge();
   return (
+    <>
+    {purge.dialog}
     <Card
       title="Receipts"
       flush
@@ -370,6 +376,7 @@ function ReceiptList() {
               <th>Into</th>
               <th className="numeric">Amount</th>
               <th className="numeric">Unapplied</th>
+              <th style={{ width: "4%" }} />
             </tr>
           </thead>
           <tbody>
@@ -392,12 +399,19 @@ function ReceiptList() {
                 <td className="numeric">
                   {isZero(item.unapplied) ? "—" : money(item.unapplied, currency)}
                 </td>
+                <td className="table__actions">
+                  <RowMenu
+                    label={`More for ${item.number}`}
+                    items={[purge.item("receipt", item.id)]}
+                  />
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
     </Card>
+    </>
   );
 }
 
@@ -407,7 +421,10 @@ function DepositList() {
     queryKey: ["receivables", "deposits"],
     queryFn: () => api.receivables.deposits(),
   });
+  const purge = usePurge();
   return (
+    <>
+    {purge.dialog}
     <Card
       title="Deposits"
       flush
@@ -424,6 +441,7 @@ function DepositList() {
               <th>Status</th>
               <th className="numeric">Amount</th>
               <th className="numeric">Still held</th>
+              <th style={{ width: "4%" }} />
             </tr>
           </thead>
           <tbody>
@@ -454,12 +472,19 @@ function DepositList() {
                 </td>
                 <td className="numeric">{money(item.amount, currency)}</td>
                 <td className="numeric">{money(item.held, currency)}</td>
+                <td className="table__actions">
+                  <RowMenu
+                    label={`More for ${item.number}`}
+                    items={[purge.item("deposit", item.id)]}
+                  />
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
     </Card>
+    </>
   );
 }
 
@@ -907,6 +932,7 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
   const [promisedOn, setPromisedOn] = useState("");
   const [creditQuantities, setCreditQuantities] = useState<Record<string, string>>({});
   const [generating, setGenerating] = useState(false);
+  const purge = usePurge();
 
   const refresh = () => {
     void queries.invalidateQueries({ queryKey: ["receivables"] });
@@ -949,8 +975,7 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
         ...choice,
       });
       const url = await api.documents.file(issued.id);
-      window.open(url, "_blank", "noreferrer");
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      await showDocument(url, issued.number);
       return issued;
     },
     onSuccess: (issued) => {
@@ -981,6 +1006,8 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
       />
     );
   }
+
+  if (purge.dialog) return <>{purge.dialog}</>;
 
   return (
     <Dialog title={data ? `Invoice ${data.number}` : "Invoice"} size="lg" onClose={onClose}>
@@ -1070,6 +1097,11 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
                   Invoice PDF
                 </Button>
               ) : null}
+              <div className="grow" />
+              <RowMenu
+                label={`More for ${data.number}`}
+                items={[purge.item("invoice", invoiceId, onClose)]}
+              />
             </div>
           ) : null}
 

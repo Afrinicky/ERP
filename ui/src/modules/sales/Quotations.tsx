@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
+import { showDocument } from "@/lib/paper";
 import type { PaymentChoice, Quotation, SalesOrder } from "@/api/types";
 import { GenerateDocumentDialog } from "@/components/payment";
 import {
@@ -28,6 +29,7 @@ import {
   TextArea,
   useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
@@ -85,6 +87,7 @@ export function Quotations({
   const [accepting, setAccepting] = useState<Quotation | null>(null);
   const [removing, setRemoving] = useState<Quotation | null>(null);
   const [generating, setGenerating] = useState<Paper | null>(null);
+  const purge = usePurge();
 
   /* ?open=<id> arrives from a record that names this quotation: show it. */
   const [opening, forgetOpening] = useInstruction("open");
@@ -133,14 +136,11 @@ export function Quotations({
         source_id: quotation.id,
         ...choice,
       });
-      return api.documents.file(issued.id);
+      return { url: await api.documents.file(issued.id), number: issued.number };
     },
-    onSuccess: (url) => {
+    onSuccess: ({ url, number }) => {
       setGenerating(null);
-      window.open(url, "_blank", "noreferrer");
-      // Revoked once the viewer holds it; a blob URL left behind keeps the whole
-      // document in memory for the life of the tab.
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      void showDocument(url, number);
       void client.invalidateQueries({ queryKey: ["documents"] });
     },
     onError: (error) => toast.show("error", describe(error).message),
@@ -452,6 +452,7 @@ export function Quotations({
                               tone: "danger" as const,
                               onSelect: () => setRemoving(item),
                             },
+                          purge.item("quotation", item.id, () => setOpen(null)),
                         ]}
                       />
                     </td>
@@ -495,6 +496,7 @@ export function Quotations({
           onClose={() => setRemoving(null)}
         />
       ) : null}
+      {purge.dialog}
       {generating ? (
         <GenerateDocumentDialog
           title={`${generating.typeCode === "pro_forma" ? "Pro forma" : "Quotation"} for ${generating.quotation.number}`}

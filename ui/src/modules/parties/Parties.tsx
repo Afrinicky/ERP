@@ -21,8 +21,9 @@ import {
   Disclosure,
   EmptyState,
   Field,
-  SectionHeader,
+  RowMenu,
   SearchField,
+  SectionHeader,
   Select,
   Skeleton,
   StatusChip,
@@ -33,6 +34,7 @@ import {
 } from '@/components/primitives';
 import { RecordLinks, Related } from '@/components/links';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
+import { usePurge } from "@/components/purge";
 import { useDetourTarget } from '@/lib/detour';
 import { ServiceError } from '@/api/client';
 import { describe, fieldError } from '@/lib/errors';
@@ -721,6 +723,7 @@ function PartyDetail({
   const currency = useCurrency();
   const navigate = useNavigate();
   const { can } = useSession();
+  const purge = usePurge();
   const [holding, setHolding] = useState(false);
   const [deleting, setDeleting] = useState(false);
   /* Set when the service refused a deletion because records name the party. */
@@ -791,11 +794,20 @@ function PartyDetail({
         onClose={onClose}
         footer={
           <>
-            {mayManage ? (
-              <Button tone="plain" onClick={() => setDeleting(true)}>
-                {party.is_active ? 'Delete' : 'Delete or restore'}
-              </Button>
-            ) : null}
+            <RowMenu
+              label={`More for ${party.name}`}
+              items={[
+                mayManage
+                  ? party.is_active
+                    ? { label: 'Withdraw', onSelect: () => setActive.mutate(false) }
+                    : { label: 'Restore', onSelect: () => setActive.mutate(true) }
+                  : null,
+                purge.item('party', party.id, onClose) ??
+                  (mayManage
+                    ? { label: 'Delete…', tone: 'danger', divided: true, onSelect: () => setDeleting(true) }
+                    : null),
+              ]}
+            />
             {party.is_customer && can('customer.manage') ? (
               <Button tone="plain" onClick={() => setHolding(true)}>
                 {party.credit_on_hold ? 'Release hold' : 'Place on hold'}
@@ -988,6 +1000,8 @@ function PartyDetail({
           />
         )
       ) : null}
+
+      {purge.dialog}
 
       {holding ? (
         <ConfirmDialog

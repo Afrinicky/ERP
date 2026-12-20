@@ -3675,6 +3675,82 @@ a.button--secondary:hover {
   color: var(--status-error);
 }
 
+.row-menu__item--divided:not(:first-child) {
+  position: relative;
+  margin-top: var(--space-2);
+}
+
+.row-menu__item--divided:not(:first-child)::before {
+  position: absolute;
+  top: calc(var(--space-1) * -1 - var(--border-hairline));
+  right: var(--space-2);
+  left: var(--space-2);
+  border-top: var(--border-hairline) solid var(--colour-border-default);
+  content: '';
+}
+
+/* What a permanent deletion takes with it. */
+.purge-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 280px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border: var(--border-hairline) solid var(--colour-border-default);
+  border-radius: var(--radius-md);
+}
+
+.purge-list__item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--size-sm);
+}
+
+.purge-list__item + .purge-list__item {
+  border-top: var(--border-hairline) solid var(--colour-border-subtle);
+}
+
+.purge-list__noun {
+  color: var(--colour-text-secondary);
+}
+
+.purge-list__reference {
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.purge-list__more {
+  color: var(--colour-text-secondary);
+}
+
+.purge-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  margin: 0;
+  font-size: var(--size-sm);
+}
+
+.purge-counts > div {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.purge-counts dt {
+  color: var(--colour-text-secondary);
+}
+
+.purge-counts dd {
+  margin: 0;
+  font-weight: 600;
+}
+
 .summary-list {
   display: flex;
   flex-direction: column;

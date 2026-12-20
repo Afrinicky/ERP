@@ -21,13 +21,16 @@ import {
   EmptyState,
   Field,
   RadioGroup,
+  RowMenu,
+  type RowMenuItem,
   Skeleton,
   StatusChip,
   Stepper,
   TextInput,
-  useToast,
   type Tone,
+  useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { isZero } from "@/lib/decimal";
 import { describe } from "@/lib/errors";
 import { dateTime, money, quantity } from "@/lib/format";
@@ -160,6 +163,7 @@ function SaleRecord({
 }) {
   const currency = useCurrency();
   const [returning, setReturning] = useState(false);
+  const purge = usePurge();
   const sale = useQuery({
     queryKey: ["pos", "sale", saleId],
     queryFn: () => api.pos.saleById(saleId),
@@ -184,6 +188,8 @@ function SaleRecord({
     );
   }
 
+  if (purge.dialog) return <>{purge.dialog}</>;
+
   const data = sale.data;
   const returnable = data ? data.lines.some((line) => !isZero(line.returnable)) : false;
   return (
@@ -193,6 +199,15 @@ function SaleRecord({
       onClose={onClose}
       footer={
         <>
+          <RowMenu
+            label={`More for ${data?.number ?? "this sale"}`}
+            items={[
+              purge.item("pos-sale", saleId, () => {
+                onChanged();
+                onBack();
+              }),
+            ]}
+          />
           <Button onClick={onBack}>Back to sales</Button>
           <Button
             tone="primary"
@@ -251,14 +266,29 @@ function SaleRecord({
               ))}
             </tbody>
           </table>
-          {(refunds.data ?? []).length > 0 ? <RefundList refunds={refunds.data ?? []} /> : null}
+          {(refunds.data ?? []).length > 0 ? <RefundList
+              refunds={refunds.data ?? []}
+              menu={(id) =>
+                purge.item("pos-refund", id, () => {
+                  void sale.refetch();
+                  void refunds.refetch();
+                  onChanged();
+                })
+              }
+            /> : null}
         </div>
       )}
     </Dialog>
   );
 }
 
-function RefundList({ refunds }: { refunds: PosRefund[] }) {
+function RefundList({
+  refunds,
+  menu,
+}: {
+  refunds: PosRefund[];
+  menu: (id: string) => RowMenuItem | null;
+}) {
   const currency = useCurrency();
   return (
     <div className="stack gap-2">
@@ -271,6 +301,7 @@ function RefundList({ refunds }: { refunds: PosRefund[] }) {
             <th scope="col" className="numeric">
               Refunded
             </th>
+            <th scope="col" style={{ width: "4%" }} />
           </tr>
         </thead>
         <tbody>
@@ -287,6 +318,9 @@ function RefundList({ refunds }: { refunds: PosRefund[] }) {
                 ) : null}
               </td>
               <td className="numeric">{money(refund.total, currency)}</td>
+              <td className="table__actions">
+                <RowMenu label={`More for ${refund.number}`} items={[menu(refund.id)]} />
+              </td>
             </tr>
           ))}
         </tbody>

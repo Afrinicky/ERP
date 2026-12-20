@@ -30,6 +30,7 @@ import {
   type Tone,
   useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { describe, fieldError } from "@/lib/errors";
 import { useDetour, useResume } from "@/lib/detour";
 import { date as formatDate, humanise, quantity } from "@/lib/format";
@@ -85,6 +86,7 @@ export function Requests({
   const [detail, setDetail] = useState<QuotationRequest | null>(null);
   const [cancelling, setCancelling] = useState<QuotationRequest | null>(null);
   const [removing, setRemoving] = useState<QuotationRequest | null>(null);
+  const purge = usePurge();
 
   /* ?open=<id> arrives from a quotation or an order that names this request: show it. */
   const [opening, forgetOpening] = useInstruction("open");
@@ -304,6 +306,7 @@ export function Requests({
                             tone: "danger" as const,
                             onSelect: () => setRemoving(item),
                           },
+                          purge.item("customer-request", item.id, () => setDetail(null)),
                         ]}
                       />
                     </td>
@@ -315,6 +318,7 @@ export function Requests({
         )}
       </Card>
 
+      {purge.dialog}
       {detail ? (
         <Dialog
           size="lg"

@@ -43,6 +43,7 @@ from nickland.interface.routers import (
     platform,
     pos,
     procurement,
+    purge,
     quotations,
     receivables,
     reconciliation,
@@ -367,6 +368,7 @@ def create_application(
         command_centre.router,
         taxation.router,
         platform.router,
+        purge.router,
     ):
         application.include_router(router, prefix=API_PREFIX)
 

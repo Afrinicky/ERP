@@ -247,6 +247,53 @@ class UnitService:
                 return row.factor
         return unit.factor
 
+    def amend(
+        self, actor: AnyActor, unit_id: uuid.UUID, changes: dict[str, object]
+    ) -> UnitOfMeasure:
+        """Rename a unit, change its decimal places, or withdraw or restore it.
+
+        What it measures and how many of the base unit it holds are left as they are:
+        every quantity already recorded in it was converted by them.
+        """
+        actor.require("product.manage")
+        unit = self._require(actor, unit_id)
+        before = {
+            "name": unit.name,
+            "plural_name": unit.plural_name,
+            "decimal_places": unit.decimal_places,
+            "is_active": unit.is_active,
+        }
+        if "name" in changes:
+            name = str(changes["name"] or "").strip()
+            if not name:
+                raise ValidationError("A unit name is required.", field="name")
+            unit.name = name[:60]
+        if "plural_name" in changes:
+            unit.plural_name = (str(changes["plural_name"] or "").strip() or unit.name)[:60]
+        if "decimal_places" in changes and changes["decimal_places"] is not None:
+            places = int(str(changes["decimal_places"]))
+            if not 0 <= places <= 6:
+                raise ValidationError("Decimal places run from 0 to 6.", field="decimal_places")
+            unit.decimal_places = places
+        if "is_active" in changes and changes["is_active"] is not None:
+            unit.is_active = bool(changes["is_active"])
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "unit_amended",
+            entity_type="unit_of_measure",
+            entity_id=unit.id,
+            entity_label=unit.code,
+            before=before,
+            after={
+                "name": unit.name,
+                "plural_name": unit.plural_name,
+                "decimal_places": unit.decimal_places,
+                "is_active": unit.is_active,
+            },
+        )
+        return unit
+
     def _require(self, actor: AnyActor, unit_id: uuid.UUID) -> UnitOfMeasure:
         unit = self._db.scalar(
             select(UnitOfMeasure).where(

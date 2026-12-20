@@ -8,6 +8,7 @@ import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
+import { showDocument } from "@/lib/paper";
 import type {
   PurchaseLineInput,
   PurchaseOrder,
@@ -37,6 +38,7 @@ import { PartyFinder, ProductFinder } from "@/components/finders";
 import { useDetour, useResume } from "@/lib/detour";
 import { liveParameters, useInstruction } from "@/lib/view";
 import { RecordLink, Related } from "@/components/links";
+import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
@@ -75,6 +77,7 @@ export function PurchaseOrders({
   const forSupplier = parameters.get("supplier");
   const [cancelling, setCancelling] = useState<PurchaseOrder | null>(null);
   const [removing, setRemoving] = useState<PurchaseOrder | null>(null);
+  const purge = usePurge();
 
   /* The "New" menu opens the form straight away; a supplier's page names the supplier. */
   useEffect(() => {
@@ -325,6 +328,7 @@ export function PurchaseOrders({
                               tone: "danger",
                               onSelect: () => setCancelling(item),
                             },
+                          purge.item("purchase-order", item.id, () => setOpenId(null)),
                         ]}
                       />
                     </td>
@@ -337,6 +341,7 @@ export function PurchaseOrders({
       </Card>
 
       {raising ? <RaiseDialog restored={raising} onClose={() => setRaising(null)} /> : null}
+      {purge.dialog}
       {cancelling ? (
         <CancelDialog order={cancelling} onClose={() => setCancelling(null)} />
       ) : null}
@@ -442,8 +447,7 @@ export async function openPurchaseOrder(orderId: string): Promise<void> {
     source_id: orderId,
   });
   const url = await api.documents.file(issued.id);
-  window.open(url, "_blank", "noreferrer");
-  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  await showDocument(url, issued.number);
 }
 
 /** What a purchase order for stock holds while it is being written. */

@@ -20,12 +20,14 @@ import {
   EmptyState,
   Field,
   RadioGroup,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
   TextInput,
   useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { isZero } from "@/lib/decimal";
 import { describe } from "@/lib/errors";
 import { date as formatDate, money } from "@/lib/format";
@@ -37,6 +39,7 @@ export function Treasury() {
   const [adding, setAdding] = useState(false);
   const [moving, setMoving] = useState(false);
   const [book, setBook] = useState<FinancialAccount | null>(null);
+  const purge = usePurge();
 
   const accounts = useQuery({
     queryKey: ["treasury", "accounts"],
@@ -125,6 +128,7 @@ export function Treasury() {
                 <th>From</th>
                 <th>To</th>
                 <th className="numeric">Amount</th>
+                <th style={{ width: "4%" }} />
               </tr>
             </thead>
             <tbody>
@@ -144,6 +148,12 @@ export function Treasury() {
                       <div className="cell-note">Charge {money(item.charge, currency)}</div>
                     ) : null}
                   </td>
+                  <td className="table__actions">
+                    <RowMenu
+                      label={`More for ${item.number}`}
+                      items={[purge.item("account-transfer", item.id)]}
+                    />
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -156,6 +166,7 @@ export function Treasury() {
         <MovementDialog accounts={accounts.data ?? []} onClose={() => setMoving(false)} />
       ) : null}
       {book ? <CashbookDialog account={book} onClose={() => setBook(null)} /> : null}
+      {purge.dialog}
     </div>
   );
 }

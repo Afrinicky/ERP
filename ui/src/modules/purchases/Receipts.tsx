@@ -18,12 +18,14 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
   Skeleton,
   StatusChip,
   Stepper,
   TextInput,
   useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, money, quantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
@@ -37,6 +39,7 @@ export function Receipts({
 }) {
   const currency = useCurrency();
   const [receivingId, setReceivingId] = useState<string | null>(focusOrderId);
+  const purge = usePurge();
 
   useEffect(() => setReceivingId(focusOrderId), [focusOrderId]);
 
@@ -111,6 +114,7 @@ export function Receipts({
                     Value accepted
                   </th>
                   <th style={{ width: "12%" }}>Standing</th>
+                  <th style={{ width: "4%" }} />
                 </tr>
               </thead>
               <tbody>
@@ -132,6 +136,12 @@ export function Receipts({
                         {item.inspection_pending ? "In quarantine" : "Posted"}
                       </StatusChip>
                     </td>
+                    <td className="table__actions">
+                      <RowMenu
+                        label={`More for ${item.number ?? "receipt"}`}
+                        items={[purge.item("goods-receipt", item.id)]}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -141,6 +151,7 @@ export function Receipts({
       </Card>
 
       {receiving ? <ReceiveDialog order={receiving} onClose={() => setReceivingId(null)} /> : null}
+      {purge.dialog}
     </div>
   );
 }

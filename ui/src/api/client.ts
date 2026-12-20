@@ -7,6 +7,8 @@
 
 import type {
   Acceptance,
+  PurgeKind,
+  PurgePlan,
   AccessPolicy,
   AccessPolicyTerms,
   Account,
@@ -373,6 +375,8 @@ interface DesktopBridge {
     local_token?: () => Promise<string>;
     /** Open another business on this installation in a window of its own. */
     open_business?: (key: string, name: string) => Promise<boolean>;
+    /** Write a document and open it in the system's viewer; returns where it was written. */
+    open_document?: (filename: string, contentBase64: string) => Promise<string>;
   };
 }
 
@@ -652,6 +656,17 @@ async function request<T>(
 }
 
 export const api = {
+  /** Permanent deletion of a record and everything made from it. */
+  purge: {
+    plan: (kind: PurgeKind, id: string) => request<PurgePlan>('GET', `/purge/${kind}/${id}`),
+    run: (kind: PurgeKind, id: string, confirmation: string) =>
+      request<{ kind: PurgeKind; reference: string; deleted: number }>(
+        'POST',
+        `/purge/${kind}/${id}`,
+        { confirmation },
+      ),
+  },
+
   businesses: {
     list: () => request<BusinessDirectory>('GET', '/businesses'),
     add: () => request<{ key: string }>('POST', '/businesses'),
@@ -813,6 +828,8 @@ export const api = {
     units: (includeInactive = false) =>
       request<Unit[]>('GET', '/units', undefined, { include_inactive: includeInactive }),
     createUnit: (payload: Record<string, unknown>) => request<Unit>('POST', '/units', payload),
+    amendUnit: (id: string, changes: Record<string, unknown>) =>
+      request<Unit>('PATCH', `/units/${id}`, changes),
     convert: (payload: {
       amount: string;
       from_unit_id: string;
@@ -826,6 +843,14 @@ export const api = {
       }),
     createCategory: (payload: Record<string, unknown>) =>
       request<Category>('POST', '/categories', payload),
+    amendCategory: (id: string, changes: Record<string, unknown>) =>
+      request<Category>('PATCH', `/categories/${id}`, changes),
+    /** The code a new category of this name would be given if saved now. */
+    nextCategoryCode: (name: string, categoryId?: string | null) =>
+      request<{ code: string }>('GET', '/categories/next-code', undefined, {
+        name,
+        category_id: categoryId || undefined,
+      }),
 
     attributes: () => request<Attribute[]>('GET', '/attributes'),
     createAttribute: (payload: Record<string, unknown>) =>

@@ -10,6 +10,7 @@ import { useCallback, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
+import { showDocument } from '@/lib/paper';
 import type {
   DocumentType,
   IssuedDocument,
@@ -23,6 +24,7 @@ import {
   Checkbox,
   EmptyState,
   Field,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
@@ -31,6 +33,7 @@ import {
   useToast,
 } from '@/components/primitives';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
+import { usePurge } from '@/components/purge';
 import { describe } from '@/lib/errors';
 import { bytes, dateTime } from '@/lib/format';
 import { Designer } from '@/modules/designer/Designer';
@@ -47,14 +50,12 @@ type View = 'templates' | 'designer' | 'issued';
  * is revoked afterwards: one left behind keeps the whole document in memory for as
  * long as the tab lives.
  */
-function useOpenDocument(): (fetcher: () => Promise<string>) => Promise<void> {
+function useOpenDocument(): (fetcher: () => Promise<string>, name?: string) => Promise<void> {
   const toast = useToast();
   return useCallback(
-    async (fetcher: () => Promise<string>) => {
+    async (fetcher: () => Promise<string>, name = 'document') => {
       try {
-        const url = await fetcher();
-        window.open(url, '_blank', 'noreferrer');
-        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        await showDocument(await fetcher(), name);
       } catch (error) {
         toast.show('error', describe(error).message);
       }
@@ -455,6 +456,7 @@ function ThermalPreview({ type }: { type: DocumentType }) {
 function Issued() {
   const [receipting, setReceipting] = useState<IssuedDocument | null>(null);
   const openDocument = useOpenDocument();
+  const purge = usePurge();
   const issued = useQuery({
     queryKey: ['documents', 'issued'],
     queryFn: () => api.documents.issued(),
@@ -512,10 +514,14 @@ function Issued() {
                     <Button
                       tone="plain"
                       size="compact"
-                      onClick={() => void openDocument(() => api.documents.file(item.id))}
+                      onClick={() => void openDocument(() => api.documents.file(item.id), item.number)}
                     >
                       Reprint
                     </Button>
+                    <RowMenu
+                      label={`More for ${item.number}`}
+                      items={[purge.item('document', item.id)]}
+                    />
                   </td>
                 </tr>
               ))}
@@ -526,6 +532,7 @@ function Issued() {
       {receipting ? (
         <ReceiptDialog document={receipting} onClose={() => setReceipting(null)} />
       ) : null}
+      {purge.dialog}
     </div>
   );
 }

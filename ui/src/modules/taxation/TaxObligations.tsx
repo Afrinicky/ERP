@@ -12,12 +12,14 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
   Skeleton,
   StatusChip,
   TextInput,
-  useToast,
   type Tone,
+  useToast,
 } from '@/components/primitives';
+import { usePurge } from '@/components/purge';
 import { isZero } from '@/lib/decimal';
 import { describe, fieldError } from '@/lib/errors';
 import { date as formatDate, humanise, money } from '@/lib/format';
@@ -43,6 +45,7 @@ export function TaxObligations({ canPay }: { canPay: boolean }) {
   const client = useQueryClient();
   const toast = useToast();
   const [paying, setPaying] = useState<TaxObligation | null>(null);
+  const purge = usePurge();
 
   const obligations = useQuery({
     queryKey: ['taxation', 'obligations'],
@@ -202,6 +205,7 @@ export function TaxObligations({ canPay }: { canPay: boolean }) {
                     Allocated
                   </th>
                   <th>Method</th>
+                  <th style={{ width: '4%' }} />
                 </tr>
               </thead>
               <tbody>
@@ -217,6 +221,12 @@ export function TaxObligations({ canPay }: { canPay: boolean }) {
                       ) : null}
                     </td>
                     <td className="caption">{payment.method ?? ''}</td>
+                    <td className="table__actions">
+                      <RowMenu
+                        label={`More for ${payment.reference}`}
+                        items={[purge.item('tax-payment', payment.id)]}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -226,6 +236,7 @@ export function TaxObligations({ canPay }: { canPay: boolean }) {
       </Card>
 
       {paying ? <PayDialog obligation={paying} onClose={() => setPaying(null)} /> : null}
+      {purge.dialog}
     </div>
   );
 }

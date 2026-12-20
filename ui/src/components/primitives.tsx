@@ -642,6 +642,8 @@ export interface RowMenuItem {
   label: string;
   onSelect: () => void;
   tone?: 'danger';
+  /** Set apart from the items above it by a rule. */
+  divided?: boolean;
 }
 
 /**
@@ -744,7 +746,7 @@ export function RowMenu({ label, items }: { label: string; items: (RowMenuItem |
               key={item.label}
               type="button"
               role="menuitem"
-              className={`row-menu__item${item.tone === 'danger' ? ' row-menu__item--danger' : ''}`}
+              className={`row-menu__item${item.tone === 'danger' ? ' row-menu__item--danger' : ''}${item.divided ? ' row-menu__item--divided' : ''}`}
               onClick={() => {
                 setPlace(null);
                 item.onSelect();

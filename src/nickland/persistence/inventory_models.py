@@ -362,6 +362,8 @@ class StockReservation(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMi
     sales_order_line_fk: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("sales_order_lines.id", ondelete="RESTRICT"), index=True
     )
+    operation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    """The stock operation that placed the hold; it goes if that operation is deleted."""
     quantity: Mapped[Decimal] = mapped_column(Quantity, nullable=False)
     quantity_consumed: Mapped[Decimal] = mapped_column(
         Quantity, nullable=False, default=Decimal("0")

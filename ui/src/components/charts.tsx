@@ -18,6 +18,7 @@ import type { ChartData, ChartPoint, ChartSeries } from "@/api/types";
 import { Button, EmptyState } from "@/components/primitives";
 import { money } from "@/lib/format";
 import type { CurrencyProfile } from "@/lib/format";
+import { saveFile } from "@/lib/paper";
 
 const SLOTS = 4;
 
@@ -97,12 +98,7 @@ export function ChartPanel({ chart, currency, onSelect, plotted, height = 240 }:
 
   const download = (name: string, body: string, type: string) => {
     const blob = new Blob([body], { type });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = name;
-    link.click();
-    URL.revokeObjectURL(url);
+    void saveFile(URL.createObjectURL(blob), name);
   };
   const csv = () => {
     const header = ["Point", ...chart.series.map((s) => `${s.label} (${s.basis_label})`)];

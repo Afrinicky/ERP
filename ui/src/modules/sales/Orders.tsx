@@ -20,6 +20,7 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
@@ -30,6 +31,7 @@ import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
 import { RecordLink, RecordLinks, Related, RequestLink } from "@/components/links";
+import { usePurge } from "@/components/purge";
 
 import { OrderSteps } from "./OrderSteps";
 
@@ -92,6 +94,7 @@ export function Orders({
   const [show, setShow] = useState<Show>("");
   const [openId, setOpenId] = useState<string | null>(focusId ?? null);
   const [cancelling, setCancelling] = useState<SalesOrder | null>(null);
+  const purge = usePurge();
 
   const orders = useQuery({
     queryKey: ["sales", "orders"],
@@ -188,6 +191,10 @@ export function Orders({
                       >
                         {item.id === openId ? "Close" : "Open"}
                       </Button>
+                      <RowMenu
+                        label={`More for ${item.number}`}
+                        items={[purge.item("sales-order", item.id, () => setOpenId(null))]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -200,6 +207,7 @@ export function Orders({
       {cancelling ? (
         <CancelDialog order={cancelling} onClose={() => setCancelling(null)} />
       ) : null}
+      {purge.dialog}
     </div>
   );
 }

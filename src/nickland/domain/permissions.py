@@ -94,6 +94,13 @@ REGISTRY: Final[tuple[Permission, ...]] = (
     ),
     _permission("audit.view", "View audit trail", _A, "Read the audit trail."),
     _permission(
+        "record.purge",
+        "Delete records permanently",
+        _A,
+        "Delete any record permanently, with everything made from it.",
+        sensitive=True,
+    ),
+    _permission(
         "backup.manage",
         "Manage backup and restore",
         _A,
