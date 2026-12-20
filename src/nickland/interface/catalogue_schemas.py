@@ -176,7 +176,8 @@ class ComponentContract(Contract):
 
 
 class CreateProductContract(Contract):
-    sku: str = Field(min_length=3, max_length=40)
+    sku: str | None = Field(default=None, max_length=40)
+    """Left out or blank, the next SKU of the business's product series is taken."""
     name: str = Field(min_length=1, max_length=200)
     stock_unit_id: uuid.UUID
     item_class: str = Field(default="stocked", max_length=16)
@@ -203,6 +204,10 @@ class CreateProductContract(Contract):
     attributes: dict[str, str] = Field(default_factory=dict)
     barcodes: list[BarcodeContract] = Field(default_factory=list, max_length=20)
     components: list[ComponentContract] = Field(default_factory=list, max_length=100)
+
+
+class NextSkuReply(Reply):
+    sku: str
 
 
 class AmendProductContract(Contract):
@@ -345,6 +350,10 @@ class PartyReply(Reply):
     mobile_money_number: str | None
     notes: str | None
     is_active: bool
+    address_line: str | None = None
+    city: str | None = None
+    region: str | None = None
+    digital_address: str | None = None
     contacts: list[ContactReply] = Field(default_factory=list)
 
 
@@ -392,6 +401,10 @@ class CreatePartyContract(Contract):
     mobile_money_provider: str | None = Field(default=None, max_length=60)
     mobile_money_number: str | None = Field(default=None, max_length=60)
     notes: str | None = Field(default=None, max_length=4000)
+    address_line: str | None = Field(default=None, max_length=200)
+    city: str | None = Field(default=None, max_length=120)
+    region: str | None = Field(default=None, max_length=120)
+    digital_address: str | None = Field(default=None, max_length=32)
     contacts: list[ContactContract] = Field(default_factory=list, max_length=40)
 
 
@@ -422,6 +435,10 @@ class AmendPartyContract(Contract):
     mobile_money_provider: str | None = Field(default=None, max_length=60)
     mobile_money_number: str | None = Field(default=None, max_length=60)
     notes: str | None = Field(default=None, max_length=4000)
+    address_line: str | None = Field(default=None, max_length=200)
+    city: str | None = Field(default=None, max_length=120)
+    region: str | None = Field(default=None, max_length=120)
+    digital_address: str | None = Field(default=None, max_length=32)
     is_active: bool | None = None
 
 
@@ -456,6 +473,7 @@ class SupplierProductReply(Reply):
     is_preferred: bool
     is_active: bool
     notes: str | None
+    supplier_party_name: str | None = None
 
 
 class LinkSupplierProductContract(Contract):

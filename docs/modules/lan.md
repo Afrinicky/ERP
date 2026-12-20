@@ -50,6 +50,37 @@ service. Put them in the host's environment or in `.env` in the data directory.
    done, and is not needed afterwards. Without it, any computer on the network that
    reached the setup screen first could make itself the administrator.
 
+### More than one business
+
+A host can hold several businesses, each in a PostgreSQL database of its own on the same
+server ([ADR-0011](../decisions/adr-0011-several-businesses.md)).
+`nickland-host business add` creates the database, owned by the schema owner, and gives
+the service role its rights. It then brings the schema to the current revision, lists the
+business, and prints a one-time setup code for it. The running host serves the new
+business at once: from any workstation, choose it on the list of businesses and enter the
+code. Workstations cannot add a business themselves. `--database` names the new
+database. `--admin-url` gives a superuser connection, for a server where the schema owner
+may not grant rights in a database it has just made. If `pg_hba.conf` names each
+database, add the lines it prints. `nickland-host business list` lists the businesses
+with their keys.
+
+`upgrade` and `backup` act on every business, and `--business <key>` limits them to one.
+`transfer` and `drill` act on the first business unless `--business` names another.
+
+`nickland-host business remove <key>` deletes a business. It asks for the business's
+name, or takes `--confirm-name`. It records the deletion in the business's own audit
+trail and ends every session in it. Then it takes a final backup, verifies it and keeps it
+in `deleted-businesses/` in the data directory. Nothing is deleted unless the backup
+verifies. The business then leaves the list, the running host closes its database
+within seconds, and the schema owner drops it. If something else still holds the
+database, the command says so and leaves it to be dropped by hand; `--admin-url` gives a
+superuser connection that can end other sessions. The first business is the database
+`NICKLAND_DATABASE_URL` names, and is not removed this way.
+
+`nickland-host business restore <archive>` brings a deleted business back from its final
+backup into a new database, with its own users and records, and lists it again. `business
+list` shows the final backups kept. Workstations cannot delete or restore a business.
+
 ## Clients
 
 Each client sets `NICKLAND_DEPLOYMENT_MODE=lan_client`, `NICKLAND_HOST_URL`

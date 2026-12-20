@@ -96,7 +96,6 @@ export function DataImport() {
     return (
       <EmptyState
         title="Import is restricted"
-        detail="You do not hold the permission to load catalogue or party data."
       />
     );
   }
@@ -105,7 +104,6 @@ export function DataImport() {
     <div className="settings__panel">
       <SectionHeader
         title="Import"
-        detail="A file is checked in full before anything is written, and a file with any fault is refused entirely."
       />
 
       <Alert tone="info" title="An import is all or nothing">
@@ -115,7 +113,6 @@ export function DataImport() {
 
       <Card
         title="Load a file"
-        subtitle="Comma-separated values, saved as UTF-8."
         footer={
           <>
             <Button tone="plain" onClick={clear} disabled={!filename}>
@@ -182,11 +179,17 @@ export function DataImport() {
           </div>
 
           <p className="caption">
-            Not sure of the columns?{' '}
-            <a href={api.imports.template(kind)} download>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() =>
+                void api.imports
+                  .template(kind)
+                  .catch((error: unknown) => toast.show('error', describe(error).message))
+              }
+            >
               Download a template
-            </a>
-            , which documents each one.
+            </button>
           </p>
         </div>
       </Card>

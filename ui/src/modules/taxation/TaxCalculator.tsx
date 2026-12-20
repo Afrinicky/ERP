@@ -95,7 +95,6 @@ export function TaxCalculator() {
     <div className="stack gap-5">
       <Card
         title="Check a transaction"
-        subtitle="Nothing is recorded. The same engine answers here as answers at posting."
         footer={
           <>
             <div className="grow" />
@@ -206,7 +205,6 @@ export function TaxCalculator() {
 
           <Card
             title="What the engine concluded"
-            subtitle="Every rule reports, including the ones that charge nothing."
             flush
           >
             <div className="table-frame">

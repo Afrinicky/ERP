@@ -28,7 +28,7 @@ New contributors should read in the following sequence.
 | --- | --- |
 | [Requirements conflict register](09-conflict-register.md) | Every contradiction identified within the PRD, with the ratified resolution and the amendment required |
 | [Traceability matrix](10-traceability.md) | Mapping from each PRD section and acceptance criterion to the phase that satisfies it |
-| [Decision records](decisions/) | Ten ratified decisions, each with context, options considered and consequences |
+| [Decision records](decisions/) | Eleven ratified decisions, each with context, options considered and consequences |
 
 ## Module specifications
 
@@ -50,3 +50,4 @@ which module specifications each phase requires.
 | [ADR-0008](decisions/adr-0008-affiliate-commission.md) | Affiliate commission basis and payout trigger |
 | [ADR-0009](decisions/adr-0009-pos-payment-confirmation.md) | Electronic tender confirmation discipline at the point of sale |
 | [ADR-0010](decisions/adr-0010-repository-structure.md) | Repository and package structure |
+| [ADR-0011](decisions/adr-0011-several-businesses.md) | Several businesses on one installation, each in a database of its own |

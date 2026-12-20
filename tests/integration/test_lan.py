@@ -419,3 +419,147 @@ class TestFirstRunOnTheHost:
             assert runtime.setup_code is None
         finally:
             runtime.engine.dispose()
+
+
+@needs_postgres
+class TestABusinessAddedToTheHost:
+    """ADR-0011: ``nickland-host business add`` makes a database of its own, ready to serve."""
+
+    @pytest.fixture
+    def host(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+        from nickland.platform.config import reset_settings_cache
+
+        base = postgres_url()
+        assert base is not None
+        suffix = uuid.uuid4().hex[:8]
+        first, owner, service = f"hb_{suffix}", f"hb_owner_{suffix}", f"hb_service_{suffix}"
+        admin = create_engine(base, isolation_level="AUTOCOMMIT")
+        with admin.connect() as connection:
+            connection.execute(text(f'CREATE DATABASE "{first}"'))
+            connection.execute(
+                text(f"CREATE ROLE {owner} LOGIN CREATEDB PASSWORD 'Owner9Password'")
+            )
+            connection.execute(text(f"CREATE ROLE {service} LOGIN PASSWORD 'Service9Password'"))
+        url = make_url(base).set(database=first)
+        monkeypatch.setenv("NICKLAND_DEPLOYMENT_MODE", "lan_host")
+        monkeypatch.setenv("NICKLAND_DATA_DIRECTORY", str(tmp_path / "host"))
+        monkeypatch.setenv(
+            "NICKLAND_DATABASE_URL",
+            url.set(username=service, password="Service9Password").render_as_string(False),
+        )
+        monkeypatch.setenv(
+            "NICKLAND_MIGRATION_DATABASE_URL",
+            url.set(username=owner, password="Owner9Password").render_as_string(False),
+        )
+        reset_settings_cache()
+        yield base
+        reset_settings_cache()
+        with admin.connect() as connection:
+            names = connection.execute(
+                text(
+                    "SELECT datname FROM pg_database WHERE datdba = (SELECT oid FROM pg_roles "
+                    "WHERE rolname = :owner)"
+                ),
+                {"owner": owner},
+            ).scalars()
+            for name in [first, *names]:
+                connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+            for role in (owner, service):
+                connection.execute(text(f"DROP ROLE IF EXISTS {role}"))
+        admin.dispose()
+
+    def test_the_new_database_is_upgraded_granted_and_listed_with_a_code(
+        self, host: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from nickland.interface.hostctl import main
+        from nickland.platform.businesses import BusinessRegistry, setup_code_digest
+        from nickland.platform.config import get_settings
+
+        assert main(["business", "add", "--admin-url", host]) == 0
+        printed = capsys.readouterr().out
+        code = next(
+            line.strip() for line in printed.splitlines() if line.startswith("    ") and "-" in line
+        )
+        settings = get_settings()
+        registry = BusinessRegistry(settings)
+        added = registry.entries()[1]
+        assert added.database is not None
+        assert added.setup_code_digest == setup_code_digest(code)
+
+        service = create_engine(registry.settings_for(added).resolved_database_url())
+        try:
+            with service.begin() as connection:
+                assert connection.execute(text("SELECT count(*) FROM businesses")).scalar() == 0
+            for forbidden in ("CREATE TABLE intruder (id int)", "DELETE FROM audit_events"):
+                with pytest.raises(DBAPIError), service.begin() as connection:
+                    connection.execute(text(forbidden))
+        finally:
+            service.dispose()
+
+    def test_a_business_removed_from_the_running_host_is_kept_and_comes_back(
+        self, host: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from nickland.interface.dependencies import BUSINESS_HEADER
+        from nickland.interface.hostctl import main
+        from nickland.platform.businesses import BusinessRegistry
+        from nickland.platform.config import get_settings
+
+        assert main(["business", "add", "--admin-url", host]) == 0
+        code = next(
+            line.strip()
+            for line in capsys.readouterr().out.splitlines()
+            if line.startswith("    ") and "-" in line
+        )
+        settings = get_settings()
+        registry = BusinessRegistry(settings)
+        added = registry.entries()[1]
+        assert added.database is not None
+        setup = {
+            "business_name": "Harbour Hardware",
+            "administrator_username": "harbour",
+            "administrator_full_name": "H. Owner",
+            "administrator_password": "Provision9Admin",
+            "theme_preset": "harbour",
+            "setup_code": code,
+        }
+        sign_in = {"username": "harbour", "password": "Provision9Admin"}
+        admin = create_engine(host)
+
+        def databases() -> set[str]:
+            with admin.connect() as connection:
+                return set(connection.execute(text("SELECT datname FROM pg_database")).scalars())
+
+        try:
+            with TestClient(create_application(settings=settings)) as client:
+                own = {BUSINESS_HEADER: added.key}
+                made = client.post("/api/v1/setup", json=setup, headers=own)
+                assert made.status_code == 201, made.text
+                assert client.post("/api/v1/session", json=sign_in, headers=own).status_code == 200
+
+                # The operator removes it while the host serves it: the host lets go of its
+                # database within seconds, and the owner drops it without force.
+                removed = main(
+                    ["business", "remove", added.key, "--confirm-name", "Harbour Hardware"]
+                )
+                assert removed == 0, capsys.readouterr()
+                assert added.database not in databases()
+                gone = client.post("/api/v1/session", json=sign_in, headers=own)
+                assert gone.status_code == 404
+                (archive,) = registry.deleted_directory.glob("*.zip")
+
+                assert main(["business", "restore", archive.name]) == 0
+                (back,) = registry.entries()[1:]
+                assert back.key != added.key
+                assert back.database in databases()
+                again = client.post(
+                    "/api/v1/session", json=sign_in, headers={BUSINESS_HEADER: back.key}
+                )
+                assert again.status_code == 200, again.text
+                current = client.get(
+                    "/api/v1/business",
+                    headers={BUSINESS_HEADER: back.key, SESSION_HEADER: again.json()["token"]},
+                )
+                assert current.json()["name"] == "Harbour Hardware"
+                assert (registry.settings_for(back).backup_directory / archive.name).is_file()
+        finally:
+            admin.dispose()

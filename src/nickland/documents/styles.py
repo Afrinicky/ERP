@@ -218,7 +218,8 @@ body {{ margin: 0; }}
   page-break-inside: avoid;
 }}
 
-.closing__left {{ flex: 1 1 0; }}
+.closing__left {{ flex: 1 1 auto; width: 100%; }}
+.closing--single {{ display: block; }}
 .closing__right {{ flex: 0 0 72mm; }}
 
 .totals {{ width: 100%; border-collapse: collapse; font-size: 8.5pt; }}
@@ -271,6 +272,16 @@ body {{ margin: 0; }}
 .block dt {{ color: {MUTED}; }}
 .block dd {{ margin: 0; }}
 .block p {{ margin: 0 0 1mm; font-size: 8.5pt; }}
+
+.payment {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2.5mm 4mm;
+  font-size: 8.5pt;
+}}
+
+.payment__entry span {{ display: block; }}
+.payment__name {{ font-weight: 700; }}
 
 .standout {{
   padding: 2mm 3mm;

@@ -7,11 +7,13 @@
  * from the record of the first, so the two steps read as one job.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
-import type { Attribute, Category, Product, Unit } from '@/api/types';
+import type { Attribute, Category, Product, SupplierProduct, Unit } from '@/api/types';
+import { PartyFinder } from '@/components/finders';
+import { RecordLink } from '@/components/links';
 import {
   Alert,
   Button,
@@ -31,7 +33,8 @@ import {
   type Tone,
 } from '@/components/primitives';
 import { describe, fieldError } from '@/lib/errors';
-import { money, quantity } from '@/lib/format';
+import { useDetour } from '@/lib/detour';
+import { editable, money, quantity } from '@/lib/format';
 import { useCurrency, useSession } from '@/lib/session';
 
 export const CLASS_LABEL: Record<Product['item_class'], string> = {
@@ -72,23 +75,46 @@ const SYMBOLOGIES: [string, string][] = [
 ];
 
 type View = 'details' | 'stock' | 'suppliers' | 'barcodes';
+export type RecordView = View;
+
+/** A supplier link being written, kept while the operator steps out to add the supplier. */
+export interface LinkDraft {
+  productId: string;
+  /** The link being changed, where it is an existing one. */
+  linkId: string | null;
+  supplier: { id: string; name: string } | null;
+  supplierSku: string;
+  price: string;
+  leadTime: string;
+  preferred: boolean;
+}
 
 export function ProductRecord({
   product: initial,
   units,
   categories,
+  initialView,
+  linking,
+  onLinked,
   onClose,
   onAddStock,
 }: {
   product: Product;
   units: Unit[];
   categories: Category[];
+  initialView?: View;
+  /** A link to reopen, on coming back from adding its supplier. */
+  linking?: LinkDraft | null;
+  onLinked?: () => void;
   onClose: () => void;
   /** Take the operator to where a balance is actually recorded. */
   onAddStock?: (product: Product) => void;
 }) {
   const { can } = useSession();
-  const [view, setView] = useState<View>('details');
+  const [view, setView] = useState<View>(initialView ?? 'details');
+  useEffect(() => {
+    if (initialView) setView(initialView);
+  }, [initialView]);
 
   /* Re-read, because the list's copy is a summary and may be a search result old. */
   const fresh = useQuery({
@@ -135,7 +161,14 @@ export function ProductRecord({
           />
         ) : null}
         {view === 'stock' ? <Stock product={product} onAddStock={onAddStock} /> : null}
-        {view === 'suppliers' ? <Suppliers product={product} /> : null}
+        {view === 'suppliers' ? (
+          <Suppliers
+            product={product}
+            canManage={can('supplier.manage')}
+            resumed={linking && linking.productId === product.id ? linking : null}
+            onResumed={onLinked}
+          />
+        ) : null}
         {view === 'barcodes' ? <Barcodes product={product} canManage={manage} /> : null}
       </div>
     </Dialog>
@@ -657,7 +690,6 @@ function Stock({
       ) : held.length === 0 ? (
         <EmptyState
           title="No stock held"
-          detail="A catalogue entry carries no balance of its own. Record an opening balance, or receive the item against a purchase order."
           action={
             onAddStock && can('stock.adjust') ? (
               <Button tone="primary" onClick={() => onAddStock(product)}>
@@ -711,53 +743,310 @@ function Stock({
 
 /* ================================================================ suppliers */
 
-function Suppliers({ product }: { product: Product }) {
+function Suppliers({
+  product,
+  canManage,
+  resumed,
+  onResumed,
+}: {
+  product: Product;
+  canManage: boolean;
+  resumed: LinkDraft | null;
+  onResumed?: () => void;
+}) {
   const currency = useCurrency();
+  const client = useQueryClient();
+  const toast = useToast();
+  const [editing, setEditing] = useState<LinkDraft | null>(resumed);
+  const [removing, setRemoving] = useState<SupplierProduct | null>(null);
+  useEffect(() => {
+    if (resumed) setEditing(resumed);
+  }, [resumed]);
+
   const suppliers = useQuery({
     queryKey: ['product-suppliers', product.id],
     queryFn: () => api.catalogue.suppliersOf(product.id),
   });
 
+  const unlink = useMutation({
+    mutationFn: (link: SupplierProduct) => api.parties.unlinkSupplierProduct(link.id),
+    onSuccess: (_, link) => {
+      void client.invalidateQueries({ queryKey: ['product-suppliers', product.id] });
+      toast.show('success', `${link.supplier_party_name ?? 'Supplier'} unlinked.`);
+      setRemoving(null);
+    },
+    onError: (error) => toast.show('error', describe(error).message),
+  });
+
+  const blank: LinkDraft = {
+    productId: product.id,
+    linkId: null,
+    supplier: null,
+    supplierSku: '',
+    price: '',
+    leadTime: '',
+    preferred: (suppliers.data ?? []).length === 0,
+  };
+
+  const close = () => {
+    setEditing(null);
+    onResumed?.();
+  };
+
   if (suppliers.isPending) return <Skeleton rows={2} height={16} />;
-  if ((suppliers.data ?? []).length === 0) {
-    return (
-      <EmptyState
-        title="No supplier recorded"
-        detail="Link a supplier from that supplier's own record, under Customers and Suppliers. A linked price is what the quotation builder offers as the cost."
-      />
-    );
-  }
+  const links = suppliers.data ?? [];
 
   return (
-    <div className="table-frame" style={{ border: '1px solid var(--colour-border-default)' }}>
-      <table className="table table--compact">
-        <thead>
-          <tr>
-            <th>Supplier</th>
-            <th>Their reference</th>
-            <th className="numeric">Last price</th>
-            <th>Recorded</th>
-            <th className="numeric">Lead time</th>
-          </tr>
-        </thead>
-        <tbody>
-          {(suppliers.data ?? []).map((link) => (
-            <tr key={link.id}>
-              <td>
-                {link.supplier_name ?? <span className="muted">Not named</span>}
-                {link.is_preferred ? <span className="cell-note">Preferred</span> : null}
-              </td>
-              <td>{link.supplier_sku ?? <span className="muted">—</span>}</td>
-              <td className="numeric">{money(link.last_price, currency)}</td>
-              <td className="muted">{link.price_recorded_on ?? '—'}</td>
-              <td className="numeric">
-                {link.lead_time_days !== null ? `${link.lead_time_days} days` : '—'}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="stack gap-3">
+      {canManage ? (
+        <div className="row">
+          <div className="grow" />
+          <Button tone="secondary" size="compact" onClick={() => setEditing(blank)}>
+            Link supplier
+          </Button>
+        </div>
+      ) : null}
+
+      {links.length === 0 ? (
+        <EmptyState
+          title="No supplier linked"
+          action={
+            canManage ? (
+              <Button tone="primary" onClick={() => setEditing(blank)}>
+                Link supplier
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <div className="table-frame" style={{ border: '1px solid var(--colour-border-default)' }}>
+          <table className="table table--compact">
+            <thead>
+              <tr>
+                <th>Supplier</th>
+                <th>Their code</th>
+                <th className="numeric">Price</th>
+                <th>Recorded</th>
+                <th className="numeric">Lead time</th>
+                {canManage ? <th /> : null}
+              </tr>
+            </thead>
+            <tbody>
+              {links.map((link) => (
+                <tr key={link.id}>
+                  <td>
+                    {link.supplier_party_name ? (
+                      <RecordLink kind="party" id={link.supplier_fk}>
+                        {link.supplier_party_name}
+                      </RecordLink>
+                    ) : (
+                      <span className="muted">Not named</span>
+                    )}
+                    {link.is_preferred ? <span className="cell-note">Preferred</span> : null}
+                  </td>
+                  <td>{link.supplier_sku ?? <span className="muted">—</span>}</td>
+                  <td className="numeric">
+                    {link.last_price ? money(link.last_price, currency) : '—'}
+                  </td>
+                  <td className="muted">{link.price_recorded_on ?? '—'}</td>
+                  <td className="numeric">
+                    {link.lead_time_days !== null ? `${link.lead_time_days} days` : '—'}
+                  </td>
+                  {canManage ? (
+                    <td className="table__actions">
+                      <Button
+                        tone="plain"
+                        size="compact"
+                        onClick={() =>
+                          setEditing({
+                            productId: product.id,
+                            linkId: link.id,
+                            supplier: {
+                              id: link.supplier_fk,
+                              name: link.supplier_party_name ?? '',
+                            },
+                            supplierSku: link.supplier_sku ?? '',
+                            price: link.last_price ? editable(link.last_price) : '',
+                            leadTime:
+                              link.lead_time_days !== null ? String(link.lead_time_days) : '',
+                            preferred: link.is_preferred,
+                          })
+                        }
+                      >
+                        Edit
+                      </Button>
+                      <Button tone="plain" size="compact" onClick={() => setRemoving(link)}>
+                        Unlink
+                      </Button>
+                    </td>
+                  ) : null}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {editing ? (
+        <LinkSupplierDialog product={product} draft={editing} onClose={close} />
+      ) : null}
+      {removing ? (
+        <ConfirmDialog
+          title="Unlink supplier"
+          record={`${removing.supplier_party_name ?? 'Supplier'} — ${product.name}`}
+          consequence="Their past prices stay on record."
+          confirmLabel="Unlink"
+          busy={unlink.isPending}
+          onConfirm={() => unlink.mutate(removing)}
+          onClose={() => setRemoving(null)}
+        />
+      ) : null}
     </div>
+  );
+}
+
+function LinkSupplierDialog({
+  product,
+  draft,
+  onClose,
+}: {
+  product: Product;
+  draft: LinkDraft;
+  onClose: () => void;
+}) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const startDetour = useDetour();
+  const [supplierId, setSupplierId] = useState<string | null>(draft.supplier?.id ?? null);
+  const [supplierSku, setSupplierSku] = useState(draft.supplierSku);
+  const [price, setPrice] = useState(draft.price);
+  const [leadTime, setLeadTime] = useState(draft.leadTime);
+  const [preferred, setPreferred] = useState(draft.preferred);
+  const [error, setError] = useState<unknown>(null);
+
+  /* The finder shows a whole record; a supplier carried back from a detour is only an id. */
+  const supplier = useQuery({
+    queryKey: ['parties', 'one', supplierId],
+    queryFn: () => api.parties.read(supplierId!),
+    enabled: Boolean(supplierId),
+  });
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.parties.linkSupplierProduct({
+        supplier_id: supplierId,
+        product_id: product.id,
+        supplier_sku: supplierSku || null,
+        last_price: price || null,
+        lead_time_days: leadTime ? Number(leadTime) : null,
+        is_preferred: preferred,
+      }),
+    onSuccess: (link) => {
+      void client.invalidateQueries({ queryKey: ['product-suppliers', product.id] });
+      toast.show(
+        'success',
+        `${link.supplier_party_name ?? 'Supplier'} ${draft.linkId ? 'updated' : 'linked'}.`,
+      );
+      onClose();
+    },
+    onError: setError,
+  });
+
+  const addSupplier = (typed: string) =>
+    startDetour<LinkDraft>({
+      kind: 'supplier',
+      slot: 'product-supplier',
+      from: product.name,
+      name: typed,
+      origin: `/products?open=${product.id}&view=suppliers`,
+      state: {
+        productId: product.id,
+        linkId: draft.linkId,
+        supplier: null,
+        supplierSku,
+        price,
+        leadTime,
+        preferred,
+      },
+    });
+
+  return (
+    <Dialog
+      title={draft.linkId ? 'Edit supplier link' : 'Link supplier'}
+      size="md"
+      onClose={onClose}
+      footer={
+        <>
+          <Button tone="plain" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            tone="primary"
+            busy={save.isPending}
+            disabled={!supplierId}
+            onClick={() => save.mutate()}
+          >
+            {draft.linkId ? 'Save' : 'Link supplier'}
+          </Button>
+        </>
+      }
+    >
+      <div className="stack gap-4">
+        {error ? <Alert tone="error">{describe(error).message}</Alert> : null}
+        {draft.linkId ? (
+          <Field label="Supplier">
+            {() => <div className="finder__chosen">{draft.supplier?.name}</div>}
+          </Field>
+        ) : supplierId && supplier.isPending ? (
+          <Skeleton rows={1} height={36} />
+        ) : (
+          <PartyFinder
+            label="Supplier"
+            kind="supplier"
+            selected={supplierId ? (supplier.data ?? null) : null}
+            onSelect={(party) => setSupplierId(party?.id ?? null)}
+            onCreate={addSupplier}
+            autoFocus={!supplierId}
+            error={fieldError(error, 'supplier_id')}
+          />
+        )}
+        <div className="form-grid form-grid--two">
+          <Field label="Their price" optional error={fieldError(error, 'last_price')}>
+            {(id) => (
+              <TextInput
+                id={id}
+                numeric
+                value={price}
+                placeholder="0.00"
+                onChange={(event) => setPrice(event.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="Lead time (days)" optional>
+            {(id) => (
+              <TextInput
+                id={id}
+                numeric
+                value={leadTime}
+                onChange={(event) => setLeadTime(event.target.value.replace(/\D/g, ''))}
+              />
+            )}
+          </Field>
+          <Field label="Their item code" optional>
+            {(id) => (
+              <TextInput
+                id={id}
+                value={supplierSku}
+                onChange={(event) => setSupplierSku(event.target.value)}
+              />
+            )}
+          </Field>
+          <div style={{ alignSelf: 'end', paddingBottom: 'var(--space-2)' }}>
+            <Checkbox label="Preferred supplier" checked={preferred} onChange={setPreferred} />
+          </div>
+        </div>
+      </div>
+    </Dialog>
   );
 }
 
@@ -798,7 +1087,6 @@ function Barcodes({ product, canManage }: { product: Product; canManage: boolean
       {product.barcodes.length === 0 ? (
         <EmptyState
           title="No barcode recorded"
-          detail="A barcode allows the item to be found at the counter by scanning."
         />
       ) : (
         <div className="table-frame" style={{ border: '1px solid var(--colour-border-default)' }}>

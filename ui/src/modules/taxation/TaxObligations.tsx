@@ -72,7 +72,6 @@ export function TaxObligations({ canPay }: { canPay: boolean }) {
     <div className="stack gap-5">
       <Card
         title={`${rows.length} obligations`}
-        subtitle="Each period’s liability, derived from the assessments that make it up."
         flush
       >
         {obligations.isPending ? (
@@ -81,8 +80,7 @@ export function TaxObligations({ canPay }: { canPay: boolean }) {
           </div>
         ) : rows.length === 0 ? (
           <EmptyState
-            title="No obligation has arisen."
-            detail="One opens the first time a transaction is assessed against a rule."
+            title="Nothing due"
           />
         ) : (
           <div className="table-frame">

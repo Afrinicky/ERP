@@ -7,24 +7,20 @@ is exposed to the network.
 
 from __future__ import annotations
 
-import base64
-import binascii
 import json
-import os
-import re
 import secrets
 import socket
-import subprocess
-import sys
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import uvicorn
 
 from nickland.interface.application import build_runtime, create_application
 from nickland.interface.static import interface_root
+from nickland.platform.businesses import KEY_PATTERN, BusinessRegistry
 from nickland.platform.config import DeploymentMode, Settings, get_settings
 from nickland.platform.logging import configure_logging, get_logger
 
@@ -47,70 +43,30 @@ def _hand_in_token(window: Any, token: str) -> None:
         logger.exception("Could not hand the window its token")
 
 
-#: What a document may be called once the window has had its say over the name.
-_SAFE_NAME = re.compile(r"[^A-Za-z0-9 ._-]+")
-
-#: A document larger than this is not something the window produced.
-_LARGEST_DOCUMENT = 64 * 1024 * 1024
-
-
-def _open_with_the_system(path: Path) -> None:
-    """Open a file in whatever the operating system uses for it."""
-    if sys.platform == "win32":
-        os.startfile(path)
-        return
-    opener = "open" if sys.platform == "darwin" else "xdg-open"
-    subprocess.Popen(
-        [opener, str(path)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-
 class WindowBridge:
-    """What the page inside the application window may ask of the host.
+    """What the page inside an application window may ask of the host.
 
     pywebview exposes this object's public methods to the page as
-    ``window.pywebview.api``. There are two: the token, which it holds privately, and
-    a document to put in front of the operator.
+    ``window.pywebview.api``: the token, held privately, and a window of its own for
+    another business on this installation, so two businesses can be open side by side.
     """
 
-    __slots__ = ("_folder", "_token")
+    __slots__ = ("_opener", "_token")
 
-    def __init__(self, token: str, folder: Path) -> None:
+    def __init__(self, token: str, opener: Callable[[str, str], None] | None = None) -> None:
         self._token = token
-        self._folder = folder
+        self._opener = opener
 
     def local_token(self) -> str:
         logger.info("The window asked for its token through the bridge")
         return self._token
 
-    def open_document(self, filename: str, content_base64: str) -> str:
-        """Write a document the window produced and open it in the system's viewer.
-
-        The window has no tab to open a PDF in, and a printer is reached through the
-        operating system, so a document the operator wants on paper is written to disk
-        and handed over. The name is the window's suggestion, not its instruction: it
-        is stripped to a plain file name in one known folder, so nothing the page says
-        can write anywhere else.
-        """
-        stem = _SAFE_NAME.sub(" ", Path(str(filename)).name).strip(" .") or "document"
-        if not stem.lower().endswith(".pdf"):
-            stem = f"{stem}.pdf"
-        try:
-            content = base64.b64decode(str(content_base64), validate=True)
-        except (binascii.Error, ValueError) as problem:
-            logger.error("The window sent a document that could not be decoded: %s", problem)
-            raise ValueError("The document could not be read.") from problem
-        if not content or len(content) > _LARGEST_DOCUMENT:
-            raise ValueError("The document could not be read.")
-
-        self._folder.mkdir(parents=True, exist_ok=True)
-        path = self._folder / stem
-        path.write_bytes(content)
-        _open_with_the_system(path)
-        logger.info("Wrote %s and handed it to the system viewer", path)
-        return str(self._folder)
+    def open_business(self, key: str, name: str = "") -> bool:
+        """Open the named business in a new window. ADR-0011."""
+        if self._opener is None or not isinstance(key, str) or not KEY_PATTERN.match(key):
+            return False
+        self._opener(key, str(name or "")[:120])
+        return True
 
 
 @dataclass(slots=True)
@@ -157,13 +113,16 @@ def start_local_service(settings: Settings | None = None) -> LocalService:
     from nickland.persistence.schema import ensure_current
 
     resolved.ensure_directories()
-    engine = create_database_engine(resolved)
-    try:
-        before, after = ensure_current(resolved, engine)
-        if before != after:
-            logger.info("Database schema upgraded from %s to %s", before or "nothing", after)
-    finally:
-        engine.dispose()
+    # The first business may have been deleted while others remain: then there is no
+    # database of its own to prepare. Each other business is prepared when first opened.
+    if not BusinessRegistry(resolved).primary_removed:
+        engine = create_database_engine(resolved)
+        try:
+            before, after = ensure_current(resolved, engine)
+            if before != after:
+                logger.info("Database schema upgraded from %s to %s", before or "nothing", after)
+        finally:
+            engine.dispose()
 
     runtime = build_runtime(resolved, local_token=token)
     application = create_application(runtime=runtime, static_root=interface_root())
@@ -312,26 +271,31 @@ def run() -> int:
             lock.close()
         return 0
 
-    try:
+    def open_window(business: str | None = None, name: str = "") -> None:
         # The token reaches the interface through the window's own bridge, which only the
         # page inside this window can call: never through a URL, where history and logs
         # would record it, nor through the served page, which any local process could
         # fetch. The interface asks for it before its first request; the query string
-        # only tells it that it is running in this window and should ask.
+        # only tells it that it is running in this window and should ask, and, for a
+        # window opened for another business, which business it shows.
+        query = urlencode({"shell": "desktop", **({"business": business} if business else {})})
         window = webview.create_window(
-            WINDOW_TITLE,
-            url=f"{service.url}/?{DESKTOP_SHELL_QUERY}",
+            f"{name} - {WINDOW_TITLE}" if name else WINDOW_TITLE,
+            url=f"{service.url}/?{query}",
             width=INITIAL_SIZE[0],
             height=INITIAL_SIZE[1],
             min_size=MINIMUM_SIZE,
             text_select=True,
             confirm_close=True,
-            js_api=WindowBridge(service.token, settings.data_directory / "printing"),
+            js_api=WindowBridge(service.token, open_window),
         )
         # The second route: once the window reports the page loaded, hand the token in
         # directly. The page takes whichever of the two arrives first and is waiting for
         # either, so a bridge call that fails on some WebView does not leave it locked out.
         window.events.loaded += lambda: _hand_in_token(window, service.token)
+
+    try:
+        open_window()
         webview.start()
         return 0
     finally:

@@ -62,7 +62,6 @@ export function TaxRules({ canManage }: { canManage: boolean }) {
     <div className="stack gap-5">
       <Card
         title={`${(rules.data ?? []).length} rules`}
-        subtitle="In the order they are calculated. A rule that compounds is charged on the ones before it."
         actions={
           <Button tone="plain" size="compact" onClick={() => setWithdrawn(!withdrawn)}>
             {withdrawn ? 'Hide withdrawn' : 'Include withdrawn'}

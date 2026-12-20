@@ -30,7 +30,7 @@ from nickland.application.services.receivables import ReceivablesService
 from nickland.application.services.stock import holds_stock
 from nickland.application.services.tax_postings import tax_entry_lines
 from nickland.application.services.taxation import TaxableLine, TaxContext, TaxService
-from nickland.domain.catalogue import TrackingPolicy
+from nickland.domain.catalogue import TrackingPolicy, looks_mistyped
 from nickland.domain.documents import DocumentContext, DocumentKind, Line, TaxComponent, Totals
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
 from nickland.domain.finance import invoice_state
@@ -496,6 +496,12 @@ class PosService:
             raise ValidationError("Scan or type a barcode or code.", field="code")
         product = self._catalogue.by_barcode(actor, value) or self._catalogue.by_sku(actor, value)
         if product is None:
+            if looks_mistyped(value):
+                raise NotFoundError(
+                    f"No item carries the code {value}. Its last letter does not match the "
+                    "rest, so it may have been mistyped.",
+                    reason="check_letter",
+                )
             raise NotFoundError(f"No item carries the code {value}.")
         return self.add(actor, sale_id, product.id, quantity=quantity)
 

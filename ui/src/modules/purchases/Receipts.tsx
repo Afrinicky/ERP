@@ -63,7 +63,6 @@ export function Receipts({
       {canReceive ? (
         <Card
           title="Receive against an order"
-          subtitle="Issued orders with something still to arrive."
         >
           {receivable.isPending ? (
             <Skeleton rows={2} />
@@ -88,7 +87,6 @@ export function Receipts({
 
       <Card
         title={`${receipts.data?.length ?? 0} receipts`}
-        subtitle="Posted as they are recorded: goods on the floor are goods in the ledger."
         flush
       >
         {receipts.isPending ? (
@@ -151,7 +149,13 @@ interface LineEntry extends ReceiptLineInput {
   outstanding: number;
 }
 
-function ReceiveDialog({ order, onClose }: { order: PurchaseOrder; onClose: () => void }) {
+export function ReceiveDialog({
+  order,
+  onClose,
+}: {
+  order: PurchaseOrder;
+  onClose: () => void;
+}) {
   const client = useQueryClient();
   const toast = useToast();
   const [deliveryReference, setDeliveryReference] = useState("");
@@ -194,6 +198,8 @@ function ReceiveDialog({ order, onClose }: { order: PurchaseOrder; onClose: () =
       toast.show("success", `${receipt.number} posted.`);
       void client.invalidateQueries({ queryKey: ["purchases"] });
       void client.invalidateQueries({ queryKey: ["sales"] });
+      void client.invalidateQueries({ queryKey: ["inventory"] });
+      void client.invalidateQueries({ queryKey: ["dispatch"] });
       onClose();
     },
   });
@@ -210,7 +216,7 @@ function ReceiveDialog({ order, onClose }: { order: PurchaseOrder; onClose: () =
   return (
     <Dialog
       size="lg"
-      title={`Receive against ${order.number}`}
+      title={`Receive ${order.number}`}
       onClose={onClose}
       footer={
         <>
@@ -223,7 +229,7 @@ function ReceiveDialog({ order, onClose }: { order: PurchaseOrder; onClose: () =
             busy={receive.isPending}
             disabled={!anything || !reasonsGiven}
           >
-            Post the receipt
+            Receive goods
           </Button>
         </>
       }
@@ -244,8 +250,7 @@ function ReceiveDialog({ order, onClose }: { order: PurchaseOrder; onClose: () =
           <div className="field">
             <span className="field__label">Inspection</span>
             <Checkbox
-              label="Hold in quarantine pending inspection"
-              hint="Valued to goods in quarantine rather than inventory until released."
+              label="Hold for inspection before use"
               checked={quarantine}
               onChange={setQuarantine}
             />

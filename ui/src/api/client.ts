@@ -39,6 +39,8 @@ import type {
   BudgetRequestRecord,
   BudgetSummary,
   Business,
+  BusinessDirectory,
+  DeletedBusiness,
   CashClassRecord,
   CashFlow,
   CashForecast,
@@ -112,6 +114,8 @@ import type {
   Page,
   PageFormatCode,
   PageFormatInfo,
+  PaymentAccount,
+  PaymentChoice,
   PaletteField,
   Party,
   PartyStatement,
@@ -139,8 +143,8 @@ import type {
   PurchaseOrder,
   PurchaseOrderInput,
   Quotation,
+  QuotationDraft,
   QuotationPage,
-  EditableQuotation,
   QuotationPreview,
   QuotationRequest,
   QuotationSnapshot,
@@ -232,7 +236,10 @@ import type {
 const BASE = '/api/v1';
 const SESSION_HEADER = 'X-Nickland-Session';
 const LOCAL_HEADER = 'X-Nickland-Local-Token';
+const BUSINESS_HEADER = 'X-Nickland-Business';
 const SESSION_STORAGE_KEY = 'nickland.session';
+const BUSINESS_STORAGE_KEY = 'nickland.business';
+const BUSINESS_KEY = /^[a-z0-9]{1,32}$/;
 
 /** A failure reported by the service, carrying its code and offending field. */
 export class ServiceError extends Error {
@@ -265,15 +272,90 @@ export class ServiceUnreachableError extends Error {
   }
 }
 
-let sessionToken: string | null = readStoredToken();
+/*
+ * Each business on an installation is a separate entity (ADR-0011). Every request names
+ * the business it is for, and each business keeps its own sign-in, so switching to
+ * another business and back finds the first one still signed in. The choice is held for
+ * this window only: two windows can each show a different business.
+ */
+let businessKey: string | null = readChosenBusiness();
+let sessionToken: string | null = readStoredToken(businessKey);
 let onUnauthenticated: (() => void) | null = null;
+let onBusinessGone: (() => void) | null = null;
 
-function readStoredToken(): string | null {
+function readChosenBusiness(): string | null {
+  // A window opened for another business is told which in its address.
+  const parameters = new URLSearchParams(window.location.search);
+  const named = parameters.get('business');
+  if (named !== null) {
+    parameters.delete('business');
+    const search = parameters.toString();
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${window.location.pathname}${search ? `?${search}` : ''}${window.location.hash}`,
+    );
+    if (BUSINESS_KEY.test(named)) {
+      try {
+        window.sessionStorage.setItem(BUSINESS_STORAGE_KEY, named);
+      } catch {
+        // The choice still holds for this page's lifetime.
+      }
+      return named;
+    }
+  }
   try {
-    return window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    const stored = window.sessionStorage.getItem(BUSINESS_STORAGE_KEY);
+    return stored && BUSINESS_KEY.test(stored) ? stored : null;
   } catch {
     return null;
   }
+}
+
+function tokenStorageKey(business: string | null): string {
+  return business ? `${SESSION_STORAGE_KEY}.${business}` : SESSION_STORAGE_KEY;
+}
+
+function readStoredToken(business: string | null): string | null {
+  try {
+    return window.sessionStorage.getItem(tokenStorageKey(business));
+  } catch {
+    return null;
+  }
+}
+
+/** The business this window shows, or none while the list of businesses is open. */
+export function getBusinessKey(): string | null {
+  return businessKey;
+}
+
+/** Show another business in this window. Its own sign-in, if still open, is resumed. */
+export function chooseBusiness(key: string | null): void {
+  businessKey = key && BUSINESS_KEY.test(key) ? key : null;
+  try {
+    if (businessKey) {
+      window.sessionStorage.setItem(BUSINESS_STORAGE_KEY, businessKey);
+    } else {
+      window.sessionStorage.removeItem(BUSINESS_STORAGE_KEY);
+    }
+  } catch {
+    // The choice still holds for this page's lifetime.
+  }
+  sessionToken = readStoredToken(businessKey);
+}
+
+/** Forget a business's sign-in in this window, as when the business is removed. */
+export function forgetBusiness(key: string): void {
+  try {
+    window.sessionStorage.removeItem(tokenStorageKey(key));
+  } catch {
+    // Nothing was stored.
+  }
+}
+
+function addressed(headers: Record<string, string>): void {
+  if (businessKey) headers[BUSINESS_HEADER] = businessKey;
+  if (sessionToken) headers[SESSION_HEADER] = sessionToken;
 }
 
 /*
@@ -289,8 +371,8 @@ const LOCAL_TOKEN_WAIT_MS = 15000;
 interface DesktopBridge {
   api?: {
     local_token?: () => Promise<string>;
-    /** Write a document the window produced and open it in the system's viewer. */
-    open_document?: (filename: string, content_base64: string) => Promise<string>;
+    /** Open another business on this installation in a window of its own. */
+    open_business?: (key: string, name: string) => Promise<boolean>;
   };
 }
 
@@ -349,40 +431,14 @@ function askDesktopForToken(): Promise<string | null> {
   });
 }
 
-const desktopShell = inDesktopShell();
+/** Whether this page runs inside the desktop application's own window. */
+export function isDesktopWindow(): boolean {
+  return inDesktopShell();
+}
 
-const localToken: Promise<string | null> = desktopShell
+const localToken: Promise<string | null> = inDesktopShell()
   ? askDesktopForToken()
   : Promise.resolve(null);
-
-/** Whether the interface is running inside the application window rather than a browser. */
-export function inApplicationWindow(): boolean {
-  return desktopShell;
-}
-
-/**
- * Hand a document to the computer: write it beside the data and open it in whatever
- * the operating system uses for a PDF, from where it can be printed or kept.
- *
- * Only the application window can do this, and only through its own bridge. A browser
- * has no such route and says so by answering null, which leaves the caller to offer
- * the in-window viewer and an ordinary download instead.
- */
-export async function openOutsideTheWindow(url: string, filename: string): Promise<string | null> {
-  const bridge = window.pywebview?.api?.open_document;
-  if (!bridge) return null;
-  const blob = await (await fetch(url)).blob();
-  const encoded = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(reader.error);
-    reader.onload = () => {
-      const result = String(reader.result);
-      resolve(result.slice(result.indexOf(',') + 1));
-    };
-    reader.readAsDataURL(blob);
-  });
-  return bridge(filename, encoded);
-}
 
 async function withLocalToken(headers: Record<string, string>): Promise<void> {
   const token = await localToken;
@@ -393,9 +449,9 @@ export function setSessionToken(token: string | null): void {
   sessionToken = token;
   try {
     if (token) {
-      window.sessionStorage.setItem(SESSION_STORAGE_KEY, token);
+      window.sessionStorage.setItem(tokenStorageKey(businessKey), token);
     } else {
-      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      window.sessionStorage.removeItem(tokenStorageKey(businessKey));
     }
   } catch {
     // Storage may be unavailable; the token still holds for this page's lifetime.
@@ -408,6 +464,11 @@ export function getSessionToken(): string | null {
 
 export function setUnauthenticatedHandler(handler: (() => void) | null): void {
   onUnauthenticated = handler;
+}
+
+/** Called when a request finds its business gone from the installation: deleted elsewhere. */
+export function setBusinessGoneHandler(handler: (() => void) | null): void {
+  onBusinessGone = handler;
 }
 
 /**
@@ -423,7 +484,7 @@ async function requestText(
   query?: Record<string, string | number | boolean | undefined>,
 ): Promise<string> {
   const headers: Record<string, string> = { Accept: 'text/html' };
-  if (sessionToken) headers[SESSION_HEADER] = sessionToken;
+  addressed(headers);
   await withLocalToken(headers);
 
   let url = `${BASE}${path}`;
@@ -466,7 +527,7 @@ async function requestFile(
   query?: Record<string, string | number | boolean | undefined>,
 ): Promise<string> {
   const headers: Record<string, string> = { Accept: 'application/pdf' };
-  if (sessionToken) headers[SESSION_HEADER] = sessionToken;
+  addressed(headers);
   await withLocalToken(headers);
 
   let url = `${BASE}${path}`;
@@ -496,6 +557,40 @@ async function requestFile(
   return URL.createObjectURL(await response.blob());
 }
 
+/**
+ * A file saved to the computer: a template or an export. Fetched with the session and
+ * business headers, which a plain download link cannot carry, then saved from memory.
+ */
+async function requestDownload(path: string, filename: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  addressed(headers);
+  await withLocalToken(headers);
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}${path}`, { method: 'GET', headers });
+  } catch (cause) {
+    throw new ServiceUnreachableError(cause);
+  }
+  if (!response.ok) {
+    const error = new ServiceError(response.status, {
+      code: 'download_failed',
+      message: `The file could not be downloaded (status ${response.status}).`,
+    });
+    if (error.isUnauthenticated && onUnauthenticated) onUnauthenticated();
+    throw error;
+  }
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const named = /filename="?([^";]+)"?/.exec(disposition)?.[1] ?? filename;
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = named;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function request<T>(
   method: string,
   path: string,
@@ -504,7 +599,7 @@ async function request<T>(
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (sessionToken) headers[SESSION_HEADER] = sessionToken;
+  addressed(headers);
   await withLocalToken(headers);
 
   let url = `${BASE}${path}`;
@@ -549,6 +644,7 @@ async function request<T>(
       },
     );
     if (error.isUnauthenticated && onUnauthenticated) onUnauthenticated();
+    if (error.code === 'business_unknown' && onBusinessGone) onBusinessGone();
     throw error;
   }
 
@@ -556,6 +652,14 @@ async function request<T>(
 }
 
 export const api = {
+  businesses: {
+    list: () => request<BusinessDirectory>('GET', '/businesses'),
+    add: () => request<{ key: string }>('POST', '/businesses'),
+    remove: (key: string) => request<void>('DELETE', `/businesses/${key}`),
+    deleted: () => request<DeletedBusiness[]>('GET', '/businesses/deleted'),
+    restore: (file: string) => request<{ key: string }>('POST', '/businesses/restore', { file }),
+  },
+
   setup: {
     status: () => request<SetupStatus>('GET', '/setup'),
     provision: (payload: SetupPayload) => request<SetupResult>('POST', '/setup', payload),
@@ -573,6 +677,22 @@ export const api = {
   business: {
     get: () => request<Business>('GET', '/business'),
     amend: (changes: Partial<Business>) => request<Business>('PATCH', '/business', changes),
+    paymentAccounts: (includeInactive = false) =>
+      request<PaymentAccount[]>('GET', '/business/payment-accounts', undefined, {
+        include_inactive: includeInactive,
+      }),
+    addPaymentAccount: (payload: Partial<PaymentAccount>) =>
+      request<PaymentAccount>('POST', '/business/payment-accounts', payload),
+    amendPaymentAccount: (id: string, changes: Partial<PaymentAccount>) =>
+      request<PaymentAccount>('PATCH', `/business/payment-accounts/${id}`, changes),
+    removePaymentAccount: (id: string) =>
+      request<void>('DELETE', `/business/payment-accounts/${id}`),
+    /** Delete the business signed in to, after a final backup. ADR-0011. */
+    delete: (password: string, confirmName: string) =>
+      request<{ backup: string }>('POST', '/business/deletion', {
+        password,
+        confirm_name: confirmName,
+      }),
     branches: (includeInactive = false) =>
       request<Branch[]>('GET', '/branches', undefined, { include_inactive: includeInactive }),
     createBranch: (payload: {
@@ -728,6 +848,12 @@ export const api = {
         params,
       ),
     create: (payload: Record<string, unknown>) => request<Product>('POST', '/products', payload),
+    /** The SKU a new product of this name would be given if saved now; nothing is taken. */
+    nextSku: (name: string, categoryId?: string | null) =>
+      request<{ sku: string }>('GET', '/products/next-sku', undefined, {
+        name,
+        category_id: categoryId || undefined,
+      }),
     read: (id: string) => request<Product>('GET', `/products/${id}`),
     amend: (id: string, changes: Record<string, unknown>) =>
       request<Product>('PATCH', `/products/${id}`, changes),
@@ -777,6 +903,8 @@ export const api = {
     read: (id: string) => request<Party>('GET', `/parties/${id}`),
     amend: (id: string, changes: Record<string, unknown>) =>
       request<Party>('PATCH', `/parties/${id}`, changes),
+    /** Deleted only while nothing names it; otherwise the service asks for a withdrawal. */
+    remove: (id: string) => request<void>('DELETE', `/parties/${id}`),
     setCreditHold: (id: string, on_hold: boolean, reason: string) =>
       request<Party>('POST', `/parties/${id}/credit-hold`, { on_hold, reason }),
     credit: (id: string) => request<Credit>('GET', `/parties/${id}/credit`),
@@ -785,6 +913,8 @@ export const api = {
     removeContact: (contactId: string) => request<void>('DELETE', `/contacts/${contactId}`),
     linkSupplierProduct: (payload: Record<string, unknown>) =>
       request<SupplierProduct>('PUT', '/supplier-products', payload),
+    unlinkSupplierProduct: (linkId: string) =>
+      request<void>('DELETE', `/supplier-products/${linkId}`),
     setCustomerPrice: (payload: Record<string, unknown>) =>
       request<{ id: string; price: string }>('PUT', '/customer-prices', payload),
     affiliateProfile: (id: string) => request<AffiliateProfile>('GET', `/parties/${id}/affiliate`),
@@ -793,7 +923,8 @@ export const api = {
   },
 
   imports: {
-    template: (kind: string) => `${BASE}/imports/template/${kind}`,
+    template: (kind: string) =>
+      requestDownload(`/imports/template/${kind}`, `nickland-${kind}.csv`),
     preview: (kind: string, filename: string, content_base64: string) =>
       request<ImportReport>('POST', '/imports/preview', { kind, filename, content_base64 }),
     commit: (kind: string, filename: string, content_base64: string) =>
@@ -919,32 +1050,21 @@ export const api = {
       request<DocumentTemplate>('GET', `/documents/types/${typeId}/template`),
     amendTemplate: (typeId: string, changes: Partial<TemplateDefinition>) =>
       request<DocumentTemplate>('PATCH', `/documents/types/${typeId}/template`, changes),
-    /**
-     * Fetched with the session header, then opened from memory.
-     *
-     * Against sample data, or against a quotation named by `source`: a draft is read
-     * as it will print, watermarked, without a document number being spent on it.
-     */
-    preview: (
-      typeId: string,
-      page?: PageFormatCode,
-      source?: { type: 'quotation'; id: string },
-    ) =>
-      requestFile(`/documents/types/${typeId}/preview`, {
-        page,
-        source_type: source?.type,
-        source_id: source?.id,
-      }),
+    /** Fetched with the session header, then opened from memory. */
+    preview: (typeId: string, page?: PageFormatCode) =>
+      requestFile(`/documents/types/${typeId}/preview`, { page }),
     previewThermal: (typeId: string, width = 42) =>
       request<ThermalPreview>('GET', `/documents/types/${typeId}/preview/thermal`, undefined, {
         width,
       }),
-    issue: (payload: {
-      type_code: string;
-      source_type?: string;
-      source_id: string;
-      page?: string | null;
-    }) => request<IssuedDocument>('POST', '/documents/issue', payload),
+    issue: (
+      payload: {
+        type_code: string;
+        source_type?: string;
+        source_id: string;
+        page?: string | null;
+      } & PaymentChoice,
+    ) => request<IssuedDocument>('POST', '/documents/issue', payload),
     issued: (kind?: string, limit = 50) =>
       request<IssuedDocument[]>('GET', '/documents/issued', undefined, { kind, limit }),
     file: (documentId: string) => requestFile(`/documents/issued/${documentId}/file`),
@@ -990,8 +1110,12 @@ export const api = {
       quotationId: string,
       payload: { required_by?: string | null; notes?: string | null },
     ) => request<SalesOrder>('POST', `/orders/quotations/${quotationId}/convert`, payload),
-    list: (state?: string, limit = 50) =>
-      request<SalesOrder[]>('GET', '/orders', undefined, { state, limit }),
+    list: (state?: string, limit = 50, customerId?: string) =>
+      request<SalesOrder[]>('GET', '/orders', undefined, {
+        state,
+        limit,
+        customer_id: customerId,
+      }),
     read: (orderId: string) => request<SalesOrder>('GET', `/orders/${orderId}`),
     cancelLine: (orderId: string, lineId: string, payload: { quantity: string; reason: string }) =>
       request<SalesOrder>('POST', `/orders/${orderId}/lines/${lineId}/cancel`, payload),
@@ -1478,8 +1602,9 @@ export const api = {
       request<SuggestedOrder[]>('GET', `/purchases/orders/suggest/${salesOrderId}`),
     raise: (payload: PurchaseOrderInput) =>
       request<PurchaseOrder>('POST', '/purchases/orders', payload),
-    orders: (query: { state?: string; supplier_id?: string; limit?: number } = {}) =>
-      request<PurchaseOrder[]>('GET', '/purchases/orders', undefined, query),
+    orders: (
+      query: { state?: string; supplier_id?: string; sales_order_id?: string; limit?: number } = {},
+    ) => request<PurchaseOrder[]>('GET', '/purchases/orders', undefined, query),
     order: (orderId: string) => request<PurchaseOrder>('GET', `/purchases/orders/${orderId}`),
     approve: (orderId: string) =>
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/approve`),
@@ -1487,6 +1612,8 @@ export const api = {
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/issue`),
     cancelOrder: (orderId: string, reason: string) =>
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/cancel`, { reason }),
+    /** Delete an order never sent to the supplier. */
+    removeOrder: (orderId: string) => request<void>('DELETE', `/purchases/orders/${orderId}`),
     close: (orderId: string) =>
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/close`),
 
@@ -1745,7 +1872,13 @@ export const api = {
     issueDocument: (
       shipmentId: string,
       kind: 'pick_list' | 'packing_list' | 'waybill' | 'delivery_note',
-    ) => request<IssuedDocument>('POST', `/dispatch/shipments/${shipmentId}/documents/${kind}`),
+      payment?: PaymentChoice,
+    ) =>
+      request<IssuedDocument>(
+        'POST',
+        `/dispatch/shipments/${shipmentId}/documents/${kind}`,
+        payment,
+      ),
   },
 
   designer: {
@@ -1839,7 +1972,8 @@ export const api = {
         classification,
       }),
 
-    exportUrl: (templateId: string) => `${BASE}/designer/templates/${templateId}/export`,
+    exportTemplate: (templateId: string) =>
+      requestDownload(`/designer/templates/${templateId}/export`, 'nickland-template.json'),
     inspectImport: (typeId: string, payload: Record<string, unknown>) =>
       request<ImportReport>('POST', `/designer/types/${typeId}/import/inspect`, { payload }),
     acceptImport: (typeId: string, payload: Record<string, unknown>) =>
@@ -1932,6 +2066,8 @@ export const api = {
       request<QuotationRequest>('GET', `/sourcing/requests/${requestId}`),
     createRequest: (payload: Record<string, unknown>) =>
       request<QuotationRequest>('POST', '/sourcing/requests', payload),
+    deleteRequest: (requestId: string) =>
+      request<void>('DELETE', `/sourcing/requests/${requestId}`),
     setRequestState: (requestId: string, state: string, reason?: string) =>
       request<QuotationRequest>('POST', `/sourcing/requests/${requestId}/state`, {
         state,
@@ -1966,14 +2102,14 @@ export const api = {
     ) => request<QuotationPage>('GET', '/quotations', undefined, params),
     summary: () => request<SalesSummary>('GET', '/quotations/summary'),
     read: (quotationId: string) => request<Quotation>('GET', `/quotations/${quotationId}`),
-    /** The quotation as its own form: the inputs, so it can be edited as it was left. */
-    draft: (quotationId: string) =>
-      request<EditableQuotation>('GET', `/quotations/${quotationId}/draft`),
     create: (payload: Record<string, unknown>) =>
       request<Quotation>('POST', '/quotations', payload),
-    /** Rewrite a quotation that has not been issued. */
-    amend: (quotationId: string, payload: Record<string, unknown>) =>
+    /** The quotation as the builder holds it: to edit a draft, or to start from it. */
+    draft: (quotationId: string) =>
+      request<QuotationDraft>('GET', `/quotations/${quotationId}/draft`),
+    replace: (quotationId: string, payload: Record<string, unknown>) =>
       request<Quotation>('PUT', `/quotations/${quotationId}`, payload),
+    remove: (quotationId: string) => request<void>('DELETE', `/quotations/${quotationId}`),
     /**
      * Price a draft without keeping it, so the builder can show the customer's
      * figure as the form is filled in. Nothing is computed here: the service runs

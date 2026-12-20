@@ -232,11 +232,9 @@ ol {
 }
 
 .column-header {
-  font-size: var(--size-xs);
+  font-size: var(--size-sm);
   font-weight: var(--weight-semibold);
-  line-height: var(--leading-xs);
-  letter-spacing: var(--tracking-wider);
-  text-transform: uppercase;
+  line-height: var(--leading-sm);
   color: var(--colour-text-secondary);
 }
 

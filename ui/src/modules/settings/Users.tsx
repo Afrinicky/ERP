@@ -62,7 +62,6 @@ export function Users() {
     return (
       <EmptyState
         title="User administration is restricted"
-        detail="You do not hold the permission to view users."
       />
     );
   }
@@ -71,7 +70,6 @@ export function Users() {
     <div className="settings__panel">
       <SectionHeader
         title="Users"
-        detail="Each user holds one or more roles. Exceptions for an individual are set under Access control."
         actions={
           can('user.manage') ? (
             <Button tone="primary" size="compact" onClick={() => setCreating(true)}>
@@ -298,7 +296,7 @@ function UserDialog({
               />
             )}
           </Field>
-          <Field label="Electronic mail address" optional>
+          <Field label="Email" optional>
             {(id) => (
               <TextInput
                 id={id}

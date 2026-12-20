@@ -46,18 +46,14 @@ export function OpenShift({ onOpened }: { onOpened: () => void }) {
 
   return (
     <div className="register register--opening">
-      <Card
-        title="Open a shift"
-        subtitle="A counter sale is recorded against a shift, so the drawer can be reconciled at the end of it."
-      >
+      <Card title="Start selling">
         {can("pos.shift_manage") ? (
           <div className="tender">
             <div className="tender__figures">
               {open.isError ? <Alert tone="error" title={describe(open.error).message} /> : null}
               <Field
-                label="Opening float"
+                label="Cash in the drawer"
                 optional
-                hint="The cash in the drawer now. Leave blank for none."
               >
                 {(id) => (
                   <TextInput
@@ -90,22 +86,21 @@ export function OpenShift({ onOpened }: { onOpened: () => void }) {
                 busy={open.isPending}
                 onClick={() => open.mutate()}
               >
-                Open shift
+                Start shift
               </Button>
             </div>
             <div className="tender__keypad">
               <Keypad
                 value={float}
                 onChange={setFloat}
-                completeLabel="Open"
+                completeLabel="Start"
                 onComplete={() => open.mutate()}
               />
             </div>
           </div>
         ) : (
           <EmptyState
-            title="You are not permitted to open a shift."
-            detail="Shift management must be granted to your account under Settings."
+            title="Ask an administrator to start a shift for you."
           />
         )}
       </Card>
@@ -130,15 +125,12 @@ function AwaitingSignOff() {
     onError: (error) => toast.show("error", describe(error).message),
   });
 
+  /* Only worth the space when a shift is actually waiting. */
+  if (waiting.length === 0) return null;
+
   return (
-    <Card
-      title="Awaiting sign-off"
-      subtitle="Counts with a variance or an abandoned payment."
-      flush
-    >
-      {waiting.length === 0 ? (
-        <EmptyState title="No shift is awaiting sign-off." />
-      ) : (
+    <Card title="Awaiting sign-off" flush>
+      {waiting.length === 0 ? null : (
         <table className="table">
           <thead>
             <tr>
@@ -339,7 +331,7 @@ export function CloseShiftDialog({
 
   return (
     <Dialog
-      title={`Close shift ${summary.shift.number}`}
+      title={`End shift ${summary.shift.number}`}
       size="lg"
       onClose={onClose}
       footer={
@@ -352,7 +344,7 @@ export function CloseShiftDialog({
             disabled={needsReason && !reason.trim()}
             onClick={() => submit.mutate()}
           >
-            {needsReason ? "Submit for sign-off" : "Close shift"}
+            {needsReason ? "Submit for sign-off" : "End shift"}
           </Button>
         </>
       }
@@ -422,7 +414,7 @@ export function CloseShiftDialog({
           </div>
         </div>
         {needsReason ? (
-          <Field label="Reason" required hint="Recorded with the count; a supervisor signs it off.">
+          <Field label="Reason" required>
             {(id) => (
               <TextArea
                 id={id}

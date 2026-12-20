@@ -1,6 +1,6 @@
 # ADR-0003 — Tenancy carried in the schema; a single business exposed
 
-Status: accepted · Date: 5 November 2026
+Status: accepted; item 7 superseded by [ADR-0011](adr-0011-several-businesses.md) · Date: 5 November 2026
 
 ## Context
 
@@ -46,6 +46,9 @@ is not returned and is not reported as existing.
 6. First-run setup creates exactly one business. The interface offers no business switcher.
 7. Phase 16 enables multi-business operation by configuration, adding the switcher, the
    per-business administration surface and consolidated reporting.
+
+   *Superseded by ADR-0011:* several businesses are held on one installation, each in a
+   database and folder of its own, with a switcher; there is no consolidated reporting.
 
 ## Consequences
 

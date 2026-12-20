@@ -20,6 +20,7 @@ import {
   Tabs,
   type Tone,
 } from "@/components/primitives";
+import { RecordLink } from "@/components/links";
 import { ContextBar, PageHeading, WorkSurface } from "@/components/shell";
 import { date as formatDate, quantity } from "@/lib/format";
 import { useSession } from "@/lib/session";
@@ -30,23 +31,20 @@ import { ShipmentDialog } from "./ShipmentDialog";
 
 type View = "preparing" | "transit" | "closed";
 
-const VIEWS: { id: View; label: string; detail: string; states: ShipmentStateName[] }[] = [
+const VIEWS: { id: View; label: string; states: ShipmentStateName[] }[] = [
   {
     id: "preparing",
-    label: "Awaiting dispatch",
-    detail: "Consignments being picked and packed.",
+    label: "To dispatch",
     states: ["prepared", "packed"],
   },
   {
     id: "transit",
     label: "In transit",
-    detail: "Goods on the road, awaiting the customer's signature.",
     states: ["dispatched"],
   },
   {
     id: "closed",
     label: "Completed",
-    detail: "Delivered, part-delivered, failed and withdrawn consignments.",
     states: ["delivered", "partially_delivered", "failed", "cancelled"],
   },
 ];
@@ -74,6 +72,13 @@ export function Dispatch() {
     if (mayDispatch) setPreparing(true);
     else forget();
   }, [forOrder, forget, mayDispatch]);
+  /* ?shipment=<id> opens that shipment, for the step an order is waiting on. */
+  const [forShipment, forgetShipment] = useInstruction("shipment");
+  useEffect(() => {
+    if (!forShipment) return;
+    setOpenId(forShipment);
+    forgetShipment();
+  }, [forShipment, forgetShipment]);
   const current = VIEWS.find((item) => item.id === view) ?? VIEWS[0]!;
 
   const shipments = useQuery({
@@ -87,9 +92,9 @@ export function Dispatch() {
 
   return (
     <>
-      <ContextBar trail={["Dispatch", current.label]} />
+      <ContextBar trail={["Deliveries", current.label]} />
       <WorkSurface>
-        <PageHeading title="Dispatch" detail={current.detail} />
+        <PageHeading title="Deliveries" />
         <Tabs
           items={VIEWS.map(({ id, label, states }) => ({
             id,
@@ -121,11 +126,6 @@ export function Dispatch() {
                   : view === "transit"
                     ? "Nothing is on the road."
                     : "No consignment has been closed yet."
-              }
-              detail={
-                view === "preparing"
-                  ? "Stage an order's reserved stock in Order assembly, then prepare its shipment."
-                  : undefined
               }
               action={
                 view === "preparing" && can("dispatch.manage") ? (
@@ -183,7 +183,18 @@ function ShipmentTable({ rows, onOpen }: { rows: Shipment[]; onOpen: (id: string
                   <span className="cell-note">Waybill {item.waybill.number}</span>
                 ) : null}
               </td>
-              <td>{item.customer ?? "—"}</td>
+              <td>
+                <RecordLink kind="party" id={item.customer_id}>
+                  {item.customer ?? "—"}
+                </RecordLink>
+                {item.order_number ? (
+                  <span className="cell-note">
+                    <RecordLink kind="order" id={item.order_id}>
+                      {item.order_number}
+                    </RecordLink>
+                  </span>
+                ) : null}
+              </td>
               <td>
                 {item.lines.map((line) => `${quantity(line.quantity)} × ${line.sku}`).join(", ")}
                 {item.exceptions.length ? (

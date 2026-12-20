@@ -6,7 +6,7 @@
  * on the headline figure would recommend the wrong one.
  */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -18,10 +18,16 @@ import {
   Skeleton,
   StatusChip,
 } from "@/components/primitives";
+import { useResume } from "@/lib/detour";
 import { date as formatDate, money, quantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
 
-import { AskSupplierDialog, RecordOfferDialog } from "./SourcingDialogs";
+import {
+  AskSupplierDialog,
+  RecordOfferDialog,
+  type AskForm,
+  type OfferForm,
+} from "./SourcingDialogs";
 
 export function Sourcing({
   requestId,
@@ -45,17 +51,24 @@ export function Sourcing({
     queryFn: () => api.sourcing.requests({ limit: 100 }),
   });
 
-  const [selected, setSelected] = useState(requestId ?? "");
-  const [asking, setAsking] = useState(false);
-  const [recording, setRecording] = useState(false);
-  useEffect(() => {
-    if (!selected && (requests.data?.items ?? []).length > 0) {
-      setSelected(requests.data!.items[0]!.id);
-    }
-  }, [requests.data, selected]);
-  useEffect(() => {
-    if (selected) onSelect(selected);
-  }, [selected, onSelect]);
+  /* The request in view is held by the page, in the address. */
+  const selected = requestId ?? requests.data?.items[0]?.id ?? "";
+  const setSelected = onSelect;
+  const [asking, setAsking] = useState<{ restored: AskForm | null } | null>(
+    null,
+  );
+  const [recording, setRecording] = useState<{
+    restored: OfferForm | null;
+  } | null>(null);
+
+  /* Back from adding a supplier: the form opens again as it was, with them chosen. */
+  useResume<AskForm | OfferForm>((saved, slot, created) => {
+    const supplier = created ?? saved.supplier;
+    if (slot === "ask-supplier")
+      setAsking({ restored: { ...(saved as AskForm), supplier } });
+    if (slot === "offer-supplier")
+      setRecording({ restored: { ...(saved as OfferForm), supplier } });
+  });
 
   const comparison = useQuery({
     queryKey: ["sales", "comparison", selected],
@@ -74,8 +87,11 @@ export function Sourcing({
     enabled: Boolean(selected),
   });
 
-  const request = (requests.data?.items ?? []).find((item) => item.id === selected) ?? null;
-  const answered = (comparison.data ?? []).some((line) => line.offers.length > 0);
+  const request =
+    (requests.data?.items ?? []).find((item) => item.id === selected) ?? null;
+  const answered = (comparison.data ?? []).some(
+    (line) => line.offers.length > 0,
+  );
 
   const options = (requests.data?.items ?? []).map((item) => ({
     value: item.id,
@@ -85,8 +101,7 @@ export function Sourcing({
   return (
     <div className="stack gap-5">
       <Card
-        title="Supplier comparison"
-        subtitle="Offers converted to base currency, with each supplier’s own freight apportioned over their lines."
+        title="Supplier prices"
         actions={
           options.length > 0 ? (
             <>
@@ -102,13 +117,21 @@ export function Sourcing({
                 ))}
               </Select>
               {canAsk && request ? (
-                <Button tone="secondary" size="compact" onClick={() => setAsking(true)}>
+                <Button
+                  tone="plain"
+                  size="compact"
+                  onClick={() => setAsking({ restored: null })}
+                >
                   Ask a supplier
                 </Button>
               ) : null}
               {canManage && request ? (
-                <Button tone="secondary" size="compact" onClick={() => setRecording(true)}>
-                  Record an offer
+                <Button
+                  tone={answered ? "secondary" : "primary"}
+                  size="compact"
+                  onClick={() => setRecording({ restored: null })}
+                >
+                  Add supplier prices
                 </Button>
               ) : null}
               {onQuote && request ? (
@@ -118,7 +141,7 @@ export function Sourcing({
                   disabled={!answered}
                   onClick={() => onQuote(request.id)}
                 >
-                  Quote from these offers
+                  Quote
                 </Button>
               ) : null}
             </>
@@ -126,21 +149,23 @@ export function Sourcing({
         }
       >
         {options.length === 0 ? (
-          <EmptyState
-            title="No request to source against."
-            detail="Record a customer request first; supplier offers are compared against its lines."
-          />
+          <EmptyState title="No requests yet" />
         ) : comparison.isPending ? (
           <Skeleton rows={5} />
         ) : (comparison.data ?? []).every(
             (line) => line.offers.length === 0,
           ) ? (
           <EmptyState
-            title="No supplier has answered yet."
-            detail={
-              canAsk || canManage
-                ? "Put the request to a supplier, then record what they answer; the comparison builds itself."
-                : "Supplier offers appear here once they are recorded."
+            title="No supplier prices yet"
+            action={
+              canManage && request ? (
+                <Button
+                  tone="primary"
+                  onClick={() => setRecording({ restored: null })}
+                >
+                  Add supplier prices
+                </Button>
+              ) : undefined
             }
           />
         ) : (
@@ -154,9 +179,7 @@ export function Sourcing({
                   </span>
                 </div>
                 {line.offers.length === 0 ? (
-                  <p className="muted">
-                    No supplier was asked about this line.
-                  </p>
+                  <p className="muted">No prices yet</p>
                 ) : (
                   <div className="table-frame">
                     <table className="table table--compact">
@@ -249,7 +272,7 @@ export function Sourcing({
       </Card>
 
       {(asked.data ?? []).length > 0 ? (
-        <Card title="Suppliers asked" subtitle="Requests put out against this enquiry." flush>
+        <Card title="Suppliers asked" flush>
           <div className="table-frame">
             <table className="table table--compact">
               <thead>
@@ -264,10 +287,14 @@ export function Sourcing({
               <tbody>
                 {(asked.data ?? []).map((item) => (
                   <tr key={item.id}>
-                    <td className="table__cell--wrap">{item.supplier_name ?? "—"}</td>
+                    <td className="table__cell--wrap">
+                      {item.supplier_name ?? "—"}
+                    </td>
                     <td>{item.number}</td>
                     <td>{item.issued_on ? formatDate(item.issued_on) : "—"}</td>
-                    <td>{item.respond_by ? formatDate(item.respond_by) : "—"}</td>
+                    <td>
+                      {item.respond_by ? formatDate(item.respond_by) : "—"}
+                    </td>
                     <td>
                       <StatusChip
                         tone={
@@ -299,14 +326,8 @@ export function Sourcing({
         </Card>
       ) : null}
 
-      <Card
-        title="Offers on file"
-        subtitle="Each supplier’s quotation as they sent it."
-        flush
-      >
-        {(quotations.data ?? []).length === 0 ? (
-          <EmptyState title="No supplier quotation has been recorded against this request." />
-        ) : (
+      {(quotations.data ?? []).length > 0 ? (
+        <Card title="Offers on file" flush>
           <div className="table-frame">
             <table className="table table--compact">
               <thead>
@@ -348,14 +369,22 @@ export function Sourcing({
               </tbody>
             </table>
           </div>
-        )}
-      </Card>
+        </Card>
+      ) : null}
 
       {asking && request ? (
-        <AskSupplierDialog request={request} onClose={() => setAsking(false)} />
+        <AskSupplierDialog
+          request={request}
+          restored={asking.restored}
+          onClose={() => setAsking(null)}
+        />
       ) : null}
       {recording && request ? (
-        <RecordOfferDialog request={request} onClose={() => setRecording(false)} />
+        <RecordOfferDialog
+          request={request}
+          restored={recording.restored}
+          onClose={() => setRecording(null)}
+        />
       ) : null}
     </div>
   );

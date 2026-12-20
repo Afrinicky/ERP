@@ -100,7 +100,9 @@ query. The interface exposes a single business. Activation in Phase 16 requires 
 
 **Amendment.** §15 bullet 7 is closed with this decision.
 
-See [ADR-0003](decisions/adr-0003-tenancy-schema-ready.md).
+See [ADR-0003](decisions/adr-0003-tenancy-schema-ready.md). Several businesses on one
+installation, each in a database of its own, were added by
+[ADR-0011](decisions/adr-0011-several-businesses.md).
 
 ---
 

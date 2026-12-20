@@ -66,10 +66,10 @@ export function Inspector({
 
   if (!selection) {
     return (
-      <Card title="Properties" subtitle="Select a section, column or element.">
+      <Card title="Properties">
         <EmptyState
           title="Nothing selected."
-          detail="Choose an item from the outline to change its label, width, alignment, format or visibility."
+          detail="Choose an item in the outline."
         />
       </Card>
     );

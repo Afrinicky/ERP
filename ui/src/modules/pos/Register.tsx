@@ -38,7 +38,7 @@ export function Register() {
   if (shift.isPending) {
     return (
       <>
-        <ContextBar trail={["Point of Sale"]} />
+        <ContextBar trail={["Point of sale"]} />
         <WorkSurface>
           <Skeleton rows={6} height={28} />
         </WorkSurface>
@@ -50,12 +50,9 @@ export function Register() {
   if (!current) {
     return (
       <>
-        <ContextBar trail={["Point of Sale", "Open a shift"]} />
+        <ContextBar trail={["Point of sale", "Start a shift"]} />
         <WorkSurface>
-          <PageHeading
-            title="Point of Sale"
-            detail="Direct sales taken at the counter. Open a shift to begin."
-          />
+          <PageHeading title="Point of sale" />
           <OpenShift onOpened={refresh} />
         </WorkSurface>
       </>
@@ -66,15 +63,15 @@ export function Register() {
 
   return (
     <>
-      <ContextBar trail={["Point of Sale", current.shift.register_name]} />
+      <ContextBar trail={["Point of sale", current.shift.register_name]} />
       <WorkSurface>
         <div className="register__head">
-          <PageHeading
-            title="Point of Sale"
-            detail={`Shift ${current.shift.number} · opened ${dateTime(current.shift.opened_at)}`}
-          />
+          <div className="stack gap-1">
+            <PageHeading title="Point of sale" />
+            <p className="caption">{`Shift ${current.shift.number} · opened ${dateTime(current.shift.opened_at)}`}</p>
+          </div>
           <div className="register__drawer" aria-label="Drawer position">
-            <span className="register__drawer-label">Drawer should hold</span>
+            <span className="register__drawer-label">Cash in drawer</span>
             <span className="register__drawer-value">
               {money(current.drawer.expected, currency)}
             </span>
@@ -82,13 +79,13 @@ export function Register() {
         </div>
         <div className="register__toolbar" role="toolbar" aria-label="Register">
           <Button onClick={() => setOpen("parked")} disabled={waiting === 0}>
-            {waiting > 0 ? `Parked sales · ${waiting}` : "No parked sales"}
+            {waiting > 0 ? `Parked sales · ${waiting}` : "Parked sales"}
           </Button>
           <Button onClick={() => setOpen("sales")}>Sales and refunds</Button>
           {can("pos.shift_manage") ? (
             <>
               <Button onClick={() => setOpen("cash")}>Cash in or out</Button>
-              <Button onClick={() => setOpen("close")}>Close shift</Button>
+              <Button onClick={() => setOpen("close")}>End shift</Button>
             </>
           ) : null}
         </div>

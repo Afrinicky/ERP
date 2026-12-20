@@ -1,14 +1,21 @@
 /**
- * Application root: provisioning, authentication and routing.
+ * Application root: the business, provisioning, authentication and routing.
  */
 
-import { useState } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { api, ServiceError, ServiceUnreachableError } from '@/api/client';
+import {
+  api,
+  chooseBusiness,
+  forgetBusiness,
+  getBusinessKey,
+  ServiceError,
+  setBusinessGoneHandler,
+  ServiceUnreachableError,
+} from '@/api/client';
 import { Alert, Button, Card, Skeleton, ToastProvider } from '@/components/primitives';
-import { PaperProvider } from '@/components/paper';
 import { Shell } from '@/components/shell';
 import { Products } from '@/modules/catalogue/Products';
 import { Documents } from '@/modules/documents/Documents';
@@ -24,26 +31,156 @@ import { Inventory } from '@/modules/inventory/Inventory';
 import { Purchases } from '@/modules/purchases/Purchases';
 import { Reports } from '@/modules/reports/Reports';
 import { Register } from '@/modules/pos/Register';
+import { BusinessPicker } from '@/modules/businesses/BusinessPicker';
 import { SetupWizard } from '@/modules/setup/SetupWizard';
 import { SignIn } from '@/modules/session/SignIn';
 import { Settings } from '@/modules/settings/Settings';
-import { SessionProvider, useSession } from '@/lib/session';
+import { BusinessesContext, type BusinessesState, useBusinesses } from '@/lib/businesses';
+import { createQueryClient } from '@/lib/queries';
+import { resetTheme, SessionProvider, useSession } from '@/lib/session';
+import type { BusinessDirectory } from '@/api/types';
 
 export function App() {
   return (
     <ToastProvider>
-      <PaperProvider>
-        <SessionProvider>
+      <BusinessGate />
+    </ToastProvider>
+  );
+}
+
+/*
+ * Each business on the installation is a separate entity (ADR-0011). The window shows
+ * one at a time: chosen from the list when there are several, and without asking when
+ * there is only one. Each business shown gets a cache of its own, and switching takes
+ * the colours of the one left behind off the page, but not its sign-in.
+ */
+function BusinessGate() {
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const directory = useQuery({
+    queryKey: ['businesses'],
+    queryFn: api.businesses.list,
+    retry: 1,
+  });
+  const [chosen, setChosen] = useState<string | null>(getBusinessKey);
+  const [picking, setPicking] = useState(false);
+
+  const businesses = directory.data?.businesses;
+  const current = useMemo(() => {
+    if (!businesses) return null;
+    if (chosen) return businesses.find((item) => item.key === chosen && item.available) ?? null;
+    const only = businesses.length === 1 ? businesses[0] : undefined;
+    return !picking && only?.available ? only : null;
+  }, [businesses, chosen, picking]);
+
+  // The client addresses every request to the business shown.
+  if (businesses && getBusinessKey() !== (current?.key ?? null)) chooseBusiness(current?.key ?? null);
+
+  const currentKey = current?.key ?? null;
+  const cache = useMemo(() => (currentKey ? createQueryClient() : null), [currentKey]);
+
+  useEffect(() => {
+    document.title = current?.name ? `${current.name} · Nickland ERP` : 'Nickland ERP';
+  }, [current?.name]);
+
+  const refresh = useCallback(
+    () => client.invalidateQueries({ queryKey: ['businesses'] }),
+    [client],
+  );
+
+  const choose = useCallback(
+    (key: string) => {
+      resetTheme();
+      navigate('/', { replace: true });
+      // A business just added is shown at once, before the list is fetched again.
+      client.setQueryData<BusinessDirectory>(['businesses'], (old) =>
+        old && !old.businesses.some((item) => item.key === key)
+          ? {
+              ...old,
+              businesses: [
+                ...old.businesses,
+                {
+                  key,
+                  name: null,
+                  setup_required: true,
+                  available: true,
+                  accent: null,
+                  text_on_accent: null,
+                },
+              ],
+            }
+          : old,
+      );
+      chooseBusiness(key);
+      setChosen(key);
+      setPicking(false);
+      void refresh();
+    },
+    [client, navigate, refresh],
+  );
+
+  const switchBusiness = useCallback(() => {
+    resetTheme();
+    navigate('/', { replace: true });
+    chooseBusiness(null);
+    setChosen(null);
+    setPicking(true);
+    void refresh();
+  }, [navigate, refresh]);
+
+  const cancelNew = useCallback(async () => {
+    if (!currentKey) return;
+    await api.businesses.remove(currentKey);
+    forgetBusiness(currentKey);
+    switchBusiness();
+  }, [currentKey, switchBusiness]);
+
+  const leaveDeleted = useCallback(() => {
+    if (currentKey) forgetBusiness(currentKey);
+    switchBusiness();
+  }, [currentKey, switchBusiness]);
+
+  // Deleted from another window, or on the host: back to the list.
+  useEffect(() => {
+    setBusinessGoneHandler(leaveDeleted);
+    return () => setBusinessGoneHandler(null);
+  }, [leaveDeleted]);
+
+  const value = useMemo<BusinessesState | null>(
+    () =>
+      current && businesses
+        ? {
+            current,
+            businesses,
+            canAdd: directory.data?.can_add ?? false,
+            switchBusiness,
+            cancelNew,
+            leaveDeleted,
+            refresh: () => void refresh(),
+          }
+        : null,
+    [current, businesses, directory.data?.can_add, switchBusiness, cancelNew, leaveDeleted, refresh],
+  );
+
+  if (directory.isLoading) return <Starting />;
+  if (directory.isError || !directory.data) return <Unreachable error={directory.error} />;
+  if (!value || !cache) return <BusinessPicker directory={directory.data} onChoose={choose} />;
+
+  return (
+    <BusinessesContext.Provider value={value}>
+      <QueryClientProvider client={cache}>
+        <SessionProvider key={value.current.key}>
           <Entry />
         </SessionProvider>
-      </PaperProvider>
-    </ToastProvider>
+      </QueryClientProvider>
+    </BusinessesContext.Provider>
   );
 }
 
 function Entry() {
   const client = useQueryClient();
   const { status } = useSession();
+  const { refresh } = useBusinesses();
   const [provisioned, setProvisioned] = useState(false);
 
   const setup = useQuery({ queryKey: ['setup'], queryFn: api.setup.status, retry: 1 });
@@ -62,6 +199,7 @@ function Entry() {
         onComplete={() => {
           setProvisioned(true);
           void client.invalidateQueries({ queryKey: ['setup'] });
+          refresh();
         }}
       />
     );

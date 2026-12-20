@@ -776,9 +776,12 @@ class DocumentRecordService:
         )
 
     def _banking(self, business: Business | None) -> list[BankAccount]:
-        """Banking details are a Phase 11 record; until then the block stays empty."""
-        del business
-        return []
+        """The business's own bank accounts, so a preview shows what will print."""
+        if business is None:
+            return []
+        from nickland.application.services.payment_accounts import PaymentAccountService
+
+        return PaymentAccountService(self._db, clock=self._clock).block(business.id).banking
 
     def _today(self, business: Business | None) -> date:
         from nickland.platform.clock import business_date

@@ -22,6 +22,8 @@ from nickland.domain.catalogue import (
     assert_expiry_consistent,
     assert_tracking_consistent,
     derive_variant_sku,
+    sku_category,
+    sku_initials,
     validate_barcode,
     validate_sku,
     variant_label,
@@ -30,6 +32,7 @@ from nickland.domain.catalogue import (
     BundleComponent as BundleComponentSpec,
 )
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
+from nickland.domain.organisation import DocumentKind as NumberedKind
 from nickland.domain.organisation import validate_code
 from nickland.persistence.base import as_dict
 from nickland.persistence.catalogue_models import (
@@ -46,9 +49,13 @@ from nickland.platform.clock import Clock, SystemClock
 
 @dataclass(slots=True)
 class ProductDraft:
-    """Everything the product form collects."""
+    """Everything the product form collects.
 
-    sku: str
+    ``sku`` left ``None`` or blank takes the next SKU from the business's product series,
+    as Business Central fills an item number from its number series unless one is typed.
+    """
+
+    sku: str | None
     name: str
     stock_unit_id: uuid.UUID
     item_class: ItemClass | str = ItemClass.STOCKED
@@ -581,11 +588,11 @@ class CatalogueService:
     # -- internals --------------------------------------------------------------------
 
     def _build(self, actor: AnyActor, draft: ProductDraft) -> Product:
-        sku = validate_sku(draft.sku)
+        typed = validate_sku(draft.sku) if draft.sku and draft.sku.strip() else None
         if not draft.name.strip():
             raise ValidationError("A product name is required.", field="name")
-        if self.by_sku(actor, sku) is not None:
-            raise ConflictError(f"SKU {sku!r} is already in use.")
+        if typed is not None and self.by_sku(actor, typed) is not None:
+            raise ConflictError(f"SKU {typed!r} is already in use.")
 
         item_class = ItemClass(str(draft.item_class))
         tracking = TrackingPolicy(str(draft.tracking_policy))
@@ -607,8 +614,14 @@ class CatalogueService:
                     field=label,
                 )
 
-        if draft.category_id is not None:
+        category = (
             self._require_category(actor, draft.category_id)
+            if draft.category_id is not None
+            else None
+        )
+        # Taken last, once nothing else can refuse the product. A refusal after it would
+        # roll the number back with the rest, but there is no need to ask for one.
+        sku = typed or self._automatic_sku(actor, draft.name, category)
 
         return Product(
             business_id=actor.business_id,
@@ -769,6 +782,56 @@ class CatalogueService:
         ]
         product.search_text = " ".join(part for part in parts if part).lower()[:600]
 
+    def next_sku(self, actor: AnyActor, *, name: str, category_id: uuid.UUID | None = None) -> str:
+        """The SKU a product of this name and category would be given now.
+
+        Nothing is allocated: the form shows this while it is filled in, and the SKU is
+        taken only when the product is saved. Another product saved in between takes
+        the next one along, so the saved SKU may come out one higher.
+        """
+        actor.require("product.manage")
+        category = self._require_category(actor, category_id) if category_id else None
+        from nickland.application.services.organisation import OrganisationService
+
+        candidates = [
+            validate_sku(number)
+            for number in OrganisationService(self._db, clock=self._clock).upcoming_numbers(
+                actor,
+                NumberedKind.PRODUCT,
+                count=_SKU_ATTEMPTS,
+                values=_sku_values(name, category),
+            )
+        ]
+        taken = set(
+            self._db.scalars(
+                select(Product.sku).where(
+                    Product.business_id == actor.business_id, Product.sku.in_(candidates)
+                )
+            )
+        )
+        for candidate in candidates:
+            if candidate not in taken:
+                return candidate
+        raise ConflictError(_SKU_EXHAUSTED)
+
+    def _automatic_sku(self, actor: AnyActor, name: str, category: ProductCategory | None) -> str:
+        """Take the next free SKU off the product series.
+
+        The running number is claimed atomically, so two people adding products at once
+        are handed different SKUs. A number whose SKU someone has already typed by hand
+        is passed over, as Business Central passes over a number already in use.
+        """
+        from nickland.application.services.organisation import OrganisationService
+
+        numbering = OrganisationService(self._db, clock=self._clock)
+        values = _sku_values(name, category)
+        for _ in range(_SKU_ATTEMPTS):
+            allocated = numbering.allocate_number(actor, NumberedKind.PRODUCT, values=values)
+            sku = validate_sku(allocated.number)
+            if self.by_sku(actor, sku) is None:
+                return sku
+        raise ConflictError(_SKU_EXHAUSTED)
+
     def _unique_sku(self, actor: AnyActor, candidate: str) -> str:
         """Append a discriminator where a derived SKU collides."""
         if self.by_sku(actor, candidate) is None:
@@ -806,6 +869,21 @@ _COLUMN_ALIASES = {
     "sales_unit_id": "sales_unit_fk",
     "purchase_unit_id": "purchase_unit_fk",
 }
+
+
+_SKU_ATTEMPTS = 50
+_SKU_EXHAUSTED = (
+    "The next 50 automatic SKUs are all in use. Raise the next number of the product SKU "
+    "series in Settings, or type a SKU."
+)
+
+
+def _sku_values(name: str, category: ProductCategory | None) -> dict[str, str]:
+    """What an automatic SKU is built from: ``{initials}`` and ``{category}``."""
+    return {
+        "initials": sku_initials(name),
+        "category": sku_category(category.code if category else None),
+    }
 
 
 def _column_for(key: str) -> str:

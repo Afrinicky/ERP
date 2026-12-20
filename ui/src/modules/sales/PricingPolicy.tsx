@@ -50,7 +50,6 @@ export function PricingPolicy({ canManage }: { canManage: boolean }) {
     <div className="stack gap-5">
       <Card
         title="Margin"
-        subtitle="The most specific policy prevails: a product displaces its category, which displaces the house rate."
         actions={
           canManage ? (
             <Button size="compact" onClick={() => setEditing("new")}>
@@ -124,7 +123,6 @@ export function PricingPolicy({ canManage }: { canManage: boolean }) {
 
       <Card
         title="Discount limits"
-        subtitle="What each role may grant on its own authority. A role with no limit may grant nothing without approval."
         flush
       >
         {limits.isPending ? (
@@ -167,7 +165,6 @@ export function PricingPolicy({ canManage }: { canManage: boolean }) {
 
       <Card
         title="Instalment plans"
-        subtitle="The finance charge by repayment duration. A duration no band covers cannot be quoted."
         flush
       >
         {plans.isPending ? (

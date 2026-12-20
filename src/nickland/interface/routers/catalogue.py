@@ -23,6 +23,7 @@ from nickland.interface.catalogue_schemas import (
     CreateProductContract,
     CreateUnitContract,
     GenerateVariantsContract,
+    NextSkuReply,
     PriceListLineReply,
     PriceListReply,
     ProductFactorContract,
@@ -171,6 +172,21 @@ def create_product(
     ]
     draft = ProductDraft(**payload, barcodes=barcodes, components=components)
     return _product_reply(catalogue.create_product(actor, draft))
+
+
+@router.get(
+    "/products/next-sku",
+    response_model=NextSkuReply,
+    summary="Preview the next automatic SKU",
+)
+def next_sku(
+    actor: ActorDependency,
+    catalogue: CatalogueDependency,
+    name: str = Query(default="", max_length=200),
+    category_id: uuid.UUID | None = None,
+) -> NextSkuReply:
+    """The SKU a new product of this name and category would be given if saved now."""
+    return NextSkuReply(sku=catalogue.next_sku(actor, name=name, category_id=category_id))
 
 
 @router.get(

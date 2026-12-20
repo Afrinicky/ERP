@@ -42,10 +42,7 @@ export function Settings() {
     <>
       <ContextBar trail={['Settings']} />
       <WorkSurface>
-        <PageHeading
-          title="Settings"
-          detail="Business configuration, users and permissions, appearance, numbering, custom fields and platform administration."
-        />
+        <PageHeading title="Settings" />
 
         <div className="settings">
           <nav className="settings__nav" aria-label="Settings sections">
@@ -70,7 +67,6 @@ export function Settings() {
               element={
                 <EmptyState
                   title="This section is not available"
-                  detail="It may not exist, or your role may not permit access to it."
                 />
               }
             />

@@ -35,6 +35,7 @@ from nickland.domain.orders import (
     assert_purchase_order_transition,
     purchase_order_state_after_receipt,
 )
+from nickland.persistence.base import as_dict
 from nickland.persistence.catalogue_models import Product
 from nickland.persistence.models import Business, Party, Warehouse
 from nickland.persistence.order_models import (
@@ -368,6 +369,41 @@ class ProcurementService:
         )
         return order
 
+    #: States in which the supplier has never seen the order, so nothing rests on it.
+    UNSENT_STATES = frozenset({PurchaseOrderState.DRAFT.value, PurchaseOrderState.APPROVED.value})
+
+    def delete(self, actor: AnyActor, order_id: uuid.UUID) -> None:
+        """Delete an order never sent to the supplier. The audit trail keeps what it held.
+
+        An issued order is kept and cancelled instead: the supplier has a copy, its number
+        has been used, and what it procured is counted against the customer's order.
+        """
+        actor.require("purchase_order.manage")
+        order = self.require(actor, order_id)
+        if order.state not in self.UNSENT_STATES:
+            raise ConflictError(
+                f"{order.number or 'This purchase order'} has been sent to the supplier, so "
+                "it is kept. Cancel it instead."
+            )
+        before = as_dict(order)
+        before["lines"] = len(order.lines)
+        label = f"draft for {self._supplier_name(order)}"
+        self._db.delete(order)
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "purchase_order_deleted",
+            entity_type="purchase_order",
+            entity_id=order_id,
+            entity_label=label,
+            before=before,
+            after=None,
+        )
+
+    def _supplier_name(self, order: PurchaseOrder) -> str:
+        supplier = self._db.get(Party, order.supplier_fk)
+        return supplier.name if supplier else "a supplier"
+
     def close(self, actor: AnyActor, order_id: uuid.UUID) -> PurchaseOrder:
         """Close a short-delivered order: what did not arrive will not."""
         actor.require("purchase_order.manage")
@@ -405,6 +441,7 @@ class ProcurementService:
         *,
         state: str | None = None,
         supplier_id: uuid.UUID | None = None,
+        sales_order_id: uuid.UUID | None = None,
         limit: int = 50,
     ) -> list[PurchaseOrder]:
         actor.require("purchase_order.view")
@@ -413,6 +450,8 @@ class ProcurementService:
             query = query.where(PurchaseOrder.state == state)
         if supplier_id:
             query = query.where(PurchaseOrder.supplier_fk == supplier_id)
+        if sales_order_id:
+            query = query.where(PurchaseOrder.sales_order_fk == sales_order_id)
         return list(
             self._db.scalars(
                 query.order_by(PurchaseOrder.created_at.desc()).limit(max(min(limit, 200), 1))

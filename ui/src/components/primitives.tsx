@@ -116,46 +116,76 @@ interface FieldProps {
   label: string;
   children: (id: string, describedBy: string | undefined) => ReactNode;
   hint?: string;
+  /** A rule the operator needs before typing, such as a password policy: always shown. */
+  note?: string;
   error?: string | null;
   required?: boolean;
+  /** Accepted for clarity at the call site; an optional field is simply unmarked. */
   optional?: boolean;
   full?: boolean;
 }
 
 /**
  * A labelled field. The label is persistent; placeholder text is never the only label.
- * Validation sits next to the field and is announced to assistive technology.
+ * A required field carries an asterisk; an optional one carries nothing. Guidance is
+ * held behind an information button beside the label, so the form reads as a list of
+ * labels and controls, and the guidance is there for whoever wants it. Assistive
+ * technology reads it with the control either way. Validation sits next to the field.
  */
 export function Field({
   label,
   children,
   hint,
+  note,
   error,
   required,
-  optional,
   full,
 }: FieldProps) {
   const id = useId();
   const hintId = `${id}-hint`;
+  const noteId = `${id}-note`;
   const errorId = `${id}-error`;
-  const describedBy = [hint ? hintId : null, error ? errorId : null]
+  const [guided, setGuided] = useState(false);
+  const describedBy = [hint ? hintId : null, note ? noteId : null, error ? errorId : null]
     .filter(Boolean)
     .join(' ');
 
   return (
     <div className={`field${full ? ' form-grid__full' : ''}`}>
-      <label className="field__label" htmlFor={id}>
-        {label}
-        {required ? (
-          <span className="field__required" aria-hidden="true">
-            required
-          </span>
+      <div className="field__label-row">
+        <label className="field__label" htmlFor={id}>
+          {label}
+          {required ? (
+            <>
+              <span className="field__required" aria-hidden="true">
+                *
+              </span>
+              <span className="visually-hidden"> (required)</span>
+            </>
+          ) : null}
+        </label>
+        {hint ? (
+          <button
+            type="button"
+            className="field__info"
+            aria-label={`About ${label}`}
+            aria-expanded={guided}
+            aria-controls={hintId}
+            title={hint}
+            onClick={() => setGuided((current) => !current)}
+          >
+            <Icons.info />
+          </button>
         ) : null}
-        {optional ? <span className="field__optional">optional</span> : null}
-      </label>
+      </div>
       {children(id, describedBy || undefined)}
-      {hint && !error ? (
-        <span className="field__hint" id={hintId}>
+      {note ? (
+        <span className="field__note" id={noteId}>
+          {note}
+        </span>
+      ) : null}
+      {hint ? (
+        <span className="field__hint" id={hintId} hidden={!guided || Boolean(error)}>
           {hint}
         </span>
       ) : null}
@@ -233,9 +263,17 @@ interface CheckboxProps {
   disabled?: boolean;
 }
 
+/**
+ * A sentence is an explanation and is offered on hover; a fragment ("3 required") is
+ * information and stays in view.
+ */
+function explains(text: string | undefined): boolean {
+  return Boolean(text && text.trim().endsWith('.'));
+}
+
 export function Checkbox({ label, hint, checked, onChange, disabled }: CheckboxProps) {
   return (
-    <label className="choice">
+    <label className="choice" title={explains(hint) ? hint : undefined}>
       <input
         type="checkbox"
         checked={checked}
@@ -244,7 +282,7 @@ export function Checkbox({ label, hint, checked, onChange, disabled }: CheckboxP
       />
       <span className="choice__body">
         <span className="choice__label">{label}</span>
-        {hint ? <span className="choice__hint">{hint}</span> : null}
+        {hint && !explains(hint) ? <span className="choice__hint">{hint}</span> : null}
       </span>
     </label>
   );
@@ -329,10 +367,13 @@ export function Alert({
   tone,
   title,
   children,
+  actions,
 }: {
   tone: 'error' | 'warning' | 'info' | 'success';
   title?: string;
   children?: ReactNode;
+  /** Buttons for what follows, at the end of the alert. */
+  actions?: ReactNode;
 }) {
   return (
     <div className={`alert alert--${tone}`} role={tone === 'error' ? 'alert' : 'status'}>
@@ -340,6 +381,7 @@ export function Alert({
         {title ? <span className="alert__title">{title}</span> : null}
         {children ? <span className="alert__detail">{children}</span> : null}
       </div>
+      {actions ? <div className="alert__actions">{actions}</div> : null}
     </div>
   );
 }
@@ -442,18 +484,25 @@ export function Dialog({
   children: ReactNode;
   footer?: ReactNode;
   onClose: () => void;
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'sm' | 'md' | 'lg';
 }) {
   const panel = useRef<HTMLDivElement>(null);
-  const invoker = useRef<Element | null>(null);
+  /* Read during the first render, before a field inside can take focus with autoFocus. */
+  const invoker = useRef<Element | null>(document.activeElement);
   const titleId = useId();
 
   useEffect(() => {
-    invoker.current = document.activeElement;
-    const first = panel.current?.querySelector<HTMLElement>(
-      'input, select, textarea, button, [tabindex]:not([tabindex="-1"])',
-    );
-    first?.focus();
+    /* A field that asked for focus keeps it; otherwise the first field, then the first control. */
+    if (!panel.current?.contains(document.activeElement)) {
+      const first =
+        panel.current?.querySelector<HTMLElement>(
+          '.dialog__body :is(input:not([type="hidden"]), select, textarea)',
+        ) ??
+        panel.current?.querySelector<HTMLElement>(
+          'input, select, textarea, button, [tabindex]:not([tabindex="-1"])',
+        );
+      first?.focus();
+    }
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
@@ -584,6 +633,129 @@ export function ConfirmDialog({
         ) : null}
       </div>
     </Dialog>
+  );
+}
+
+/* ------------------------------------------------------------------ Row menu */
+
+export interface RowMenuItem {
+  label: string;
+  onSelect: () => void;
+  tone?: 'danger';
+}
+
+/**
+ * The less frequent actions on a row, behind one "More" button. The panel is fixed to
+ * the viewport, so a scrolling table does not clip it.
+ */
+export function RowMenu({ label, items }: { label: string; items: (RowMenuItem | null | false)[] }) {
+  const shown = items.filter((item): item is RowMenuItem => Boolean(item));
+  const [place, setPlace] = useState<{ top: number; right: number; up: boolean } | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!place) return;
+    const close = (event: Event) => {
+      if (
+        panel.current?.contains(event.target as Node) ||
+        trigger.current?.contains(event.target as Node)
+      )
+        return;
+      setPlace(null);
+    };
+    const away = () => setPlace(null);
+    document.addEventListener('mousedown', close);
+    window.addEventListener('scroll', away, true);
+    window.addEventListener('resize', away);
+    panel.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    return () => {
+      document.removeEventListener('mousedown', close);
+      window.removeEventListener('scroll', away, true);
+      window.removeEventListener('resize', away);
+    };
+  }, [place]);
+
+  if (shown.length === 0) return null;
+
+  const toggle = () => {
+    if (place) {
+      setPlace(null);
+      return;
+    }
+    const box = trigger.current!.getBoundingClientRect();
+    const up = box.bottom + 48 * shown.length + 24 > window.innerHeight;
+    setPlace({
+      top: up ? box.top - 4 : box.bottom + 4,
+      right: window.innerWidth - box.right,
+      up,
+    });
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const entries = Array.from(
+      panel.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [],
+    );
+    const index = entries.indexOf(document.activeElement as HTMLElement);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setPlace(null);
+      trigger.current?.focus();
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      entries[(index + 1) % entries.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      entries[(index - 1 + entries.length) % entries.length]?.focus();
+    } else if (event.key === 'Tab') {
+      setPlace(null);
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        ref={trigger}
+        className="icon-button"
+        aria-label={label}
+        title="More"
+        aria-haspopup="menu"
+        aria-expanded={Boolean(place)}
+        onClick={toggle}
+      >
+        <Icons.more />
+      </button>
+      {place ? (
+        <div
+          ref={panel}
+          role="menu"
+          aria-label={label}
+          className="row-menu"
+          onKeyDown={onKeyDown}
+          style={{
+            top: place.top,
+            right: place.right,
+            transform: place.up ? 'translateY(-100%)' : undefined,
+          }}
+        >
+          {shown.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              className={`row-menu__item${item.tone === 'danger' ? ' row-menu__item--danger' : ''}`}
+              onClick={() => {
+                setPlace(null);
+                item.onSelect();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -762,6 +934,29 @@ export function PickerOption({
   );
 }
 
+/**
+ * The last entry of a picker: an action rather than a match, such as adding the
+ * customer that was searched for and not found.
+ */
+export function PickerAction({ label, onSelect }: { label: string; onSelect: () => void }) {
+  return (
+    <button
+      type="button"
+      role="option"
+      aria-selected={false}
+      className="picker__option picker__option--action"
+      onClick={onSelect}
+    >
+      <span className="picker__label">
+        <span className="picker__plus" aria-hidden="true">
+          +
+        </span>
+        {label}
+      </span>
+    </button>
+  );
+}
+
 export function PickerList({
   children,
   empty,
@@ -828,7 +1023,11 @@ export function RadioGroup<T extends string>({
       <legend className="radio-group__legend">{legend}</legend>
       <div className={`radio-group__options${inline ? ' radio-group__options--inline' : ''}`}>
         {options.map((option) => (
-          <label className="choice" key={option.value}>
+          <label
+            className="choice"
+            key={option.value}
+            title={explains(option.hint) ? option.hint : undefined}
+          >
             <input
               type="radio"
               name={name}
@@ -839,7 +1038,9 @@ export function RadioGroup<T extends string>({
             />
             <span className="choice__body">
               <span className="choice__label">{option.label}</span>
-              {option.hint ? <span className="choice__hint">{option.hint}</span> : null}
+              {option.hint && !explains(option.hint) ? (
+                <span className="choice__hint">{option.hint}</span>
+              ) : null}
             </span>
           </label>
         ))}

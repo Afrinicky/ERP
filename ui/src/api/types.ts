@@ -21,6 +21,32 @@ export interface Preset {
   recommended: boolean;
 }
 
+/** One business on this installation, as the list of businesses shows it. ADR-0011. */
+export interface ListedBusiness {
+  key: string;
+  /** Empty until the business has been set up. */
+  name: string | null;
+  setup_required: boolean;
+  /** False when its database cannot be reached or is behind this version. */
+  available: boolean;
+  accent: string | null;
+  text_on_accent: string | null;
+}
+
+export interface BusinessDirectory {
+  businesses: ListedBusiness[];
+  /** Whether a business can be added from here. A network host adds them itself. */
+  can_add: boolean;
+}
+
+/** A deleted business whose final backup is kept, so it can be brought back. */
+export interface DeletedBusiness {
+  file: string;
+  name: string;
+  deleted_at: string | null;
+  deleted_by: string | null;
+}
+
 export interface SetupStatus {
   setup_required: boolean;
   presets: Preset[];
@@ -78,6 +104,30 @@ export interface SignInResult {
   expires_at: string;
   must_change_password: boolean;
   actor: Actor;
+}
+
+export type PaymentAccountKind = 'bank' | 'mobile_money' | 'other';
+
+/** Where the business is paid, as printed on its documents. */
+export interface PaymentAccount {
+  id: string;
+  kind: PaymentAccountKind;
+  provider: string;
+  account_name: string | null;
+  account_number: string | null;
+  branch: string | null;
+  swift: string | null;
+  currency_code: string | null;
+  note: string | null;
+  print_by_default: boolean;
+  position: number;
+  is_active: boolean;
+}
+
+/** Which payment details one document prints; ``payment_account_ids`` left out is the defaults. */
+export interface PaymentChoice {
+  payment_account_ids?: string[] | null;
+  extra_payment_details?: { label: string; value: string }[];
 }
 
 export interface Business {
@@ -428,6 +478,10 @@ export interface Party {
   mobile_money_provider: string | null;
   mobile_money_number: string | null;
   notes: string | null;
+  address_line: string | null;
+  city: string | null;
+  region: string | null;
+  digital_address: string | null;
   is_active: boolean;
   contacts: Contact[];
 }
@@ -488,6 +542,8 @@ export interface SupplierProduct {
   is_preferred: boolean;
   is_active: boolean;
   notes: string | null;
+  /** The supplier's own name; supplier_name is what they call the item. */
+  supplier_party_name: string | null;
 }
 
 export interface AffiliateProfile {
@@ -1308,61 +1364,6 @@ export interface QuotationLine {
   total_payable: string;
 }
 
-/** A quotation read back as its own form: the inputs, not the figures. */
-export interface EditableQuotation {
-  id: string;
-  number: string;
-  revision: number;
-  state: QuotationState;
-  customer_id: string;
-  request_id: string | null;
-  customer_reference: string | null;
-  quoted_on: string;
-  valid_until: string | null;
-  currency_code: string;
-  document_discount_method: string;
-  document_discount_value: string;
-  terms: string | null;
-  notes: string | null;
-  lines: EditableQuotationLine[];
-  expenses: EditableQuotationExpense[];
-}
-
-export interface EditableQuotationLine {
-  position: number;
-  description: string;
-  specification: string | null;
-  quantity: string;
-  product_id: string | null;
-  unit_id: string | null;
-  unit_cost: string;
-  line_weight: string;
-  margin_method: "markup_on_cost" | "target_gross_margin";
-  margin_rate: string | null;
-  margin_source: string;
-  discount_method: string;
-  discount_value: string;
-  sources: EditableQuotationSource[];
-}
-
-export interface EditableQuotationExpense {
-  category: string;
-  amount: string;
-  reference: string;
-  description: string | null;
-  method: string;
-}
-
-export interface EditableQuotationSource {
-  kind: "stock" | "supplier";
-  quantity: string;
-  unit_cost: string | null;
-  supplier_id: string | null;
-  supplier_quotation_line_id: string | null;
-  warehouse_id: string | null;
-  lead_time_days: number | null;
-}
-
 export interface Quotation {
   id: string;
   number: string;
@@ -1785,15 +1786,28 @@ export interface SalesOrderLine {
   substitution_reason: string | null;
 }
 
+export type SalesOrderStage =
+  | "to_source"
+  | "awaiting_supplier"
+  | "ready_to_ship"
+  | "in_transit"
+  | "to_invoice"
+  | "awaiting_payment"
+  | "completed"
+  | "cancelled";
+
 export interface SalesOrder {
   id: string;
   number: string;
   quotation_fk: string;
+  quotation_number: string | null;
+  request_fk: string | null;
   acceptance_fk: string | null;
   customer_fk: string;
   customer_name: string | null;
   customer_reference: string | null;
   state: SalesOrderState;
+  stage: SalesOrderStage;
   ordered_on: string;
   required_by: string | null;
   currency_code: string;
@@ -1802,6 +1816,9 @@ export interface SalesOrder {
   net_total: string;
   tax_total: string;
   total_payable: string;
+  amount_paid: string;
+  balance_due: string;
+  invoice_outstanding: string;
   notes: string | null;
   cancelled_at: string | null;
   cancellation_reason: string | null;
@@ -2455,7 +2472,10 @@ export interface Shipment {
   number: string;
   order_id: string;
   order_number: string | null;
+  customer_id: string | null;
   customer: string | null;
+  /** Where a delivery goes when no other place is named. */
+  customer_address: string | null;
   warehouse: string;
   state: ShipmentStateName;
   state_label: string;
@@ -2773,6 +2793,7 @@ export interface SalesInvoice {
   origin: 'sales_order' | 'pos_sale';
   customer_id: string;
   customer: string | null;
+  order_id: string | null;
   order_number: string | null;
   issued_on: string;
   due_on: string;
@@ -2811,6 +2832,7 @@ export interface CustomerDeposit {
   number: string;
   customer_id: string;
   customer: string | null;
+  order_id: string | null;
   order_number: string | null;
   received_on: string;
   amount: string;
@@ -3981,4 +4003,46 @@ export interface CloseChecklist {
   reopened_by: string | null;
   reopen_approved_by: string | null;
   requests: ReopenRequest[];
+}
+
+/** A quotation as the builder holds it, to edit a draft or start a new one from it. */
+export interface QuotationDraft {
+  number: string;
+  state: string;
+  customer_id: string;
+  customer_name: string | null;
+  request_id: string | null;
+  customer_reference: string | null;
+  valid_until: string | null;
+  document_discount_value: string;
+  terms: string | null;
+  notes: string | null;
+  lines: {
+    description: string;
+    quantity: string;
+    product_id: string | null;
+    sku: string | null;
+    request_line_id: string | null;
+    specification: string | null;
+    unit_id: string | null;
+    sources: {
+      kind: string;
+      quantity: string;
+      unit_cost: string | null;
+      supplier_id: string | null;
+      supplier_name: string | null;
+      supplier_quotation_line_id: string | null;
+      warehouse_id: string | null;
+      currency_code: string | null;
+      exchange_rate: string | null;
+      lead_time_days: number | null;
+    }[];
+    unit_cost: string | null;
+    line_weight: string;
+    margin_method: string | null;
+    margin_rate: string | null;
+    discount_method: string;
+    discount_value: string;
+  }[];
+  expenses: { category: string; amount: string; reference: string | null; method: string }[];
 }

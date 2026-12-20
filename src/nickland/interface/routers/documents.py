@@ -8,6 +8,7 @@ import uuid
 
 from fastapi import APIRouter, Query, Response
 
+from nickland.application.services.payment_accounts import PaymentChoice
 from nickland.domain.documents import PageFormat
 from nickland.domain.errors import ValidationError
 from nickland.interface.dependencies import (
@@ -26,6 +27,7 @@ from nickland.interface.document_schemas import (
     TemplateReply,
     ThermalPreviewReply,
 )
+from nickland.interface.schemas import ExtraPaymentContract
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -111,17 +113,9 @@ def preview(
     actor: ActorDependency,
     documents: DocumentDependency,
     page: PageFormat | None = Query(default=None),
-    source_type: str | None = Query(default=None),
-    source_id: uuid.UUID | None = Query(default=None),
 ) -> Response:
-    """A watermarked PDF, rendered through the same engine as final output.
-
-    Against representative data, or against a named quotation: a quotation still in
-    draft is read here as it will print, without being issued to do so.
-    """
-    rendered = documents.preview(
-        actor, type_id, page=page, source_type=source_type, source_id=source_id
-    )
+    """A watermarked PDF, rendered through the same engine as final output."""
+    rendered = documents.preview(actor, type_id, page=page)
     return Response(
         content=rendered.content,
         media_type=rendered.media_type,
@@ -200,18 +194,24 @@ def issue(
     in the sequence. A reprint afterwards serves these bytes and never re-renders.
     """
     page = PageFormat(payload.page) if payload.page else None
+    payment = payment_choice(payload.payment_account_ids, payload.extra_payment_details)
     if payload.source_type == "quotation":
         issued = documents.issue_from_quotation(
-            actor, payload.type_code, payload.source_id, page=page
+            actor, payload.type_code, payload.source_id, page=page, payment=payment
         )
     elif payload.source_type == "sales_invoice":
         issued = documents.issue_from_invoice(
+            actor, payload.source_id, type_code=payload.type_code, page=page, payment=payment
+        )
+    elif payload.source_type == "purchase_order":
+        issued = documents.issue_from_purchase_order(
             actor, payload.source_id, type_code=payload.type_code, page=page
         )
     else:
         raise ValidationError(
             f"A document cannot yet be issued against a {payload.source_type}. "
-            "A quotation and a sales invoice are the sources this release issues from; "
+            "A quotation, a sales invoice and a purchase order are the sources this "
+            "release issues from; "
             "a shipment's waybill is issued from the shipment itself, and a counter "
             "sale's receipt when the sale completes.",
             field="source_type",
@@ -291,3 +291,15 @@ def acknowledge(
 
 
 __all__ = ["router"]
+
+
+def payment_choice(
+    account_ids: list[uuid.UUID] | None, extra: list[ExtraPaymentContract]
+) -> PaymentChoice | None:
+    """The operator's choice of payment details, or ``None`` for the defaults."""
+    if account_ids is None and not extra:
+        return None
+    return PaymentChoice(
+        account_ids=tuple(account_ids) if account_ids is not None else None,
+        extra=tuple((item.label, item.value) for item in extra),
+    )

@@ -77,7 +77,7 @@ product is reproduced.
 | Observed | Adopted | Why |
 | --- | --- | --- |
 | Deep navy chrome, amber action colour, pale blue work surface | The **Harbour** preset | Familiar at a glance to staff moving between the two |
-| Navigation toggle immediately beside the wordmark | The header hamburger | A control at the foot of the rail is not findable |
+| Navigation toggle immediately beside the wordmark | The rail toggle beside the wordmark | A control at the foot of the rail is not findable |
 | Unavailable items listed with *(Out of stock)* inline in red italics | `PickerOption` | Hiding an item leaves the operator hunting for something that is in fact there; stating why is faster than their discovering it at the till |
 | `TOTAL` caption over a very large figure | `TotalDisplay` | The one figure read from a distance, and the one the customer is told |
 | Radios for type of sale and tender | `RadioGroup` | The current selection is visible without opening anything |
@@ -164,7 +164,7 @@ before Phase 14.
 | Body | Inter | 14px | 400 | 21px | 0 |
 | Body emphasis | Inter | 14px | 500 | 21px | 0 |
 | Table content | Inter | 13px | 400 | 19px | 0 |
-| Column header | Inter | 12px | 600 | 16px | 0.04em, uppercase |
+| Column header | Inter | 13px | 500 | 19px | 0, sentence case |
 | Label | Inter | 12px | 500 | 16px | 0.01em |
 | Caption | Inter | 12px | 400 | 16px | 0 |
 | Numeric | JetBrains Mono | 13px | 400 | 19px | 0 |
@@ -182,11 +182,11 @@ A 4px base unit. Permitted steps: 4, 8, 12, 16, 20, 24, 32, 40, 48, 64.
 
 | Region | Specification |
 | --- | --- |
-| Navigation rail | 240px expanded, 64px collapsed, toggled from the header |
+| Navigation rail | 240px expanded, 64px collapsed, toggled beside the wordmark |
 | Application header | 56px, fixed |
 | Content gutter | 24px, reducing to 16px below 1280px |
 | Card padding | 20px |
-| Table row height | 40px standard, 32px compact, 48px touch |
+| Table row height | 44px standard, 32px compact, 48px touch |
 | Form field height | 36px |
 | Control height | 36px standard, 32px compact, 44px touch, 56px transactional, 64px counter |
 | Dialog width | 480px small, 640px standard, 880px large |
@@ -263,34 +263,66 @@ plain. Two confirm buttons on one screen is a design fault, not a convenience.
 ## Shell structure
 
 ```
-┌────────────────────────────────────────────────────────────────────┐
-│ ▪ Business name          Branch ▾   Period ▾      ⌕    ◔   AO ▾   │  header 56px
-├──────────┬─────────────────────────────────────────────────────────┤
-│          │ Sales ▸ Quotations ▸ QTN-2026-0184          [Actions ▾] │  context bar
-│ Dashboard│─────────────────────────────────────────────────────────│
-│ Sales    │                                                        │
-│ Point of │   Work surface                                         │
-│  Sale    │                                                        │
-│ Purchases│                                                        │
-│ Products │                                                        │
-│ Inventory│                                                        │
-│ Dispatch │                                                        │
-│ Parties  │                                                        │
-│ Affiliates│                                                       │
-│ Taxation │                                                        │
-│ Finance  │                                                        │
-│ Documents│                                                        │
-│ Reports  │                                                        │
-│ Settings │                                                        │
-├──────────┴─────────────────────────────────────────────────────────┤
-│ Standalone · Synchronised 14:32 · Backup current · Period open     │  status 28px
-└────────────────────────────────────────────────────────────────────┘
+┌──────────────┬─────────────────────────────────────────────────────┐
+│ ▪ Business ‹ │ ⌕ Search or go to…   Ctrl K   [notice]  [+ New]  AO ▾│  header 56px
+│   Nickland   ├─────────────────────────────────────────────────────┤
+├──────────────┤ Sales ▸ Quotations                     [Actions]    │  context bar
+│ Home         │─────────────────────────────────────────────────────│
+│ Sell         │                                                     │
+│  Sales       │   Work surface                                      │
+│  Point of    │                                                     │
+│   sale       │                                                     │
+│  Customers & │                                                     │
+│   suppliers  │                                                     │
+│ Stock        │                                                     │
+│  Products    │                                                     │
+│  Stock       │                                                     │
+│  Purchases   │                                                     │
+│  Deliveries  │                                                     │
+│ Money        │                                                     │
+│  Finance     │                                                     │
+│  Reports     │                                                     │
+│ More ▾       │  Tax, Affiliates, Documents, Planning               │
+├──────────────┤                                                     │
+│ Settings     │                                                     │
+└──────────────┴─────────────────────────────────────────────────────┘
 ```
 
-The context bar carries the breadcrumb trail on the left and the record's permitted actions
-on the right. The primary action is the single filled accent button; everything else is
-outlined or plain. The status strip reports deployment mode, service health, backup position
-and accounting period state, per PRD §9.4.
+The rail groups the destinations by the job a newcomer recognises: selling, stock and
+money. Pages used rarely, or by one role, sit under **More**, which opens on its own when
+the current page is one of them. Every page keeps its address; nothing was removed.
+
+The header holds the three ways in that need no knowledge of the menu: **search**
+(Ctrl K or `/`), which finds pages, tabs, products, customers and suppliers, and creates;
+**New**, which lists everything that can be created; and the account menu. The context bar
+carries the breadcrumb trail on the left and the page's permitted actions on the right.
+The primary action is the single filled accent button; everything else is outlined or
+plain.
+
+Deployment mode, service health, backup position and accounting period state, per PRD
+§9.4, are listed in the account menu. One that needs action (no open period, a backup
+overdue, the database unreachable) appears in the header as a notice that links to the
+remedy. A state that needs nothing is not shown.
+
+Home opens with shortcuts to the commonest work, a **Get started** checklist for a new
+business (it hides itself once complete, or when dismissed) and the to-do queues.
+
+Where an installation holds more than one business (ADR-0011), the first screen lists them,
+each with its own accent; the window title and the sign-in lockup carry the chosen
+business's name. **Switch business**, in the account menu and under the sign-in form,
+returns to the list without signing out. Where the installation allows adding, the list
+ends in **Add business**, and the account menu offers **Add a business** while there is
+only one. **Restore a business** appears beside it while a deleted business's final
+backup is kept. A business's administrator deletes it from **Delete business**, the last
+panel of its business settings: a dialog asks for the business's name, typed out, and the
+administrator's password, and the button stays disabled until both are given.
+
+### Forms
+
+A form shows what most records need and folds the rest under **More details**. Guidance
+sits behind the information button beside a label; only a rule the operator must know
+before typing, such as a password policy or an irreversible choice, is shown under the
+field. A required field carries an asterisk and an optional one carries nothing.
 
 ### The navigation rail
 
@@ -490,7 +522,8 @@ Formal, specific, and free of exhortation.
 Rules:
 
 1. Titles are nouns or noun phrases. Actions are imperative verbs.
-2. Sentence case throughout, except column headers, which are uppercase by token.
+2. Sentence case throughout, column headers and group labels included. The one uppercase
+   label is the till's `TOTAL`, read from a distance.
 3. No exclamation marks. No first-person plural. No encouragement.
 4. Figures state their currency and period.
 5. An error states what occurred, why, and the remedy.

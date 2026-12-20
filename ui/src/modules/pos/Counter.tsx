@@ -30,9 +30,9 @@ import {
   type Tone,
 } from "@/components/primitives";
 import { isZero } from "@/lib/decimal";
-import { usePaper } from "@/components/paper";
 import { describe } from "@/lib/errors";
 import { editable, money, quantity } from "@/lib/format";
+import { useDetour, useResume } from "@/lib/detour";
 import { useCurrency, useSession } from "@/lib/session";
 
 const METHODS: { value: TenderMethodName; label: string }[] = [
@@ -57,6 +57,14 @@ export function Counter({ onChanged }: { onChanged: () => void }) {
 
   const sale = useQuery({ queryKey: ["pos", "sale"], queryFn: () => api.pos.sale() });
   const show = (next: PosSale) => queries.setQueryData(["pos", "sale"], next);
+
+  /* Back from adding the buyer as a customer: put them on the sale they were added for. */
+  useResume<{ saleId: string }>((saved, slot, created) => {
+    if (slot !== "pos-customer" || !created) return;
+    api.pos.setCustomer(saved.saleId, created.id).then(show, (error: unknown) =>
+      toast.show("error", describe(error).message),
+    );
+  });
 
   const complete = useMutation({
     mutationFn: (saleId: string) => api.pos.complete(saleId),
@@ -131,6 +139,8 @@ function SalePanel({
   const [editing, setEditing] = useState<PosSaleLine | null>(null);
   const [choosingCustomer, setChoosingCustomer] = useState(false);
   const scanField = useRef<HTMLInputElement>(null);
+  /* A code refused as mistyped is not offered as a search as well. */
+  const mistyped = useRef("");
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -158,7 +168,9 @@ function SalePanel({
       setSearch("");
       return;
     }
-    const timer = window.setTimeout(() => setSearch(typed), 200);
+    const timer = window.setTimeout(() => {
+      if (typed !== mistyped.current) setSearch(typed);
+    }, 200);
     return () => window.clearTimeout(timer);
   }, [code]);
 
@@ -170,10 +182,14 @@ function SalePanel({
       setSearch("");
     },
     onError: (error, value) => {
-      if (error instanceof ServiceError && error.status === 404 && /[a-z]/i.test(value)) {
+      const unknown = error instanceof ServiceError && error.status === 404;
+      if (unknown && error.detail.reason === "check_letter") {
+        mistyped.current = value;
+      } else if (unknown && /[a-z]/i.test(value)) {
         setSearch(value);
         return;
       }
+      setSearch("");
       toast.show("error", describe(error).message);
     },
   });
@@ -192,6 +208,13 @@ function SalePanel({
     queryFn: () => api.catalogue.search({ term: search, sellable_only: true, limit: 6 }),
     enabled: search.length >= 2,
   });
+  /* Items to tap, for a cashier with no scanner or no code to hand. */
+  const quick = useQuery({
+    queryKey: ["pos", "quick"],
+    queryFn: () => api.catalogue.search({ sellable_only: true, limit: 12 }),
+    enabled: !locked,
+  });
+  const tiles = quick.data?.items ?? [];
 
   return (
     <Card
@@ -268,10 +291,9 @@ function SalePanel({
       )}
 
       {sale.lines.length === 0 ? (
-        <EmptyState
-          title="The cart is empty."
-          detail="Scan a barcode, or type an item's code or name and press Enter."
-        />
+        tiles.length === 0 ? (
+          <EmptyState title="No items yet" />
+        ) : null
       ) : (
         <table className="table register__lines">
           <thead>
@@ -302,6 +324,26 @@ function SalePanel({
           </tbody>
         </table>
       )}
+
+      {!locked && tiles.length > 0 ? (
+        <div className="register__quick">
+          <h3 className="register__quick-title">Tap to add</h3>
+          <div className="register__tiles">
+            {tiles.map((product) => (
+              <button
+                key={product.id}
+                type="button"
+                className="register__tile"
+                disabled={add.isPending}
+                onClick={() => add.mutate(product.id)}
+              >
+                <span className="register__tile-name">{product.name}</span>
+                <span className="cell-note">{product.sku}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {sale.lines.length > 0 ? (
         <dl className="register__summary">
@@ -556,6 +598,8 @@ function CustomerDialog({
   onClose: () => void;
   onUpdated: (sale: PosSale) => void;
 }) {
+  const detour = useDetour();
+  const { can } = useSession();
   const [term, setTerm] = useState("");
   const found = useQuery({
     queryKey: ["pos", "customers", term],
@@ -598,6 +642,23 @@ function CustomerDialog({
             <p className="cell-note">No customer matches “{term}”.</p>
           ) : null}
         </div>
+        {can("customer.manage") ? (
+          <Button
+            size="touch"
+            onClick={() =>
+              detour<{ saleId: string }>({
+                kind: "customer",
+                slot: "pos-customer",
+                from: "Point of sale",
+                name: term,
+                state: { saleId: sale.id },
+                origin: "/register",
+              })
+            }
+          >
+            {term.trim() ? `Add “${term.trim()}” as a new customer` : "Add a new customer"}
+          </Button>
+        ) : null}
         {sale.customer_id ? (
           <Button size="touch" onClick={() => choose.mutate(null)}>
             Sell to a walk-in customer
@@ -637,7 +698,8 @@ function PaymentPanel({
     mutationFn: () =>
       api.pos.tender(sale.id, {
         method,
-        cash_received: method === "cash" ? amount || null : null,
+        /* Blank cash means the exact amount due: the commonest cash sale is one click. */
+        cash_received: method === "cash" ? amount || editable(sale.due) : null,
         amount: method === "cash" ? null : amount || null,
         reference: reference.trim() || null,
       }),
@@ -652,12 +714,15 @@ function PaymentPanel({
   const empty = sale.lines.length === 0;
   const settled = isZero(sale.due);
   const ready = !empty && settled && !sale.awaiting_confirmation;
+  /* With cash chosen, Complete sale takes the cash too; the sale then completes itself. */
+  const cashToTake = !empty && !settled && method === "cash" && !sale.awaiting_confirmation;
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "F12" && ready && !completing) {
+      if (event.key === "F12" && (ready || cashToTake) && !completing) {
         event.preventDefault();
-        onComplete();
+        if (cashToTake) tender.mutate();
+        else onComplete();
       } else if (event.key === "F8" && !empty) {
         event.preventDefault();
         setParking(true);
@@ -665,7 +730,7 @@ function PaymentPanel({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [ready, completing, empty, onComplete]);
+  }, [ready, cashToTake, completing, empty, onComplete, tender]);
 
   return (
     <Card title="Payment" flush>
@@ -727,7 +792,7 @@ function PaymentPanel({
                       placeholder={empty ? "" : editable(sale.due)}
                       onChange={(event) => setAmount(event.target.value)}
                       onKeyDown={(event) => {
-                        if (event.key === "Enter" && amount) tender.mutate();
+                        if (event.key === "Enter") tender.mutate();
                       }}
                     />
                   )}
@@ -738,7 +803,7 @@ function PaymentPanel({
                   disabled={empty || tender.isPending}
                   compact
                   completeLabel="Take cash"
-                  onComplete={amount ? () => tender.mutate() : undefined}
+                  onComplete={() => tender.mutate()}
                 />
               </div>
             ) : (
@@ -795,9 +860,9 @@ function PaymentPanel({
             tone="primary"
             size="counter"
             block
-            busy={completing}
-            disabled={!ready}
-            onClick={onComplete}
+            busy={completing || (cashToTake && tender.isPending)}
+            disabled={!ready && !cashToTake}
+            onClick={cashToTake ? () => tender.mutate() : onComplete}
           >
             Complete sale
           </Button>
@@ -978,12 +1043,12 @@ function ParkDialog({
 function CompletedPanel({ sale, onNext }: { sale: PosSale; onNext: () => void }) {
   const currency = useCurrency();
   const toast = useToast();
-  const paper = usePaper();
   const print = useMutation({
     mutationFn: async () => {
       if (!sale.receipt_id) throw new Error("No receipt was issued for this sale.");
       const url = await api.documents.file(sale.receipt_id);
-      paper({ url, name: sale.number ?? "Receipt" });
+      window.open(url, "_blank", "noreferrer");
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     },
     onError: (error) => toast.show("error", describe(error).message),
   });

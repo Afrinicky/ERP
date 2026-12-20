@@ -44,7 +44,7 @@ export function Inspection({ canInspect }: { canInspect: boolean }) {
 
   return (
     <div className="stack gap-5">
-      <Card title="Awaiting inspection" subtitle="Received into quarantine." flush>
+      <Card title="Awaiting inspection" flush>
         {positions.isPending ? (
           <div style={{ padding: "var(--space-4)" }}>
             <Skeleton rows={3} />
@@ -89,7 +89,7 @@ export function Inspection({ canInspect }: { canInspect: boolean }) {
       </Card>
 
       {rejected.length > 0 ? (
-        <Card title="Rejected" subtitle="Held for return to the supplier." flush>
+        <Card title="Rejected" flush>
           <div className="table-frame">
             <table className="table">
               <thead>
@@ -182,7 +182,7 @@ function useBatches(position: StockPosition) {
   });
 }
 
-function InspectDialog({ position, onClose }: { position: StockPosition; onClose: () => void }) {
+export function InspectDialog({ position, onClose }: { position: StockPosition; onClose: () => void }) {
   const client = useQueryClient();
   const toast = useToast();
   const held = Number(position.quarantine);
@@ -207,6 +207,8 @@ function InspectDialog({ position, onClose }: { position: StockPosition; onClose
     onSuccess: () => {
       toast.show("success", `Inspection of ${position.sku} recorded.`);
       void client.invalidateQueries({ queryKey: ["inventory"] });
+      void client.invalidateQueries({ queryKey: ["dispatch"] });
+      void client.invalidateQueries({ queryKey: ["sales"] });
       onClose();
     },
   });

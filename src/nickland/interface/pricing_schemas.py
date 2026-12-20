@@ -449,69 +449,58 @@ class CreateQuotationContract(Contract):
     )(_refuse_float)
 
 
-class EditableSourceReply(Reply):
-    """Where a line is to be supplied from, as the form collected it."""
-
+class DraftSourceReply(Reply):
     kind: str
     quantity: Decimal
     unit_cost: Decimal | None
     supplier_id: uuid.UUID | None
+    supplier_name: str | None = None
     supplier_quotation_line_id: uuid.UUID | None
     warehouse_id: uuid.UUID | None
+    currency_code: str | None
+    exchange_rate: Decimal | None
     lead_time_days: int | None
 
 
-class EditableLineReply(Reply):
-    """One line's own inputs, so the form can be filled in as it was left."""
-
-    position: int
+class DraftLineReply(Reply):
     description: str
-    specification: str | None
     quantity: Decimal
     product_id: uuid.UUID | None
+    sku: str | None = None
+    request_line_id: uuid.UUID | None
+    specification: str | None
     unit_id: uuid.UUID | None
-    unit_cost: Decimal
+    sources: list[DraftSourceReply]
+    unit_cost: Decimal | None
     line_weight: Decimal
-    margin_method: str
+    margin_method: str | None
     margin_rate: Decimal | None
-    margin_source: str
     discount_method: str
     discount_value: Decimal
-    sources: list[EditableSourceReply] = Field(default_factory=list)
 
 
-class EditableExpenseReply(Reply):
+class DraftExpenseReply(Reply):
     category: str
     amount: Decimal
-    reference: str
-    description: str | None
+    reference: str | None
     method: str
 
 
-class EditableQuotationReply(Reply):
-    """A quotation as its own form: what was entered, not what was computed.
+class QuotationDraftReply(Reply):
+    """What the builder holds to write the quotation again: to edit it, or to copy it."""
 
-    The reply the customer's documents are built from carries prices, not the inputs
-    that produced them. Editing needs the inputs, so they are read back here, behind
-    the permission that allows a quotation to be written in the first place.
-    """
-
-    id: uuid.UUID
     number: str
-    revision: int
     state: str
     customer_id: uuid.UUID
+    customer_name: str | None = None
     request_id: uuid.UUID | None
     customer_reference: str | None
-    quoted_on: date
     valid_until: date | None
-    currency_code: str
-    document_discount_method: str
     document_discount_value: Decimal
     terms: str | None
     notes: str | None
-    lines: list[EditableLineReply] = Field(default_factory=list)
-    expenses: list[EditableExpenseReply] = Field(default_factory=list)
+    lines: list[DraftLineReply]
+    expenses: list[DraftExpenseReply]
 
 
 class QuotationLineReply(Reply):

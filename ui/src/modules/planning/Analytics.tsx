@@ -15,20 +15,6 @@ import { PostingsDialog, SalesDialog, useWindow } from "./shared";
 
 type Interval = "week" | "month" | "quarter";
 
-const SUBTITLES: Record<string, string> = {
-  revenue_profit:
-    "Revenue and the result after every expense, against the same months a year before.",
-  income_expenses: "Income and expenses posted in each period.",
-  cash_flow: "Money into and out of cash, bank and Mobile Money, with the balance beneath.",
-  expense_composition: "Expense accounts, largest first.",
-  profit_by_product: "Contribution after commission on realised sales.",
-  profit_by_category: "Contribution after commission, by catalogue category.",
-  channels: "Quotation-led sales against the register.",
-  tax_position: "Charged, recoverable and paid in each period; the net owed beneath.",
-  ageing: "Outstanding today, by how far past due.",
-  supplier_variance: "Where actual landed cost departed from what the quotation estimated.",
-  monthly_performance: "This month to date, last month, and the budget where one is approved.",
-};
 
 interface Opening {
   title: string;
@@ -98,7 +84,7 @@ function ChartCard({
     queryFn: () => api.analytics.chart(id, start, end, interval),
   });
   return (
-    <Card title={title} subtitle={SUBTITLES[id]}>
+    <Card title={title}>
       {chart.isError ? (
         <Alert tone="error" title={describe(chart.error).message} />
       ) : chart.isPending ? (

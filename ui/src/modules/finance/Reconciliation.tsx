@@ -109,7 +109,6 @@ export function Reconciliation() {
 
       <Card
         title="Statements"
-        subtitle="Bank and Mobile Money statements, matched to the ledger."
         actions={
           can("reconciliation.manage") ? (
             <Button tone="primary" onClick={() => setImporting(true)}>

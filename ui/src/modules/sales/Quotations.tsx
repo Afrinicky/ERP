@@ -6,29 +6,33 @@
  * different rights.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
-import type { Quotation, SalesOrder } from "@/api/types";
+import type { PaymentChoice, Quotation, SalesOrder } from "@/api/types";
+import { GenerateDocumentDialog } from "@/components/payment";
 import {
   Alert,
   Button,
   Card,
+  ConfirmDialog,
   Details,
   Dialog,
   EmptyState,
   Field,
   Select,
+  RowMenu,
   Skeleton,
   StatusChip,
   TextArea,
   useToast,
 } from "@/components/primitives";
-import { usePaper } from "@/components/paper";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
+import { useInstruction } from "@/lib/view";
+import { RecordLink, Related, RequestLink } from "@/components/links";
 
 import { AcceptanceDialog } from "./AcceptanceDialog";
 import { CostBuildUp } from "./CostBuildUp";
@@ -36,6 +40,13 @@ import { STATE_TONE } from "./SalesOverview";
 
 /** The states from which a quotation may be put on paper. */
 const ON_PAPER = ["issued", "accepted", "expired", "superseded"];
+/** The states in which a quotation is still the business's own, to edit or delete. */
+const EDITABLE = ["draft", "pending_approval"];
+
+interface Paper {
+  quotation: Quotation;
+  typeCode: "quotation" | "pro_forma";
+}
 
 export function Quotations({
   canSeeCosting,
@@ -48,6 +59,7 @@ export function Quotations({
   onConverted,
   onNew,
   onEdit,
+  onCopy,
 }: {
   canSeeCosting: boolean;
   canManage: boolean;
@@ -59,18 +71,38 @@ export function Quotations({
   focusId?: string | null;
   onConverted: (order: SalesOrder) => void;
   onNew?: () => void;
-  /** Open a quotation that has not been issued in the builder. */
-  onEdit?: (quotationId: string) => void;
+  onEdit?: (id: string) => void;
+  /** Start a new quotation from this one: a clone. */
+  onCopy?: (id: string) => void;
 }) {
   const currency = useCurrency();
   const client = useQueryClient();
   const toast = useToast();
-  const paper = usePaper();
   const [state, setState] = useState("");
   const [open, setOpen] = useState<Quotation | null>(null);
   const [deciding, setDeciding] = useState<Quotation | null>(null);
   const [revising, setRevising] = useState<Quotation | null>(null);
   const [accepting, setAccepting] = useState<Quotation | null>(null);
+  const [removing, setRemoving] = useState<Quotation | null>(null);
+  const [generating, setGenerating] = useState<Paper | null>(null);
+
+  /* ?open=<id> arrives from a record that names this quotation: show it. */
+  const [opening, forgetOpening] = useInstruction("open");
+  useEffect(() => {
+    if (!opening) return;
+    forgetOpening();
+    void api.quotations.read(opening).then(setOpen, () => undefined);
+  }, [opening, forgetOpening]);
+
+  const remove = useMutation({
+    mutationFn: (quotation: Quotation) => api.quotations.remove(quotation.id),
+    onSuccess: (_, quotation) => {
+      toast.show("success", `${quotation.number} deleted.`);
+      setRemoving(null);
+      void client.invalidateQueries({ queryKey: ["sales"] });
+    },
+    onError: (error) => toast.show("error", describe(error).message),
+  });
 
   const convert = useMutation({
     mutationFn: (quotation: Quotation) => api.orders.convert(quotation.id, {}),
@@ -93,55 +125,24 @@ export function Quotations({
     mutationFn: async ({
       quotation,
       typeCode,
-    }: {
-      quotation: Quotation;
-      typeCode: "quotation" | "pro_forma";
-    }) => {
+      choice,
+    }: Paper & { choice: PaymentChoice }) => {
       const issued = await api.documents.issue({
         type_code: typeCode,
         source_type: "quotation",
         source_id: quotation.id,
+        ...choice,
       });
-      return { url: await api.documents.file(issued.id), name: issued.number };
+      return api.documents.file(issued.id);
     },
-    onSuccess: (document) => {
-      // The viewer owns the bytes from here and revokes them when it closes.
-      paper(document);
+    onSuccess: (url) => {
+      setGenerating(null);
+      window.open(url, "_blank", "noreferrer");
+      // Revoked once the viewer holds it; a blob URL left behind keeps the whole
+      // document in memory for the life of the tab.
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       void client.invalidateQueries({ queryKey: ["documents"] });
     },
-    onError: (error) => toast.show("error", describe(error).message),
-  });
-
-  /* The document types, so a draft can be previewed against its own template. */
-  const types = useQuery({
-    queryKey: ["documents", "types"],
-    queryFn: () => api.documents.types(),
-    staleTime: 300_000,
-    enabled: canIssueDocument,
-  });
-  const typeFor = (code: string) =>
-    (types.data ?? []).find((item) => item.code === code) ?? null;
-
-  /* Watermarked, and never issued: a draft read as it will print. */
-  const onScreen = useMutation({
-    mutationFn: async ({
-      quotation,
-      typeCode,
-    }: {
-      quotation: Quotation;
-      typeCode: "quotation" | "pro_forma";
-    }) => {
-      const type = typeFor(typeCode);
-      if (!type) throw new Error("No template is published for that document.");
-      return {
-        url: await api.documents.preview(type.id, undefined, {
-          type: "quotation",
-          id: quotation.id,
-        }),
-        name: `${quotation.number} (preview)`,
-      };
-    },
-    onSuccess: (document) => paper(document),
     onError: (error) => toast.show("error", describe(error).message),
   });
 
@@ -192,33 +193,78 @@ export function Quotations({
     onError: (error) => toast.show("error", describe(error).message),
   });
 
-  /** The action that follows, for a quotation just saved. */
-  const nextFor = (quotation: Quotation): string =>
-    quotation.state === "draft"
-      ? quotation.requires_approval
-        ? "Approval is required before it may be issued."
-        : "Issue it to send it to the customer."
-      : quotation.state === "pending_approval"
-        ? "Awaiting approval."
-        : quotation.state === "issued"
-          ? "Render it as a quotation or pro forma, or record the customer's decision."
-          : quotation.state === "accepted"
-            ? "Convert it to a sales order."
-            : "";
+  const paperBusy = (quotation: Quotation, typeCode: "quotation" | "pro_forma") =>
+    onPaper.isPending &&
+    onPaper.variables?.quotation.id === quotation.id &&
+    onPaper.variables?.typeCode === typeCode;
+
+  /** The buttons for what follows, for a quotation just saved. */
+  const nextFor = (quotation: Quotation) => (
+    <>
+      {onEdit && EDITABLE.includes(quotation.state) ? (
+        <Button tone="secondary" size="compact" onClick={() => onEdit(quotation.id)}>
+          Edit
+        </Button>
+      ) : null}
+      {canManage && quotation.state === "draft" && quotation.requires_approval ? (
+        <Button
+          tone="primary"
+          size="compact"
+          busy={act.isPending}
+          onClick={() => act.mutate({ id: quotation.id, action: "submit" })}
+        >
+          Send for approval
+        </Button>
+      ) : null}
+      {canIssue && quotation.state === "draft" && !quotation.requires_approval ? (
+        <Button
+          tone="primary"
+          size="compact"
+          busy={act.isPending}
+          onClick={() => act.mutate({ id: quotation.id, action: "issue" })}
+        >
+          Issue
+        </Button>
+      ) : null}
+      {canIssueDocument && ON_PAPER.includes(quotation.state) ? (
+        <>
+          <Button
+            tone="secondary"
+            size="compact"
+            busy={paperBusy(quotation, "quotation")}
+            onClick={() => setGenerating({ quotation, typeCode: "quotation" })}
+          >
+            Quotation PDF
+          </Button>
+          <Button
+            tone="secondary"
+            size="compact"
+            busy={paperBusy(quotation, "pro_forma")}
+            onClick={() => setGenerating({ quotation, typeCode: "pro_forma" })}
+          >
+            Pro forma
+          </Button>
+        </>
+      ) : null}
+      {canOrder && quotation.state === "issued" ? (
+        <Button tone="primary" size="compact" onClick={() => setAccepting(quotation)}>
+          Customer accepted
+        </Button>
+      ) : null}
+    </>
+  );
 
   return (
     <div className="stack gap-5">
       {focused ? (
         <Alert
-          tone="info"
-          title={`${focused.number} saved as ${humanise(focused.state).toLowerCase()}.`}
-        >
-          {nextFor(focused)}
-        </Alert>
+          tone="success"
+          title={`${focused.number} · ${humanise(focused.state)}`}
+          actions={nextFor(focused)}
+        />
       ) : null}
       <Card
-        title={`${quotations.data?.total ?? 0} quotations`}
-        subtitle="Newest first. A revision carries the same number with the next index."
+        title={`${quotations.data?.total ?? 0} ${(quotations.data?.total ?? 0) === 1 ? "quotation" : "quotations"}`}
         actions={
           <>
             {onNew ? (
@@ -250,12 +296,7 @@ export function Quotations({
           </div>
         ) : (quotations.data?.items ?? []).length === 0 ? (
           <EmptyState
-            title={state ? `No quotation is ${humanise(state).toLowerCase()}.` : "No quotation has been raised."}
-            detail={
-              state
-                ? "Clear the filter to see every quotation."
-                : "Quote a customer directly, or record their request first and quote from the supplier comparison."
-            }
+            title={state ? `No ${humanise(state).toLowerCase()} quotations` : "No quotations yet"}
             action={
               onNew && !state ? (
                 <Button tone="primary" onClick={onNew}>
@@ -295,7 +336,9 @@ export function Quotations({
                       ) : null}
                     </td>
                     <td className="table__cell--wrap">
-                      {item.customer_name ?? "—"}
+                      <RecordLink kind="party" id={item.customer_fk}>
+                        {item.customer_name ?? "—"}
+                      </RecordLink>
                       {item.payment_plan === "instalment" ? (
                         <span className="cell-note">
                           {item.instalment_months} months ·{" "}
@@ -319,22 +362,19 @@ export function Quotations({
                       ) : null}
                     </td>
                     <td className="table__actions">
-                      <Button
-                        tone="plain"
-                        size="compact"
-                        onClick={() => setOpen(item)}
-                      >
+                      <Button tone="plain" size="compact" onClick={() => setOpen(item)}>
                         Open
                       </Button>
-                      {canManage &&
-                      item.state === "draft" &&
-                      item.requires_approval ? (
+                      {onEdit && EDITABLE.includes(item.state) ? (
+                        <Button tone="plain" size="compact" onClick={() => onEdit(item.id)}>
+                          Edit
+                        </Button>
+                      ) : null}
+                      {canManage && item.state === "draft" && item.requires_approval ? (
                         <Button
                           tone="plain"
                           size="compact"
-                          onClick={() =>
-                            act.mutate({ id: item.id, action: "submit" })
-                          }
+                          onClick={() => act.mutate({ id: item.id, action: "submit" })}
                         >
                           Submit
                         </Button>
@@ -343,86 +383,22 @@ export function Quotations({
                         <Button
                           tone="plain"
                           size="compact"
-                          onClick={() =>
-                            act.mutate({ id: item.id, action: "approve" })
-                          }
+                          onClick={() => act.mutate({ id: item.id, action: "approve" })}
                         >
                           Approve
                         </Button>
                       ) : null}
-                      {canIssueDocument && !ON_PAPER.includes(item.state) ? (
+                      {canIssue && item.state === "draft" && !item.requires_approval ? (
                         <Button
                           tone="plain"
                           size="compact"
-                          busy={
-                            onScreen.isPending &&
-                            onScreen.variables?.quotation.id === item.id
-                          }
-                          onClick={() =>
-                            onScreen.mutate({ quotation: item, typeCode: "quotation" })
-                          }
-                        >
-                          Preview
-                        </Button>
-                      ) : null}
-                      {onEdit && item.state === "draft" ? (
-                        <Button
-                          tone="plain"
-                          size="compact"
-                          onClick={() => onEdit(item.id)}
-                        >
-                          Edit
-                        </Button>
-                      ) : null}
-                      {canIssue && item.state === "draft" ? (
-                        <Button
-                          tone="plain"
-                          size="compact"
-                          onClick={() =>
-                            act.mutate({ id: item.id, action: "issue" })
-                          }
+                          onClick={() => act.mutate({ id: item.id, action: "issue" })}
                         >
                           Issue
                         </Button>
                       ) : null}
-                      {canIssueDocument && ON_PAPER.includes(item.state) ? (
-                        <>
-                          <Button
-                            tone="plain"
-                            size="compact"
-                            busy={
-                              onPaper.isPending &&
-                              onPaper.variables?.quotation.id === item.id &&
-                              onPaper.variables?.typeCode === "quotation"
-                            }
-                            onClick={() =>
-                              onPaper.mutate({ quotation: item, typeCode: "quotation" })
-                            }
-                          >
-                            Quotation PDF
-                          </Button>
-                          <Button
-                            tone="plain"
-                            size="compact"
-                            busy={
-                              onPaper.isPending &&
-                              onPaper.variables?.quotation.id === item.id &&
-                              onPaper.variables?.typeCode === "pro_forma"
-                            }
-                            onClick={() =>
-                              onPaper.mutate({ quotation: item, typeCode: "pro_forma" })
-                            }
-                          >
-                            Pro forma
-                          </Button>
-                        </>
-                      ) : null}
                       {canOrder && item.state === "issued" ? (
-                        <Button
-                          tone="plain"
-                          size="compact"
-                          onClick={() => setAccepting(item)}
-                        >
+                        <Button tone="plain" size="compact" onClick={() => setAccepting(item)}>
                           Accept
                         </Button>
                       ) : null}
@@ -446,27 +422,38 @@ export function Quotations({
                           </Button>
                         )
                       ) : null}
-                      {canManage && item.state === "issued" ? (
-                        <Button
-                          tone="plain"
-                          size="compact"
-                          onClick={() => setDeciding(item)}
-                        >
-                          Answer
-                        </Button>
-                      ) : null}
-                      {canManage &&
-                      ["issued", "accepted", "rejected", "expired"].includes(
-                        item.state,
-                      ) ? (
-                        <Button
-                          tone="plain"
-                          size="compact"
-                          onClick={() => setRevising(item)}
-                        >
-                          Revise
-                        </Button>
-                      ) : null}
+                      <RowMenu
+                        label={`More for ${item.number}`}
+                        items={[
+                          canIssueDocument &&
+                            ON_PAPER.includes(item.state) && {
+                              label: "Quotation PDF",
+                              onSelect: () => setGenerating({ quotation: item, typeCode: "quotation" }),
+                            },
+                          canIssueDocument &&
+                            ON_PAPER.includes(item.state) && {
+                              label: "Pro forma",
+                              onSelect: () => setGenerating({ quotation: item, typeCode: "pro_forma" }),
+                            },
+                          onCopy ? { label: "Clone", onSelect: () => onCopy(item.id) } : null,
+                          canManage &&
+                            item.state === "issued" && {
+                              label: "Declined or expired",
+                              onSelect: () => setDeciding(item),
+                            },
+                          canManage &&
+                            ["issued", "accepted", "rejected", "expired"].includes(item.state) && {
+                              label: "Revise",
+                              onSelect: () => setRevising(item),
+                            },
+                          canManage &&
+                            EDITABLE.includes(item.state) && {
+                              label: "Delete",
+                              tone: "danger" as const,
+                              onSelect: () => setRemoving(item),
+                            },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -479,6 +466,7 @@ export function Quotations({
       {open ? (
         <QuotationDetail
           quotation={open}
+          order={orderFor.get(open.id) ?? null}
           canSeeCosting={canSeeCosting}
           onClose={() => setOpen(null)}
         />
@@ -494,10 +482,25 @@ export function Quotations({
         />
       ) : null}
       {revising ? (
-        <ReviseDialog
-          quotation={revising}
-          onClose={() => setRevising(null)}
-          onOpened={onEdit}
+        <ReviseDialog quotation={revising} onClose={() => setRevising(null)} />
+      ) : null}
+      {removing ? (
+        <ConfirmDialog
+          title="Delete quotation"
+          record={`${removing.number} · ${removing.customer_name ?? ""}`}
+          consequence="This cannot be undone."
+          confirmLabel="Delete"
+          busy={remove.isPending}
+          onConfirm={() => remove.mutate(removing)}
+          onClose={() => setRemoving(null)}
+        />
+      ) : null}
+      {generating ? (
+        <GenerateDocumentDialog
+          title={`${generating.typeCode === "pro_forma" ? "Pro forma" : "Quotation"} for ${generating.quotation.number}`}
+          busy={onPaper.isPending}
+          onClose={() => setGenerating(null)}
+          onGenerate={(choice) => onPaper.mutate({ ...generating, choice })}
         />
       ) : null}
     </div>
@@ -506,10 +509,13 @@ export function Quotations({
 
 function QuotationDetail({
   quotation,
+  order,
   canSeeCosting,
   onClose,
 }: {
   quotation: Quotation;
+  /** The order it was converted to, if it has been. */
+  order: SalesOrder | null;
   canSeeCosting: boolean;
   onClose: () => void;
 }) {
@@ -564,9 +570,28 @@ function QuotationDetail({
 
         {tab === "offer" ? (
           <div className="stack gap-4">
+            <Related
+              items={[
+                [
+                  "Customer",
+                  <RecordLink kind="party" id={quotation.customer_fk}>
+                    {quotation.customer_name ?? "Customer"}
+                  </RecordLink>,
+                ],
+                quotation.request_fk !== null && [
+                  "Request",
+                  <RequestLink id={quotation.request_fk} />,
+                ],
+                order !== null && [
+                  "Order",
+                  <RecordLink kind="order" id={order.id}>
+                    {order.number}
+                  </RecordLink>,
+                ],
+              ]}
+            />
             <Details
               rows={[
-                ["Customer", quotation.customer_name ?? "—"],
                 ["Quoted", formatDate(quotation.quoted_on)],
                 [
                   "Valid until",
@@ -754,7 +779,7 @@ function DecideDialog({
 }) {
   const client = useQueryClient();
   const toast = useToast();
-  const [state, setState] = useState("accepted");
+  const [state, setState] = useState("rejected");
   const [reason, setReason] = useState("");
 
   const decide = useMutation({
@@ -796,8 +821,7 @@ function DecideDialog({
               value={state}
               onChange={(event) => setState(event.target.value)}
             >
-              <option value="accepted">Accepted</option>
-              <option value="rejected">Rejected</option>
+              <option value="rejected">Declined</option>
               <option value="expired">Expired</option>
             </Select>
           )}
@@ -823,12 +847,9 @@ function DecideDialog({
 function ReviseDialog({
   quotation,
   onClose,
-  onOpened,
 }: {
   quotation: Quotation;
   onClose: () => void;
-  /** Where the revision is edited, since it opens as a draft and may be changed. */
-  onOpened?: (quotationId: string) => void;
 }) {
   const client = useQueryClient();
   const toast = useToast();
@@ -843,7 +864,6 @@ function ReviseDialog({
       );
       void client.invalidateQueries({ queryKey: ["sales"] });
       onClose();
-      onOpened?.(created.id);
     },
   });
 
@@ -873,7 +893,7 @@ function ReviseDialog({
         <p className="muted">
           The current quotation is superseded and stays on the record with its
           figures and its costing snapshot. The revision opens as a draft
-          carrying the same number, ready to be changed.
+          carrying the same number.
         </p>
         <Field label="Why the revision is needed" required>
           {(id) => (

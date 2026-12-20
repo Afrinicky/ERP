@@ -18,7 +18,12 @@ from nickland.application.services.documents import (
     DocumentRecordService,
     options_of,
 )
-from nickland.documents.render import render_html, render_pdf, render_thermal_text
+from nickland.documents.render import (
+    render_html,
+    render_pdf,
+    render_thermal_text,
+    warm_up_pdf,
+)
 from nickland.documents.service import DocumentRenderService
 from nickland.domain.documents import (
     DocumentKind,
@@ -296,6 +301,11 @@ class TestRendering:
         context.totals = Totals(subtotal=Decimal("1"), grand_total=Decimal("1"))
         rendered = render_pdf(context)
         assert rendered.content.count(b"/Type /Page\n") >= 2 or len(rendered.content) > 20000
+
+    def test_the_renderer_can_be_loaded_ahead_of_the_first_document(self) -> None:
+        # The service calls this at start-up; it must stand on its own, with no
+        # business, template or database behind it.
+        warm_up_pdf()
 
 
 class TestTemplateVersions:

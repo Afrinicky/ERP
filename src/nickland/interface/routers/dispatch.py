@@ -41,6 +41,8 @@ from nickland.interface.dispatch_schemas import (
     ShippableLineReply,
 )
 from nickland.interface.document_schemas import IssuedDocumentReply
+from nickland.interface.routers.documents import payment_choice
+from nickland.interface.schemas import PaymentChoiceContract
 from nickland.persistence.dispatch_models import Shipment
 
 router = APIRouter(prefix="/dispatch", tags=["dispatch"])
@@ -61,7 +63,9 @@ def _reply(reports: InventoryReportDependency, shipment: Shipment) -> ShipmentRe
         number=shipment.number,
         order_id=shipment.sales_order_fk,
         order_number=reports.order_number(shipment.sales_order_fk),
+        customer_id=shipment.customer_fk,
         customer=reports.party_name(shipment.customer_fk),
+        customer_address=reports.party_address(shipment.customer_fk),
         warehouse=reports.warehouse_code(shipment.warehouse_fk),
         state=shipment.state,
         state_label=ShipmentState(shipment.state).label,
@@ -346,12 +350,18 @@ def issue_document(
     kind: str,
     actor: ActorDependency,
     documents: DocumentDependency,
+    payload: PaymentChoiceContract | None = None,
 ) -> IssuedDocumentReply:
     """Issued once; asking again returns the copy already issued."""
     try:
         chosen = DocumentKind(kind)
     except ValueError as error:
         raise ValidationError(f"{kind!r} is not a shipment document.", field="kind") from error
+    payment = (
+        payment_choice(payload.payment_account_ids, payload.extra_payment_details)
+        if payload is not None
+        else None
+    )
     return IssuedDocumentReply.model_validate(
-        documents.issue_for_shipment(actor, shipment_id, chosen)
+        documents.issue_for_shipment(actor, shipment_id, chosen, payment=payment)
     )

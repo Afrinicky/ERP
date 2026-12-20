@@ -17,6 +17,7 @@ import {
   Card,
   Checkbox,
   Dialog,
+  Disclosure,
   EmptyState,
   Field,
   SearchField,
@@ -27,10 +28,12 @@ import {
   TextInput,
   useToast,
 } from '@/components/primitives';
+import { useSettled } from '@/components/finders';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { describe, fieldError } from '@/lib/errors';
 import { money } from '@/lib/format';
 import { useCurrency, useSession } from '@/lib/session';
+import { useDetourTarget, useResume } from '@/lib/detour';
 import { useInstruction } from '@/lib/view';
 
 import { Classification } from './Classification';
@@ -39,6 +42,8 @@ import {
   CLASS_LABEL,
   CLASS_TONE,
   ProductRecord,
+  type LinkDraft,
+  type RecordView,
   TRACKING_LABEL,
 } from './ProductRecord';
 
@@ -63,6 +68,30 @@ export function Products() {
     forget();
     if (mayManage) setCreating(true);
   }, [asked, forget, mayManage]);
+  const [opening, forgetOpening] = useInstruction('open');
+  const [openView, forgetOpenView] = useInstruction('view');
+  const [recordView, setRecordView] = useState<RecordView | undefined>(undefined);
+  useEffect(() => {
+    if (!opening) return;
+    forgetOpening();
+    setRecordView((openView as RecordView | null) ?? undefined);
+    if (openView) forgetOpenView();
+    void api.catalogue.read(opening).then(setSelected, () => undefined);
+  }, [opening, forgetOpening, openView, forgetOpenView]);
+
+  /* Sent here from another form to add a product; saving goes back to it. */
+  const detour = useDetourTarget('product');
+
+  /* Back from adding a supplier while linking one: reopen the link as it was left. */
+  const [linking, setLinking] = useState<LinkDraft | null>(null);
+  useResume<LinkDraft>((state, slot, created) => {
+    if (slot !== 'product-supplier') return;
+    setLinking({
+      ...state,
+      supplier: created ? { id: created.id, name: created.name } : state.supplier,
+    });
+    setRecordView('suppliers');
+  });
   const limit = 50;
 
   const units = useQuery({ queryKey: ['units'], queryFn: () => api.catalogue.units() });
@@ -115,14 +144,11 @@ export function Products() {
         }
       />
       <WorkSurface>
-        <PageHeading
-          title="Products"
-          detail="What the business sells and buys. A product recorded here is described only; quantities held are recorded against a warehouse under Inventory."
-        />
+        <PageHeading title="Products" />
 
         <Card>
           <div className="form-grid">
-            <Field label="Search" hint="SKU, name, barcode, manufacturer or model.">
+            <Field label="Search">
               {() => (
                 <SearchField
                   label="Search the catalogue"
@@ -155,7 +181,7 @@ export function Products() {
                 </Select>
               )}
             </Field>
-            <Field label="Classification" optional>
+            <Field label="Type" optional>
               {(id) => (
                 <Select
                   id={id}
@@ -165,7 +191,7 @@ export function Products() {
                     setOffset(0);
                   }}
                 >
-                  <option value="">Every classification</option>
+                  <option value="">All types</option>
                   {Object.entries(CLASS_LABEL).map(([value, label]) => (
                     <option key={value} value={value}>
                       {label}
@@ -176,7 +202,7 @@ export function Products() {
             </Field>
             <div style={{ alignSelf: 'end', paddingBottom: 'var(--space-2)' }}>
               <Checkbox
-                label="Include withdrawn products"
+                label="Show withdrawn"
                 checked={includeInactive}
                 onChange={(value) => {
                   setIncludeInactive(value);
@@ -223,7 +249,7 @@ export function Products() {
                   <tr>
                     <th style={{ width: '14%' }}>SKU</th>
                     <th>Name</th>
-                    <th style={{ width: '14%' }}>Classification</th>
+                    <th style={{ width: '14%' }}>Type</th>
                     <th style={{ width: '12%' }}>Category</th>
                     <th style={{ width: '8%' }}>Unit</th>
                     <th style={{ width: '10%' }}>Tracking</th>
@@ -270,12 +296,7 @@ export function Products() {
             </div>
           ) : (
             <EmptyState
-              title={term ? 'No product matches' : 'The catalogue is empty'}
-              detail={
-                term
-                  ? 'Adjust the search, or clear it to see the whole catalogue.'
-                  : 'Add a product, or import a catalogue under Settings.'
-              }
+              title={term ? 'No matches' : 'No products yet'}
               action={
                 can('product.manage') && !term ? (
                   <Button tone="primary" onClick={() => setCreating(true)}>
@@ -291,7 +312,16 @@ export function Products() {
           <ProductDialog
             units={units.data ?? []}
             categories={categories.data ?? []}
-            onClose={() => setCreating(false)}
+            initialName={detour?.record.name}
+            initialClass={detour?.record.preset.item_class as Product['item_class'] | undefined}
+            onClose={() => {
+              setCreating(false);
+              detour?.back();
+            }}
+            onSaved={(product) => {
+              setCreating(false);
+              if (detour) detour.finish({ id: product.id, name: product.name });
+            }}
           />
         ) : null}
 
@@ -300,7 +330,14 @@ export function Products() {
             product={selected}
             units={units.data ?? []}
             categories={categories.data ?? []}
-            onClose={() => setSelected(null)}
+            initialView={recordView}
+            linking={linking}
+            onLinked={() => setLinking(null)}
+            onClose={() => {
+              setSelected(null);
+              setLinking(null);
+              setRecordView(undefined);
+            }}
             onAddStock={(product) => {
               setSelected(null);
               navigate(`/inventory?record=${encodeURIComponent(product.sku)}`);
@@ -317,21 +354,43 @@ export function Products() {
 function ProductDialog({
   units,
   categories,
+  initialName,
+  initialClass,
   onClose,
+  onSaved,
 }: {
   units: Unit[];
   categories: Category[];
+  initialName?: string;
+  initialClass?: Product['item_class'];
   onClose: () => void;
+  onSaved?: (product: Product) => void;
 }) {
   const client = useQueryClient();
   const toast = useToast();
   const each = units.find((unit) => unit.code === 'ea') ?? units[0];
 
-  const [sku, setSku] = useState('');
-  const [name, setName] = useState('');
-  const [itemClass, setItemClass] = useState<Product['item_class']>('stocked');
-  const [stockUnit, setStockUnit] = useState(each?.id ?? '');
+  const [name, setName] = useState(initialName ?? '');
   const [categoryId, setCategoryId] = useState('');
+  /*
+   * The SKU is the next one from the business's series, built from the name, until it
+   * is typed over. Nothing is taken until the product is saved, so the service hands
+   * out the SKU itself and the one shown here is only what it would be now.
+   */
+  const [typedSku, setTypedSku] = useState<string | null>(null);
+  const automatic = typedSku === null;
+  const settledName = useSettled(name.trim());
+  const nextSku = useQuery({
+    queryKey: ['products', 'next-sku', settledName, categoryId],
+    queryFn: () => api.catalogue.nextSku(settledName, categoryId),
+    enabled: automatic && settledName.length > 0,
+    placeholderData: (previous) => previous,
+  });
+  const sku = automatic ? (name.trim() ? (nextSku.data?.sku ?? '') : '') : typedSku;
+  const [itemClass, setItemClass] = useState<Product['item_class']>(initialClass ?? 'stocked');
+  /* The units may still be loading when the form opens: fall back to the default once they arrive. */
+  const [chosenUnit, setStockUnit] = useState('');
+  const stockUnit = chosenUnit || each?.id || '';
   const [manufacturer, setManufacturer] = useState('');
   const [modelCode, setModelCode] = useState('');
   const [description, setDescription] = useState('');
@@ -347,7 +406,7 @@ function ProductDialog({
   const create = useMutation({
     mutationFn: () =>
       api.catalogue.create({
-        sku,
+        sku: automatic ? null : typedSku,
         name,
         item_class: itemClass,
         stock_unit_id: stockUnit,
@@ -360,19 +419,22 @@ function ProductDialog({
         requires_expiry: holdsStock && requiresExpiry,
         barcodes: barcode ? [{ value: barcode, kind: barcodeKind }] : [],
       }),
-    onSuccess: () => {
+    onSuccess: (product) => {
       void client.invalidateQueries({ queryKey: ['products'] });
-      toast.show('success', 'Product added.');
-      onClose();
+      toast.show('success', `${product.name} added as ${product.sku}.`);
+      if (onSaved) onSaved(product);
+      else onClose();
     },
     onError: setError,
   });
 
-  const ready = sku.trim().length >= 3 && name.trim().length > 0 && Boolean(stockUnit);
+  const folded = Boolean(fieldError(error, 'barcode'));
+  const ready =
+    (automatic || sku.trim().length >= 3) && name.trim().length > 0 && Boolean(stockUnit);
 
   return (
     <Dialog
-      title="Add product"
+      title="New product"
       size="lg"
       onClose={onClose}
       footer={
@@ -395,32 +457,61 @@ function ProductDialog({
         {error ? <Alert tone="error">{describe(error).message}</Alert> : null}
 
         <div className="form-grid form-grid--two">
-          <Field
-            label="SKU"
-            required
-            hint="Three to forty characters. Identifies the product on import."
-            error={fieldError(error, 'sku')}
-          >
-            {(id, describedBy) => (
+          <Field label="Name" required full error={fieldError(error, 'name')}>
+            {(id) => (
               <TextInput
                 id={id}
-                aria-describedby={describedBy}
-                value={sku}
-                onChange={(event) => setSku(event.target.value.toUpperCase())}
-                spellCheck={false}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
                 autoFocus
               />
             )}
           </Field>
-
-          <Field label="Name" required error={fieldError(error, 'name')}>
-            {(id) => (
-              <TextInput id={id} value={name} onChange={(event) => setName(event.target.value)} />
+          <Field
+            label="SKU"
+            required
+            hint="3 to 40 characters"
+            error={fieldError(error, 'sku')}
+          >
+            {(id, describedBy) => (
+              <div className="input-group">
+                <TextInput
+                  id={id}
+                  aria-describedby={describedBy}
+                  value={sku}
+                  onChange={(event) => setTypedSku(event.target.value.toUpperCase())}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                {automatic ? (
+                  <span className="input-group__affix input-group__affix--trailing">
+                    Automatic
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="input-group__affix input-group__affix--trailing input-group__affix--action"
+                    onClick={() => setTypedSku(null)}
+                  >
+                    Use automatic
+                  </button>
+                )}
+              </div>
             )}
           </Field>
-
+          <Field label="List price" optional>
+            {(id) => (
+              <TextInput
+                id={id}
+                numeric
+                value={listPrice}
+                onChange={(event) => setListPrice(event.target.value)}
+                placeholder="0.00"
+              />
+            )}
+          </Field>
           <Field
-            label="Classification"
+            label="Type"
             required
             hint={CLASS_HINT[itemClass]}
             error={fieldError(error, 'item_class')}
@@ -442,12 +533,10 @@ function ProductDialog({
               </Select>
             )}
           </Field>
-
-          <Field label="Stock unit" required hint="The unit stock is held and valued in.">
-            {(id, describedBy) => (
+          <Field label="Unit" required>
+            {(id) => (
               <Select
                 id={id}
-                aria-describedby={describedBy}
                 value={stockUnit}
                 onChange={(event) => setStockUnit(event.target.value)}
               >
@@ -459,129 +548,77 @@ function ProductDialog({
               </Select>
             )}
           </Field>
-
-          <Field label="Category" optional>
-            {(id) => (
-              <Select
-                id={id}
-                value={categoryId}
-                onChange={(event) => setCategoryId(event.target.value)}
-              >
-                <option value="">Uncategorised</option>
-                {categories.map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {'— '.repeat(category.depth)}
-                    {category.name}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </Field>
-
-          <Field label="Indicative price" optional hint="The quotation engine computes the actual one.">
-            {(id, describedBy) => (
-              <TextInput
-                id={id}
-                aria-describedby={describedBy}
-                numeric
-                value={listPrice}
-                onChange={(event) => setListPrice(event.target.value)}
-                placeholder="0.00"
-              />
-            )}
-          </Field>
-
-          <Field label="Manufacturer" optional>
-            {(id) => (
-              <TextInput
-                id={id}
-                value={manufacturer}
-                onChange={(event) => setManufacturer(event.target.value)}
-              />
-            )}
-          </Field>
-
-          <Field label="Model" optional>
-            {(id) => (
-              <TextInput
-                id={id}
-                value={modelCode}
-                onChange={(event) => setModelCode(event.target.value)}
-              />
-            )}
-          </Field>
-
-          <Field label="Description" optional full>
-            {(id) => (
-              <TextArea
-                id={id}
-                rows={2}
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-              />
-            )}
-          </Field>
         </div>
 
-        <fieldset className="fieldset">
-          <legend className="fieldset__legend">Barcode</legend>
-          <div className="form-grid form-grid--two">
-            <Field
-              label="Barcode"
-              optional
-              hint="Checked against its symbology before it is accepted."
-              error={fieldError(error, 'barcode')}
-            >
-              {(id, describedBy) => (
-                <TextInput
-                  id={id}
-                  aria-describedby={describedBy}
-                  numeric
-                  value={barcode}
-                  onChange={(event) => setBarcode(event.target.value)}
-                  spellCheck={false}
-                />
-              )}
-            </Field>
-            <Field label="Symbology">
-              {(id) => (
-                <Select
-                  id={id}
-                  value={barcodeKind}
-                  onChange={(event) => setBarcodeKind(event.target.value)}
-                >
-                  {[
-                    ['ean_13', 'EAN-13'],
-                    ['ean_8', 'EAN-8'],
-                    ['upc_a', 'UPC-A'],
-                    ['itf_14', 'ITF-14'],
-                    ['code_128', 'CODE-128'],
-                    ['code_39', 'CODE-39'],
-                    ['internal', 'Internal'],
-                  ].map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
-          </div>
-        </fieldset>
-
-        {holdsStock ? (
-          <fieldset className="fieldset">
-            <legend className="fieldset__legend">Stock handling</legend>
+        <Disclosure summary="More details" open={folded || undefined}>
+          <div className="stack gap-4">
             <div className="form-grid form-grid--two">
-              <Field label="Tracking" hint="Batch or serial identification of individual units.">
-                {(id, describedBy) => (
+              <Field label="Category" optional>
+                {(id) => (
                   <Select
                     id={id}
-                    aria-describedby={describedBy}
-                    value={tracking}
-                    onChange={(event) => setTracking(event.target.value)}
+                    value={categoryId}
+                    onChange={(event) => setCategoryId(event.target.value)}
                   >
-                    {Object.entries(TRACKING_LABEL).map(([value, label]) => (
+                    <option value="">Uncategorised</option>
+                    {categories.map((category) => (
+                      <option key={category.id} value={category.id}>
+                        {'— '.repeat(category.depth)}
+                        {category.name}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </Field>
+              <Field label="Manufacturer" optional>
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    value={manufacturer}
+                    onChange={(event) => setManufacturer(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label="Model" optional>
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    value={modelCode}
+                    onChange={(event) => setModelCode(event.target.value)}
+                  />
+                )}
+              </Field>
+              <Field
+                label="Barcode"
+                optional
+                error={fieldError(error, 'barcode')}
+              >
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    numeric
+                    value={barcode}
+                    onChange={(event) => setBarcode(event.target.value)}
+                    spellCheck={false}
+                  />
+                )}
+              </Field>
+              <Field label="Barcode type">
+                {(id) => (
+                  <Select
+                    id={id}
+                    value={barcodeKind}
+                    onChange={(event) => setBarcodeKind(event.target.value)}
+                  >
+                    {[
+                      ['ean_13', 'EAN-13'],
+                      ['ean_8', 'EAN-8'],
+                      ['upc_a', 'UPC-A'],
+                      ['itf_14', 'ITF-14'],
+                      ['code_128', 'CODE-128'],
+                      ['code_39', 'CODE-39'],
+                      ['internal', 'Internal'],
+                    ].map(([value, label]) => (
                       <option key={value} value={value}>
                         {label}
                       </option>
@@ -589,20 +626,49 @@ function ProductDialog({
                   </Select>
                 )}
               </Field>
-              <div style={{ alignSelf: 'end', paddingBottom: 'var(--space-2)' }}>
-                <Checkbox
-                  label="Requires an expiry date"
-                  checked={requiresExpiry}
-                  onChange={setRequiresExpiry}
-                />
-              </div>
+              <Field label="Description" optional full>
+                {(id) => (
+                  <TextArea
+                    id={id}
+                    rows={2}
+                    value={description}
+                    onChange={(event) => setDescription(event.target.value)}
+                  />
+                )}
+              </Field>
             </div>
-          </fieldset>
-        ) : (
-          <Alert tone="info" title={`${CLASS_LABEL[itemClass]} items hold no stock`}>
-            {CLASS_HINT[itemClass]} Tracking and expiry do not apply.
-          </Alert>
-        )}
+            {holdsStock ? (
+              <fieldset className="fieldset">
+                <legend className="fieldset__legend">Stock handling</legend>
+                <div className="form-grid form-grid--two">
+                  <Field label="Tracking" hint="Batch or serial numbers">
+                    {(id, describedBy) => (
+                      <Select
+                        id={id}
+                        aria-describedby={describedBy}
+                        value={tracking}
+                        onChange={(event) => setTracking(event.target.value)}
+                      >
+                        {Object.entries(TRACKING_LABEL).map(([value, label]) => (
+                          <option key={value} value={value}>
+                            {label}
+                          </option>
+                        ))}
+                      </Select>
+                    )}
+                  </Field>
+                  <div style={{ alignSelf: 'end', paddingBottom: 'var(--space-2)' }}>
+                    <Checkbox
+                      label="Has an expiry date"
+                      checked={requiresExpiry}
+                      onChange={setRequiresExpiry}
+                    />
+                  </div>
+                </div>
+              </fieldset>
+            ) : null}
+          </div>
+        </Disclosure>
       </div>
     </Dialog>
   );

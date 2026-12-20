@@ -31,7 +31,6 @@ import {
   useToast,
 } from '@/components/primitives';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
-import { usePaper } from '@/components/paper';
 import { describe } from '@/lib/errors';
 import { bytes, dateTime } from '@/lib/format';
 import { Designer } from '@/modules/designer/Designer';
@@ -42,25 +41,25 @@ import { useView } from '@/lib/view';
 type View = 'templates' | 'designer' | 'issued';
 
 /**
- * Fetches a PDF with the session header and shows it in the viewer.
+ * Opens a PDF in a new tab, fetched with the session header rather than linked.
  *
- * A link cannot carry the header, and the token has no business in a URL, so the
- * bytes are fetched like any other request. The viewer holds them and lets them go
- * when it closes: one left behind keeps the whole document in memory for as long as
- * the page lives.
+ * A link cannot carry the header, and the token has no business in a URL. The blob
+ * is revoked afterwards: one left behind keeps the whole document in memory for as
+ * long as the tab lives.
  */
-function useOpenDocument(): (fetcher: () => Promise<string>, name: string) => Promise<void> {
+function useOpenDocument(): (fetcher: () => Promise<string>) => Promise<void> {
   const toast = useToast();
-  const paper = usePaper();
   return useCallback(
-    async (fetcher: () => Promise<string>, name: string) => {
+    async (fetcher: () => Promise<string>) => {
       try {
-        paper({ url: await fetcher(), name });
+        const url = await fetcher();
+        window.open(url, '_blank', 'noreferrer');
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       } catch (error) {
         toast.show('error', describe(error).message);
       }
     },
-    [paper, toast],
+    [toast],
   );
 }
 
@@ -129,16 +128,7 @@ export function Documents() {
         ]}
       />
       <WorkSurface>
-        <PageHeading
-          title="Documents"
-          detail={
-            view === 'templates'
-              ? 'Every document the business issues, and the layout each is rendered through.'
-              : view === 'designer'
-                ? 'Compose what a document shows, and in what order. Changes apply when you publish.'
-                : 'Documents already issued, kept as the bytes that were sent.'
-          }
-        />
+        <PageHeading title="Documents" />
         {tabs.length > 1 ? <Tabs items={tabs} active={view} onChange={setView} /> : null}
         {view === 'templates' ? <Templates /> : null}
         {view === 'designer' ? <Designer /> : null}
@@ -159,7 +149,6 @@ function Templates() {
     <div className="stack gap-5">
       <Card
         title={`${(types.data ?? []).length} document types`}
-        subtitle="Each carries one published template. Amending publishes the next version."
         flush
       >
         {types.isPending ? (
@@ -195,12 +184,7 @@ function Templates() {
                       <Button
                         tone="plain"
                         size="compact"
-                        onClick={() =>
-                          void openDocument(
-                            () => api.documents.preview(item.id),
-                            `${item.name} (specimen)`,
-                          )
-                        }
+                        onClick={() => void openDocument(() => api.documents.preview(item.id))}
                       >
                         Preview
                       </Button>
@@ -283,12 +267,7 @@ function LayoutPanel({ type, onClose }: { type: DocumentType; onClose: () => voi
           <Button
             tone="secondary"
             size="compact"
-            onClick={() =>
-              void openDocument(
-                () => api.documents.preview(type.id),
-                `${type.name} (specimen)`,
-              )
-            }
+            onClick={() => void openDocument(() => api.documents.preview(type.id))}
           >
             Preview
           </Button>
@@ -457,12 +436,7 @@ function ThermalPreview({ type }: { type: DocumentType }) {
               key={roll}
               tone="plain"
               size="compact"
-              onClick={() =>
-                void openDocument(
-                  () => api.documents.preview(type.id, roll),
-                  `${type.name} (${stockLabel(roll)} specimen)`,
-                )
-              }
+              onClick={() => void openDocument(() => api.documents.preview(type.id, roll))}
             >
               {stockLabel(roll)} PDF
             </Button>
@@ -498,8 +472,7 @@ function Issued() {
     return (
       <Card>
         <EmptyState
-          title="Nothing has been issued yet."
-          detail="A document appears here the moment it is issued, with the bytes that were sent and a hash of them."
+          title="Nothing issued yet"
         />
       </Card>
     );
@@ -539,9 +512,7 @@ function Issued() {
                     <Button
                       tone="plain"
                       size="compact"
-                      onClick={() =>
-                        void openDocument(() => api.documents.file(item.id), item.number)
-                      }
+                      onClick={() => void openDocument(() => api.documents.file(item.id))}
                     >
                       Reprint
                     </Button>

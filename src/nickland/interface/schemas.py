@@ -25,6 +25,51 @@ class Reply(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+# -- businesses --------------------------------------------------------------------------
+
+
+class ListedBusinessReply(Reply):
+    key: str
+    name: str | None
+    """None until the business has been set up."""
+    setup_required: bool
+    available: bool = True
+    """False when the business's database cannot be reached or is behind this version."""
+    accent: str | None = None
+    text_on_accent: str | None = None
+
+
+class BusinessListReply(Reply):
+    businesses: list[ListedBusinessReply]
+    can_add: bool
+
+
+class BusinessAddedReply(Reply):
+    key: str
+
+
+class DeleteBusinessContract(Contract):
+    password: str = Field(min_length=1, max_length=1024)
+    confirm_name: str = Field(min_length=1, max_length=200)
+    """The business's name, typed out."""
+
+
+class BusinessDeletedReply(Reply):
+    backup: str
+    """The final backup's file, in the installation's deleted-businesses folder."""
+
+
+class DeletedBusinessReply(Reply):
+    file: str
+    name: str
+    deleted_at: datetime | None
+    deleted_by: str | None
+
+
+class RestoreBusinessContract(Contract):
+    file: str = Field(min_length=1, max_length=255)
+
+
 # -- setup -----------------------------------------------------------------------------
 
 
@@ -207,6 +252,61 @@ class BusinessReply(Reply):
     locale: str
     financial_year_start_month: int
     setup_completed_at: datetime | None
+
+
+class PaymentAccountContract(Contract):
+    kind: str = Field(default="bank", max_length=16)
+    provider: str = Field(min_length=1, max_length=120)
+    account_name: str | None = Field(default=None, max_length=160)
+    account_number: str | None = Field(default=None, max_length=60)
+    branch: str | None = Field(default=None, max_length=120)
+    swift: str | None = Field(default=None, max_length=20)
+    currency_code: str | None = Field(default=None, max_length=3)
+    note: str | None = Field(default=None, max_length=300)
+    print_by_default: bool = True
+
+
+class AmendPaymentAccountContract(Contract):
+    kind: str | None = Field(default=None, max_length=16)
+    provider: str | None = Field(default=None, min_length=1, max_length=120)
+    account_name: str | None = Field(default=None, max_length=160)
+    account_number: str | None = Field(default=None, max_length=60)
+    branch: str | None = Field(default=None, max_length=120)
+    swift: str | None = Field(default=None, max_length=20)
+    currency_code: str | None = Field(default=None, max_length=3)
+    note: str | None = Field(default=None, max_length=300)
+    print_by_default: bool | None = None
+    position: int | None = None
+    is_active: bool | None = None
+
+
+class PaymentAccountReply(Reply):
+    id: uuid.UUID
+    kind: str
+    provider: str
+    account_name: str | None
+    account_number: str | None
+    branch: str | None
+    swift: str | None
+    currency_code: str | None
+    note: str | None
+    print_by_default: bool
+    position: int
+    is_active: bool
+
+
+class ExtraPaymentContract(Contract):
+    """A payment detail printed on one document only."""
+
+    label: str = Field(max_length=120)
+    value: str = Field(max_length=300)
+
+
+class PaymentChoiceContract(Contract):
+    """Which payment details one document prints. Left out, the defaults."""
+
+    payment_account_ids: list[uuid.UUID] | None = None
+    extra_payment_details: list[ExtraPaymentContract] = Field(default_factory=list)
 
 
 class AmendBusinessContract(Contract):

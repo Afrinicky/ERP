@@ -122,7 +122,6 @@ export function Outline({
   return (
     <Card
       title="Outline"
-      subtitle="Sections in the order they print."
       actions={
         <div className="row gap-2">
           <Select

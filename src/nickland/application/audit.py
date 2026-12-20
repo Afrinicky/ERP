@@ -43,6 +43,9 @@ class AuditAction(StrEnum):
     # Configuration
     BUSINESS_CREATED = "business_created"
     BUSINESS_AMENDED = "business_amended"
+    BUSINESS_DELETED = "business_deleted"
+    BUSINESS_DELETION_FAILED = "business_deletion_failed"
+    BUSINESS_RESTORED = "business_restored"
     BRANCH_CREATED = "branch_created"
     BRANCH_AMENDED = "branch_amended"
     WAREHOUSE_CREATED = "warehouse_created"

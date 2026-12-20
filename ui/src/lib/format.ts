@@ -102,8 +102,15 @@ export function initials(fullName: string): string {
 }
 
 /** Convert a machine code to a readable label: `sales_person` to `Sales person`. */
+const ACRONYMS = new Set(['pos', 'vat', 'sku', 'grn', 'po', 'id', 'ar', 'ap', 'csv', 'pdf']);
+
 export function humanise(code: string): string {
-  const text = code.replace(/[_.-]/g, ' ').trim();
+  const text = code
+    .replace(/[_.-]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .map((word) => (ACRONYMS.has(word.toLowerCase()) ? word.toUpperCase() : word))
+    .join(' ');
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
