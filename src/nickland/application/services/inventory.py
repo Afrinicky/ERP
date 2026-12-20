@@ -904,6 +904,7 @@ class InventoryService:
             warehouse_fk=warehouse_id,
             batch_fk=batch_id,
             sales_order_line_fk=sales_line.id if sales_line else None,
+            operation_id=operation.id,
             quantity=quantity,
             state=ReservationState.ACTIVE.value,
             reserved_by_id=operation.actor.user_id,

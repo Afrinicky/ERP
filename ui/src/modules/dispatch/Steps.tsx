@@ -4,9 +4,10 @@
  */
 
 import { useRef, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
+import { showDocument } from "@/lib/paper";
 import type { DeliveryOutcomeInput, DispatchModeName, Shipment } from "@/api/types";
 import {
   Alert,
@@ -41,22 +42,47 @@ export function DispatchDetailsDialog({
   shipment,
   onClose,
   onDone,
+  amend = false,
 }: {
   shipment: Shipment;
   onClose: () => void;
   onDone: (next: Shipment) => void;
+  /** Correct the details of a shipment as it stands; its documents are printed again. */
+  amend?: boolean;
 }) {
   const toast = useToast();
   const { can } = useSession();
-  const [mode, setMode] = useState<DispatchModeName>("own_vehicle");
-  const [carrier, setCarrier] = useState("");
-  const [driver, setDriver] = useState("");
-  const [vehicle, setVehicle] = useState("");
+  const [mode, setMode] = useState<DispatchModeName>(amend ? shipment.mode : "own_vehicle");
+  const [carrier, setCarrier] = useState(amend ? (shipment.carrier ?? "") : "");
+  const [driver, setDriver] = useState(amend ? (shipment.driver ?? "") : "");
+  const [vehicle, setVehicle] = useState(amend ? (shipment.vehicle ?? "") : "");
   const [destination, setDestination] = useState(
     shipment.destination ?? shipment.customer_address ?? "",
   );
-  const [tracking, setTracking] = useState("");
+  const [tracking, setTracking] = useState(amend ? (shipment.tracking_reference ?? "") : "");
   const [packages, setPackages] = useState(String(shipment.package_count || 1));
+  const [notes, setNotes] = useState(shipment.notes ?? "");
+  const queries = useQueryClient();
+  const correct = useMutation({
+    mutationFn: () =>
+      api.dispatch.amend(shipment.id, {
+        mode,
+        package_count: Number(packages),
+        carrier: carrier || null,
+        driver: driver || null,
+        vehicle: vehicle || null,
+        destination: destination || null,
+        tracking_reference: tracking || null,
+        notes: notes || null,
+      }),
+    onSuccess: (next) => {
+      void queries.invalidateQueries({ queryKey: ["dispatch"] });
+      void queries.invalidateQueries({ queryKey: ["documents"] });
+      onDone(next);
+      toast.show("success", `${next.number} saved.`);
+      onClose();
+    },
+  });
   const [override, setOverride] = useState("");
   const [expired, setExpired] = useState(false);
   const payment = usePaymentChoice();
@@ -79,10 +105,7 @@ export function DispatchDetailsDialog({
       const waybill = await api.dispatch.issueDocument(shipment.id, "waybill", choice);
       await api.documents
         .file(waybill.id)
-        .then((url) => {
-          window.open(url, "_blank", "noreferrer");
-          window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-        })
+        .then((url) => showDocument(url, waybill.number))
         .catch((error: unknown) => toast.show("error", describe(error).message));
       return api.dispatch.shipment(next.id);
     },
@@ -100,8 +123,9 @@ export function DispatchDetailsDialog({
   });
 
   const named = mode === "carrier" || mode === "courier";
+  const failure = amend ? correct.error : send.error;
   const ready =
-    Number(packages) >= 1 &&
+    Number(packages) >= (amend && !shipment.dispatched_on ? 0 : 1) &&
     (!named || carrier.trim()) &&
     (mode !== "own_vehicle" || (driver.trim() && vehicle.trim())) &&
     (mode === "collection" || destination.trim()) &&
@@ -109,27 +133,38 @@ export function DispatchDetailsDialog({
 
   return (
     <Dialog
-      title={`Dispatch ${shipment.number}`}
+      title={amend ? `Edit ${shipment.number}` : `Dispatch ${shipment.number}`}
       onClose={onClose}
       footer={
         <>
           <Button tone="plain" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            tone="primary"
-            size="counter"
-            onClick={() => send.mutate()}
-            busy={send.isPending || payment.saving}
-            disabled={!ready || payment.loading}
-          >
-            Dispatch and issue waybill
-          </Button>
+          {amend ? (
+            <Button
+              tone="primary"
+              onClick={() => correct.mutate()}
+              busy={correct.isPending}
+              disabled={!ready}
+            >
+              Save
+            </Button>
+          ) : (
+            <Button
+              tone="primary"
+              size="counter"
+              onClick={() => send.mutate()}
+              busy={send.isPending || payment.saving}
+              disabled={!ready || payment.loading}
+            >
+              Dispatch and issue waybill
+            </Button>
+          )}
         </>
       }
     >
       <div className="stack gap-5">
-        {send.isError ? <Alert tone="error" title={describe(send.error).message} /> : null}
+        {failure ? <Alert tone="error" title={describe(failure).message} /> : null}
         <RadioGroup legend="Carriage" value={mode} onChange={setMode} options={MODES} />
         <div className="form-grid">
           {named ? (
@@ -176,7 +211,14 @@ export function DispatchDetailsDialog({
             </>
           ) : null}
           <Field label="Packages">
-            {(id) => <Stepper id={id} min={1} value={packages} onChange={setPackages} />}
+            {(id) => (
+              <Stepper
+                id={id}
+                min={amend && !shipment.dispatched_on ? 0 : 1}
+                value={packages}
+                onChange={setPackages}
+              />
+            )}
           </Field>
           {named ? (
             <Field label="Tracking reference" optional>
@@ -219,8 +261,22 @@ export function DispatchDetailsDialog({
               />
             )
           ) : null}
+          {amend ? (
+            <Field label="Notes" optional full>
+              {(id) => (
+                <TextArea
+                  id={id}
+                  rows={2}
+                  value={notes}
+                  onChange={(event) => setNotes(event.target.value)}
+                />
+              )}
+            </Field>
+          ) : null}
         </div>
-        <Disclosure summary="Payment details on the waybill">{payment.fields}</Disclosure>
+        {amend ? null : (
+          <Disclosure summary="Payment details on the waybill">{payment.fields}</Disclosure>
+        )}
       </div>
     </Dialog>
   );

@@ -22,6 +22,7 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
   SectionHeader,
   Select,
   Skeleton,
@@ -29,9 +30,10 @@ import {
   Tabs,
   TextArea,
   TextInput,
-  useToast,
   type Tone,
+  useToast,
 } from '@/components/primitives';
+import { usePurge } from "@/components/purge";
 import { describe, fieldError } from '@/lib/errors';
 import { useDetour } from '@/lib/detour';
 import { editable, money, quantity } from '@/lib/format';
@@ -195,6 +197,7 @@ function Details({
   const toast = useToast();
   const [editing, setEditing] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
+  const purge = usePurge();
 
   const attributes = useQuery({ queryKey: ['attributes'], queryFn: api.catalogue.attributes });
   const unitName = (id: string | null) =>
@@ -227,25 +230,24 @@ function Details({
 
   return (
     <div className="stack gap-5">
-      {canManage ? (
+      {canManage || purge.item('product', product.id) ? (
         <div className="row gap-2 row--end">
-          <Button tone="secondary" size="compact" onClick={() => setEditing(true)}>
-            Edit this product
-          </Button>
-          {product.is_active ? (
-            <Button tone="plain" size="compact" onClick={() => setWithdrawing(true)}>
-              Withdraw
+          {canManage ? (
+            <Button tone="secondary" size="compact" onClick={() => setEditing(true)}>
+              Edit this product
             </Button>
-          ) : (
-            <Button
-              tone="plain"
-              size="compact"
-              busy={standing.isPending}
-              onClick={() => standing.mutate(true)}
-            >
-              Restore
-            </Button>
-          )}
+          ) : null}
+          <RowMenu
+            label={`More for ${product.sku}`}
+            items={[
+              canManage
+                ? product.is_active
+                  ? { label: 'Withdraw', onSelect: () => setWithdrawing(true) }
+                  : { label: 'Restore', onSelect: () => standing.mutate(true) }
+                : null,
+              purge.item('product', product.id, onClose),
+            ]}
+          />
         </div>
       ) : null}
 
@@ -296,6 +298,8 @@ function Details({
           </dl>
         </div>
       ) : null}
+
+      {purge.dialog}
 
       {withdrawing ? (
         <ConfirmDialog

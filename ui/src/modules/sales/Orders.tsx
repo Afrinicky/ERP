@@ -20,16 +20,20 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
   TextArea,
+  TextInput,
   useToast,
 } from "@/components/primitives";
+import { LinesEditor, type AmendLine } from "@/components/amend";
 import { describe } from "@/lib/errors";
-import { date as formatDate, humanise, money, quantity } from "@/lib/format";
+import { date as formatDate, humanise, money, quantity, editable } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
 import { RecordLink, RecordLinks, Related, RequestLink } from "@/components/links";
+import { usePurge } from "@/components/purge";
 
 import { OrderSteps } from "./OrderSteps";
 
@@ -92,6 +96,8 @@ export function Orders({
   const [show, setShow] = useState<Show>("");
   const [openId, setOpenId] = useState<string | null>(focusId ?? null);
   const [cancelling, setCancelling] = useState<SalesOrder | null>(null);
+  const [editing, setEditing] = useState<SalesOrder | null>(null);
+  const purge = usePurge();
 
   const orders = useQuery({
     queryKey: ["sales", "orders"],
@@ -188,6 +194,17 @@ export function Orders({
                       >
                         {item.id === openId ? "Close" : "Open"}
                       </Button>
+                      <RowMenu
+                        label={`More for ${item.number}`}
+                        items={[
+                          canManage &&
+                            item.state !== "cancelled" && {
+                              label: "Edit",
+                              onSelect: () => setEditing(item),
+                            },
+                          purge.item("sales-order", item.id, () => setOpenId(null)),
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -200,7 +217,137 @@ export function Orders({
       {cancelling ? (
         <CancelDialog order={cancelling} onClose={() => setCancelling(null)} />
       ) : null}
+      {editing ? <EditOrderDialog orderId={editing.id} onClose={() => setEditing(null)} /> : null}
+      {purge.dialog}
     </div>
+  );
+}
+
+function EditOrderDialog({ orderId, onClose }: { orderId: string; onClose: () => void }) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const currency = useCurrency();
+  const order = useQuery({
+    queryKey: ["sales", "orders", "one", orderId],
+    queryFn: () => api.orders.read(orderId),
+  });
+  const [form, setForm] = useState<{
+    lines: AmendLine[];
+    customer_reference: string;
+    required_by: string;
+    notes: string;
+  } | null>(null);
+  useEffect(() => {
+    const loaded = order.data;
+    if (!loaded || form) return;
+    setForm({
+      lines: loaded.lines.map((line) => ({
+        line_id: line.id,
+        product_id: line.product_fk,
+        description: line.description,
+        quantity: editable(line.quantity_ordered),
+        price: editable(line.unit_price),
+        floor: Math.max(Number(line.quantity_procured), Number(line.quantity_received)),
+      })),
+      customer_reference: loaded.customer_reference ?? "",
+      required_by: loaded.required_by ?? "",
+      notes: loaded.notes ?? "",
+    });
+  }, [order.data, form]);
+
+  const save = useMutation({
+    mutationFn: () => {
+      const before = new Map(order.data!.lines.map((line) => [line.id, line]));
+      return api.orders.amend(orderId, {
+        customer_reference: form!.customer_reference || null,
+        required_by: form!.required_by || null,
+        notes: form!.notes || null,
+        lines: form!.lines
+          .filter((line) => line.description.trim())
+          .map((line) => ({
+            line_id: line.line_id,
+            product_id: line.product_id,
+            description: line.description,
+            quantity: line.quantity,
+            unit_price: line.price,
+            specification: line.line_id ? (before.get(line.line_id)?.specification ?? null) : null,
+          })),
+      });
+    },
+    onSuccess: (updated) => {
+      toast.show("success", `${updated.number} saved.`);
+      void client.invalidateQueries({ queryKey: ["sales"] });
+      void client.invalidateQueries({ queryKey: ["receivables"] });
+      onClose();
+    },
+  });
+
+  return (
+    <Dialog
+      size="lg"
+      title={`Edit ${order.data?.number ?? "order"}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button tone="plain" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            tone="primary"
+            onClick={() => save.mutate()}
+            busy={save.isPending}
+            disabled={!form || !form.lines.some((line) => line.description.trim())}
+          >
+            Save
+          </Button>
+        </>
+      }
+    >
+      {!form ? (
+        <Skeleton rows={4} />
+      ) : (
+        <div className="stack gap-4">
+          {save.isError ? <Alert tone="error" title={describe(save.error).message} /> : null}
+          <LinesEditor
+            lines={form.lines}
+            onChange={(lines) => setForm({ ...form, lines })}
+            priceLabel="Unit price"
+            currency={currency}
+          />
+          <div className="form-grid">
+            <Field label="Customer reference" optional>
+              {(id) => (
+                <TextInput
+                  id={id}
+                  value={form.customer_reference}
+                  onChange={(event) => setForm({ ...form, customer_reference: event.target.value })}
+                />
+              )}
+            </Field>
+            <Field label="Required by" optional>
+              {(id) => (
+                <TextInput
+                  id={id}
+                  type="date"
+                  value={form.required_by}
+                  onChange={(event) => setForm({ ...form, required_by: event.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+          <Field label="Notes" optional>
+            {(id) => (
+              <TextArea
+                id={id}
+                rows={2}
+                value={form.notes}
+                onChange={(event) => setForm({ ...form, notes: event.target.value })}
+              />
+            )}
+          </Field>
+        </div>
+      )}
+    </Dialog>
   );
 }
 

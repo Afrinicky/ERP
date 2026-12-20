@@ -21,12 +21,14 @@ import {
   Field,
   Keypad,
   RadioGroup,
+  RowMenu,
   Skeleton,
   StatusChip,
   TextInput,
   TotalDisplay,
   useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, money } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
@@ -50,6 +52,7 @@ const BUCKET_TONE: Record<PayableRow["bucket"], "neutral" | "info" | "warning" |
 export function Payables({ canPay }: { canPay: boolean }) {
   const currency = useCurrency();
   const [paying, setPaying] = useState<{ supplierId: string; name: string } | null>(null);
+  const purge = usePurge();
 
   const register = useQuery({
     queryKey: ["purchases", "payables"],
@@ -199,6 +202,7 @@ export function Payables({ canPay }: { canPay: boolean }) {
                   <th style={{ width: "13%" }} className="numeric">
                     Amount
                   </th>
+                  <th style={{ width: "4%" }} />
                 </tr>
               </thead>
               <tbody>
@@ -210,6 +214,12 @@ export function Payables({ canPay }: { canPay: boolean }) {
                     <td className="caption">{item.method.replace("_", " ")}</td>
                     <td className="caption">{item.reference ?? ""}</td>
                     <td className="numeric">{money(item.amount, currency)}</td>
+                    <td className="table__actions">
+                      <RowMenu
+                        label={`More for ${item.number ?? "payment"}`}
+                        items={[purge.item("supplier-payment", item.id)]}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -218,6 +228,7 @@ export function Payables({ canPay }: { canPay: boolean }) {
         )}
       </Card>
 
+      {purge.dialog}
       {paying ? (
         <PaymentDialog supplierId={paying.supplierId} name={paying.name} onClose={() => setPaying(null)} />
       ) : null}

@@ -7,12 +7,19 @@ is exposed to the network.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import os
+import re
 import secrets
 import socket
+import subprocess
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
@@ -43,17 +50,79 @@ def _hand_in_token(window: Any, token: str) -> None:
         logger.exception("Could not hand the window its token")
 
 
-class WindowBridge:
+#: What a document may be called once the window has had its say over the name.
+_SAFE_NAME = re.compile(r"[^A-Za-z0-9 ._-]+")
+
+#: What the window produces: documents, and the exports of reports and charts.
+_KINDS_OF_FILE = frozenset({".pdf", ".csv", ".xlsx", ".png", ".svg"})
+
+#: A document larger than this is not something the window produced.
+_LARGEST_DOCUMENT = 64 * 1024 * 1024
+
+
+def _open_with_the_system(path: Path) -> None:
+    """Open a file in whatever the operating system uses for it."""
+    if sys.platform == "win32":
+        os.startfile(path)  # type: ignore[attr-defined]
+        return
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    subprocess.Popen([opener, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+class DocumentBridge:
+    """A document the page inside an application window wants in front of the operator.
+
+    The window has no tab to open a PDF in, and a printer is reached through the
+    operating system, so the document is written to one folder of the host's choosing
+    and handed to the system's own viewer, where it can be read, printed and kept.
+    """
+
+    __slots__ = ("_folder", "_open")
+
+    def __init__(self, folder: Path, opener: Callable[[Path], None] | None = None) -> None:
+        self._folder = folder
+        self._open = opener or _open_with_the_system
+
+    def open_document(self, filename: str, content_base64: str) -> str:
+        """Write the document and open it. The name is the window's suggestion only:
+        it is stripped to a plain file name in the one folder, so nothing the page says
+        can write anywhere else."""
+        stem = _SAFE_NAME.sub(" ", Path(str(filename)).name).strip(" .") or "document"
+        if Path(stem).suffix.lower() not in _KINDS_OF_FILE:
+            stem = f"{stem}.pdf"
+        try:
+            content = base64.b64decode(str(content_base64), validate=True)
+        except (binascii.Error, ValueError) as problem:
+            raise ValueError("The document could not be read.") from problem
+        if not content or len(content) > _LARGEST_DOCUMENT:
+            raise ValueError("The document could not be read.")
+        self._folder.mkdir(parents=True, exist_ok=True)
+        path = self._folder / stem
+        path.write_bytes(content)
+        self._open(path)
+        logger.info("Wrote %s and handed it to the system viewer", path)
+        return str(path)
+
+
+class WindowBridge(DocumentBridge):
     """What the page inside an application window may ask of the host.
 
     pywebview exposes this object's public methods to the page as
-    ``window.pywebview.api``: the token, held privately, and a window of its own for
-    another business on this installation, so two businesses can be open side by side.
+    ``window.pywebview.api``: the token, held privately; a window of its own for
+    another business on this installation, so two businesses can be open side by side;
+    and a document to open in the system's viewer.
     """
 
     __slots__ = ("_opener", "_token")
 
-    def __init__(self, token: str, opener: Callable[[str, str], None] | None = None) -> None:
+    def __init__(
+        self,
+        token: str,
+        opener: Callable[[str, str], None] | None = None,
+        *,
+        folder: Path | None = None,
+    ) -> None:
+        super().__init__(folder or get_settings().data_directory / "documents")
         self._token = token
         self._opener = opener
 
@@ -222,6 +291,7 @@ def run_client(settings: Settings) -> int:
         min_size=MINIMUM_SIZE,
         text_select=True,
         confirm_close=True,
+        js_api=DocumentBridge(settings.data_directory / "documents"),
     )
     webview.start()
     return 0
@@ -287,7 +357,9 @@ def run() -> int:
             min_size=MINIMUM_SIZE,
             text_select=True,
             confirm_close=True,
-            js_api=WindowBridge(service.token, open_window),
+            js_api=WindowBridge(
+                service.token, open_window, folder=settings.data_directory / "documents"
+            ),
         )
         # The second route: once the window reports the page loaded, hand the token in
         # directly. The page takes whichever of the two arrives first and is waiting for

@@ -100,6 +100,28 @@ class SubstituteContract(Contract):
     reason: str = Field(min_length=1, max_length=300)
 
 
+class OrderLineAmendContract(Contract):
+    description: str = Field(min_length=1, max_length=300)
+    quantity: Decimal
+    unit_price: Decimal
+    line_id: uuid.UUID | None = None
+    product_id: uuid.UUID | None = None
+    specification: str | None = None
+    unit_id: uuid.UUID | None = None
+
+    @field_validator("quantity", "unit_price", mode="before")
+    @classmethod
+    def _no_float(cls, value: Any) -> Any:
+        return _refuse_float(value)
+
+
+class OrderAmendContract(Contract):
+    lines: list[OrderLineAmendContract] = Field(min_length=1)
+    customer_reference: str | None = Field(default=None, max_length=120)
+    required_by: date | None = None
+    notes: str | None = None
+
+
 class SalesOrderLineReply(Reply):
     id: uuid.UUID
     position: int
@@ -186,6 +208,7 @@ class PurchaseLineContract(Contract):
     unit_id: uuid.UUID | None = None
     expected_on: date | None = None
     notes: str | None = Field(default=None, max_length=300)
+    line_id: uuid.UUID | None = None
 
     @field_validator("quantity", "unit_cost", "discount_rate", mode="before")
     @classmethod

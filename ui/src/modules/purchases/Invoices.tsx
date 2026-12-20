@@ -16,6 +16,7 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
@@ -23,6 +24,7 @@ import {
   TextInput,
   useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
@@ -51,6 +53,7 @@ export function Invoices({
   const toast = useToast();
   const [state, setState] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
+  const purge = usePurge();
   const [recording, setRecording] = useState(false);
   const [deciding, setDeciding] = useState<MatchVariance | null>(null);
 
@@ -160,6 +163,10 @@ export function Invoices({
                       >
                         {item.id === openId ? "Close" : "Open"}
                       </Button>
+                      <RowMenu
+                        label={`More for ${item.supplier_reference}`}
+                        items={[purge.item("supplier-invoice", item.id, () => setOpenId(null))]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -174,6 +181,7 @@ export function Invoices({
       ) : null}
       {recording ? <RecordDialog onClose={() => setRecording(false)} /> : null}
       {deciding ? <DecideDialog variance={deciding} onClose={() => setDeciding(null)} /> : null}
+      {purge.dialog}
     </div>
   );
 }

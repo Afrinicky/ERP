@@ -7,6 +7,7 @@ local service behind them is the real one.
 
 from __future__ import annotations
 
+import base64
 import sys
 import types
 from collections.abc import Callable
@@ -170,3 +171,40 @@ class TestAWindowForAnotherBusiness:
 
 def test_a_bridge_without_a_window_opener_opens_nothing() -> None:
     assert WindowBridge("token").open_business("main", "Alpha") is False
+
+
+class TestDocuments:
+    """A document the window produced is written to one folder and opened by the system."""
+
+    def test_the_document_is_written_and_handed_over(self, tmp_path: Path) -> None:
+        opened: list[Path] = []
+        bridge = host.DocumentBridge(tmp_path / "documents", opened.append)
+        path = bridge.open_document("QTN-2026-0004.pdf", base64.b64encode(b"%PDF-1.7").decode())
+        assert opened == [Path(path)]
+        assert Path(path).read_bytes() == b"%PDF-1.7"
+        assert Path(path).parent == tmp_path / "documents"
+
+    def test_the_name_cannot_lead_out_of_the_folder(self, tmp_path: Path) -> None:
+        opened: list[Path] = []
+        bridge = host.DocumentBridge(tmp_path / "documents", opened.append)
+        path = Path(bridge.open_document("../../etc/pass:wd", base64.b64encode(b"x").decode()))
+        assert path.parent == tmp_path / "documents"
+        assert path.name == "pass wd.pdf"
+
+    def test_an_export_keeps_its_kind_and_anything_else_becomes_a_pdf(self, tmp_path: Path) -> None:
+        bridge = host.DocumentBridge(tmp_path / "documents", lambda path: None)
+        content = base64.b64encode(b"a,b").decode()
+        assert bridge.open_document("Sales 2026-12.csv", content).endswith("Sales 2026-12.csv")
+        assert bridge.open_document("run.exe", content).endswith("run.exe.pdf")
+
+    def test_what_is_not_a_document_is_refused(self, tmp_path: Path) -> None:
+        opened: list[Path] = []
+        bridge = host.DocumentBridge(tmp_path / "documents", opened.append)
+        with pytest.raises(ValueError):
+            bridge.open_document("a.pdf", "not base64!")
+        with pytest.raises(ValueError):
+            bridge.open_document("a.pdf", "")
+        assert opened == []
+
+    def test_every_window_can_open_a_document(self) -> None:
+        assert callable(WindowBridge("token").open_document)

@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, ServiceError } from "@/api/client";
+import { showDocument } from "@/lib/paper";
 import type { PosSale, PosSaleLine, PosTender, TenderMethodName } from "@/api/types";
 import {
   Alert,
@@ -1047,8 +1048,7 @@ function CompletedPanel({ sale, onNext }: { sale: PosSale; onNext: () => void })
     mutationFn: async () => {
       if (!sale.receipt_id) throw new Error("No receipt was issued for this sale.");
       const url = await api.documents.file(sale.receipt_id);
-      window.open(url, "_blank", "noreferrer");
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      await showDocument(url, sale.number ?? "receipt");
     },
     onError: (error) => toast.show("error", describe(error).message),
   });

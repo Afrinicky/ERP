@@ -147,6 +147,27 @@ def sku_initials(name: str) -> str:
     return (words[0][:2] if words else "").ljust(2, "X")
 
 
+def category_code(name: str) -> str:
+    """A short code for a category, taken from its name: ``Chemistry reagents`` → ``chr``.
+
+    One word gives its first three letters (``Consumables`` → ``con``); two give the
+    first two letters of the first and the initial of the second; three or more give
+    the initials of the first three (``Medical imaging equipment`` → ``mie``). Linking
+    words are passed over and accents dropped, as for a SKU. A name with too few letters
+    is made up with ``x``. The code is lowercase, as every machine code is.
+    """
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    found: list[str] = re.findall(r"[A-Z]+", plain.upper())
+    words = [word for word in found if word not in _LINKING_WORDS] or found
+    if len(words) >= 3:
+        code = "".join(word[0] for word in words[:3])
+    elif len(words) == 2:
+        code = words[0][:2] + words[1][0]
+    else:
+        code = words[0][:3] if words else ""
+    return code.ljust(3, "X").lower()
+
+
 def sku_category(code: str | None) -> str:
     """Two letters for an automatic SKU from a category code: ``medical_equipment`` → ``ME``.
 

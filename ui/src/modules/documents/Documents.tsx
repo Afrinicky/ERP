@@ -10,6 +10,7 @@ import { useCallback, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
+import { showDocument } from '@/lib/paper';
 import type {
   DocumentType,
   IssuedDocument,
@@ -17,12 +18,12 @@ import type {
   TemplateDefinition,
 } from '@/api/types';
 import {
-  Alert,
   Button,
   Card,
   Checkbox,
   EmptyState,
   Field,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
@@ -31,6 +32,7 @@ import {
   useToast,
 } from '@/components/primitives';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
+import { usePurge } from '@/components/purge';
 import { describe } from '@/lib/errors';
 import { bytes, dateTime } from '@/lib/format';
 import { Designer } from '@/modules/designer/Designer';
@@ -47,14 +49,12 @@ type View = 'templates' | 'designer' | 'issued';
  * is revoked afterwards: one left behind keeps the whole document in memory for as
  * long as the tab lives.
  */
-function useOpenDocument(): (fetcher: () => Promise<string>) => Promise<void> {
+function useOpenDocument(): (fetcher: () => Promise<string>, name?: string) => Promise<void> {
   const toast = useToast();
   return useCallback(
-    async (fetcher: () => Promise<string>) => {
+    async (fetcher: () => Promise<string>, name = 'document') => {
       try {
-        const url = await fetcher();
-        window.open(url, '_blank', 'noreferrer');
-        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        await showDocument(await fetcher(), name);
       } catch (error) {
         toast.show('error', describe(error).message);
       }
@@ -455,6 +455,7 @@ function ThermalPreview({ type }: { type: DocumentType }) {
 function Issued() {
   const [receipting, setReceipting] = useState<IssuedDocument | null>(null);
   const openDocument = useOpenDocument();
+  const purge = usePurge();
   const issued = useQuery({
     queryKey: ['documents', 'issued'],
     queryFn: () => api.documents.issued(),
@@ -480,10 +481,6 @@ function Issued() {
 
   return (
     <div className="stack gap-4">
-      <Alert tone="info" title="A reprint serves the stored copy">
-        What was sent is kept verbatim, so a reprint can never differ from the copy the
-        customer already holds.
-      </Alert>
       <Card flush>
         <div className="table-frame">
           <table className="table table--compact">
@@ -500,7 +497,17 @@ function Issued() {
             <tbody>
               {(issued.data ?? []).map((item) => (
                 <tr key={item.id}>
-                  <td className="numeric">{item.number}</td>
+                  <td>
+                    <span className="numeric">{item.number}</span>
+                    {item.copy_number > 1 ? (
+                      <span className="cell-note">Revised copy {item.copy_number}</span>
+                    ) : null}
+                    {item.replaced_at ? (
+                      <span className="cell-note">
+                        <StatusChip tone="neutral">Replaced</StatusChip>
+                      </span>
+                    ) : null}
+                  </td>
                   <td className="caption">{item.kind.replace(/_/g, ' ')}</td>
                   <td className="caption">{dateTime(item.issued_at)}</td>
                   <td className="numeric">{item.template_version ?? '—'}</td>
@@ -512,10 +519,14 @@ function Issued() {
                     <Button
                       tone="plain"
                       size="compact"
-                      onClick={() => void openDocument(() => api.documents.file(item.id))}
+                      onClick={() => void openDocument(() => api.documents.file(item.id), item.number)}
                     >
                       Reprint
                     </Button>
+                    <RowMenu
+                      label={`More for ${item.number}`}
+                      items={[purge.item('document', item.id)]}
+                    />
                   </td>
                 </tr>
               ))}
@@ -526,6 +537,7 @@ function Issued() {
       {receipting ? (
         <ReceiptDialog document={receipting} onClose={() => setReceipting(null)} />
       ) : null}
+      {purge.dialog}
     </div>
   );
 }

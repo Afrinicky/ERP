@@ -17,12 +17,14 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
   TextInput,
   useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { humanise, money, percent } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
@@ -32,6 +34,7 @@ export function PricingPolicy({ canManage }: { canManage: boolean }) {
   const client = useQueryClient();
   const [editing, setEditing] = useState<MarginPolicy | "new" | null>(null);
   const [banding, setBanding] = useState<InstalmentPlan | null>(null);
+  const purge = usePurge();
 
   const margins = useQuery({
     queryKey: ["sales", "policy", "margins"],
@@ -112,6 +115,10 @@ export function PricingPolicy({ canManage }: { canManage: boolean }) {
                           Amend
                         </Button>
                       ) : null}
+                      <RowMenu
+                        label={`More for ${policy.target_name ?? humanise(policy.scope)}`}
+                        items={[purge.item("margin-policy", policy.id)]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -143,6 +150,7 @@ export function PricingPolicy({ canManage }: { canManage: boolean }) {
                   <th className="numeric" style={{ width: "24%" }}>
                     Maximum amount
                   </th>
+                  <th style={{ width: "6%" }} />
                 </tr>
               </thead>
               <tbody>
@@ -154,6 +162,12 @@ export function PricingPolicy({ canManage }: { canManage: boolean }) {
                       {limit.maximum_amount
                         ? money(limit.maximum_amount, currency)
                         : "No ceiling"}
+                    </td>
+                    <td className="table__actions">
+                      <RowMenu
+                        label={`More for ${humanise(limit.role_code)}`}
+                        items={[purge.item("discount-limit", limit.id)]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -218,6 +232,10 @@ export function PricingPolicy({ canManage }: { canManage: boolean }) {
                           Bands
                         </Button>
                       ) : null}
+                      <RowMenu
+                        label={`More for ${plan.name}`}
+                        items={[purge.item("instalment-plan", plan.id)]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -227,6 +245,7 @@ export function PricingPolicy({ canManage }: { canManage: boolean }) {
         )}
       </Card>
 
+      {purge.dialog}
       {editing ? (
         <MarginDialog
           policy={editing === "new" ? null : editing}

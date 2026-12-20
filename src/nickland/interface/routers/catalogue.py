@@ -11,7 +11,9 @@ from fastapi import APIRouter, Query, Response, status
 from nickland.application.services.catalogue import ProductDraft
 from nickland.domain.catalogue import ItemClass
 from nickland.interface.catalogue_schemas import (
+    AmendCategoryContract,
     AmendProductContract,
+    AmendUnitContract,
     AttributeReply,
     BarcodeContract,
     BarcodeReply,
@@ -23,6 +25,7 @@ from nickland.interface.catalogue_schemas import (
     CreateProductContract,
     CreateUnitContract,
     GenerateVariantsContract,
+    NextCategoryCodeReply,
     NextSkuReply,
     PriceListLineReply,
     PriceListReply,
@@ -70,6 +73,17 @@ def create_unit(
     return UnitReply.model_validate(units.create(actor, **contract.model_dump()))
 
 
+@router.patch("/units/{unit_id}", response_model=UnitReply, summary="Amend a unit")
+def amend_unit(
+    unit_id: uuid.UUID,
+    contract: AmendUnitContract,
+    actor: ActorDependency,
+    units: UnitDependency,
+) -> UnitReply:
+    changes: dict[str, object] = contract.model_dump(exclude_unset=True)
+    return UnitReply.model_validate(units.amend(actor, unit_id, changes))
+
+
 @router.post("/units/convert", response_model=Decimal, summary="Convert between units")
 def convert_units(
     contract: ConvertContract, actor: ActorDependency, units: UnitDependency
@@ -104,6 +118,33 @@ def create_category(
     catalogue: CatalogueDependency,
 ) -> CategoryReply:
     return CategoryReply.model_validate(catalogue.create_category(actor, **contract.model_dump()))
+
+
+@router.get(
+    "/categories/next-code",
+    response_model=NextCategoryCodeReply,
+    summary="The code a new category of this name would be given",
+)
+def next_category_code(
+    actor: ActorDependency,
+    catalogue: CatalogueDependency,
+    name: str = "",
+    category_id: uuid.UUID | None = None,
+) -> NextCategoryCodeReply:
+    return NextCategoryCodeReply(
+        code=catalogue.next_category_code(actor, name=name, keeping=category_id)
+    )
+
+
+@router.patch("/categories/{category_id}", response_model=CategoryReply, summary="Amend a category")
+def amend_category(
+    category_id: uuid.UUID,
+    contract: AmendCategoryContract,
+    actor: ActorDependency,
+    catalogue: CatalogueDependency,
+) -> CategoryReply:
+    changes = contract.model_dump(exclude_unset=True)
+    return CategoryReply.model_validate(catalogue.amend_category(actor, category_id, changes))
 
 
 @router.get("/attributes", response_model=list[AttributeReply], summary="List attributes")

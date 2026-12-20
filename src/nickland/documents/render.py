@@ -169,6 +169,10 @@ def _references(context: DocumentContext, options: TemplateOptions) -> str:
         ("Document no.", context.number),
         ("Issue date", _day(context.issued_on)),
     ]
+    if context.copy > 1:
+        # A later printing of the same number, after the record was edited: the reader
+        # holding an earlier copy can tell which is current.
+        rows.append(("Revised copy", str(context.copy)))
     # A validity date belongs on an offer, not on a note that travels with goods, and
     # a tax number belongs where money is stated. Printing either elsewhere invites
     # the reader to think the document means something it does not.
@@ -795,6 +799,8 @@ def _render_roll_html(context: DocumentContext, page: PageFormat, options: Templ
             context.issued_on.strftime("%d/%m/%y %H:%M") if False else _day(context.issued_on),
         ),
     ]
+    if context.copy > 1:
+        meta.append(("Revised copy", str(context.copy)))
     if context.bill_to:
         meta.append(("Customer", context.bill_to.name))
     if context.prepared_by:
@@ -911,6 +917,8 @@ def render_thermal_text(context: DocumentContext, *, width: int = 42) -> str:
 
     pair("No.", context.number)
     pair("Date", _day(context.issued_on))
+    if context.copy > 1:
+        pair("Revised copy", str(context.copy))
     if context.bill_to:
         pair("Customer", context.bill_to.name[: width - 10])
     if context.prepared_by:
