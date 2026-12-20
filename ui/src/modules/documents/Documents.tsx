@@ -18,7 +18,6 @@ import type {
   TemplateDefinition,
 } from '@/api/types';
 import {
-  Alert,
   Button,
   Card,
   Checkbox,
@@ -482,10 +481,6 @@ function Issued() {
 
   return (
     <div className="stack gap-4">
-      <Alert tone="info" title="A reprint serves the stored copy">
-        What was sent is kept verbatim, so a reprint can never differ from the copy the
-        customer already holds.
-      </Alert>
       <Card flush>
         <div className="table-frame">
           <table className="table table--compact">
@@ -502,7 +497,17 @@ function Issued() {
             <tbody>
               {(issued.data ?? []).map((item) => (
                 <tr key={item.id}>
-                  <td className="numeric">{item.number}</td>
+                  <td>
+                    <span className="numeric">{item.number}</span>
+                    {item.copy_number > 1 ? (
+                      <span className="cell-note">Revised copy {item.copy_number}</span>
+                    ) : null}
+                    {item.replaced_at ? (
+                      <span className="cell-note">
+                        <StatusChip tone="neutral">Replaced</StatusChip>
+                      </span>
+                    ) : null}
+                  </td>
                   <td className="caption">{item.kind.replace(/_/g, ' ')}</td>
                   <td className="caption">{dateTime(item.issued_at)}</td>
                   <td className="numeric">{item.template_version ?? '—'}</td>

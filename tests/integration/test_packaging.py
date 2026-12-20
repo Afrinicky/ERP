@@ -5,21 +5,33 @@ runs before it packages."""
 from __future__ import annotations
 
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from alembic import command
+from alembic.config import Config
+from sqlalchemy import func, select
 
-from nickland.persistence.engine import create_database_engine
+from nickland.application.services.documents import DocumentRecordService
+from nickland.application.services.identity import IdentityService
+from nickland.application.services.setup import SetupRequest, SetupService
+from nickland.documents.service import DocumentRenderService
+from nickland.domain.documents import DocumentKind
+from nickland.persistence.document_models import DocumentAcknowledgement
+from nickland.persistence.engine import create_database_engine, create_session_factory
 from nickland.persistence.schema import (
+    MIGRATIONS,
     _config,
     current_revision,
     ensure_current,
     head_revision,
     is_current,
 )
-from nickland.platform.config import Environment, Settings
+from nickland.platform.clock import FixedClock
+from nickland.platform.config import Environment, Settings, reset_settings_cache
 from nickland.platform.frozen import bundle_root, prepare
+from tests.conftest import ADMIN_PASSWORD
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -53,6 +65,56 @@ class TestFirstStart:
             assert (before, after) == (behind, head_revision())
             copies = list(standalone.backup_directory.glob("before-upgrade-*.db"))
             assert len(copies) == 1 and behind in copies[0].name
+        finally:
+            engine.dispose()
+
+    def test_an_upgrade_keeps_what_points_at_a_rebuilt_table(
+        self, standalone: Settings, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """SQLite alters a table by rebuilding it: rows pointing at it must survive that."""
+        engine = create_database_engine(standalone)
+        try:
+            ensure_current(standalone, engine)
+            clock = FixedClock(datetime(2026, 11, 5, 9, 30, tzinfo=UTC))
+            with create_session_factory(engine)() as db:
+                made = SetupService(db, clock=clock).provision(
+                    SetupRequest(
+                        business_name="Upgrade Test",
+                        administrator_username="proprietor",
+                        administrator_full_name="P. Proprietor",
+                        administrator_password=ADMIN_PASSWORD,
+                        theme_preset="charcoal",
+                    )
+                )
+                actor = (
+                    IdentityService(db, clock=clock)
+                    .sign_in("proprietor", ADMIN_PASSWORD, business_id=made.business_id)
+                    .actor
+                )
+                records = DocumentRecordService(db, clock=clock)
+                context = records.sample_context(made.business_id, DocumentKind.DELIVERY_NOTE)
+                issued = DocumentRenderService(db, clock=clock).issue(
+                    actor, "delivery_note", context
+                )
+                records.acknowledge(actor, issued.id, recipient_name="A. Mensah")
+                db.commit()
+
+            # As run from the command line: the engine is the application's own, with
+            # foreign keys enforced.
+            monkeypatch.setenv("NICKLAND_DATA_DIRECTORY", str(standalone.data_directory))
+            monkeypatch.setenv("NICKLAND_ENVIRONMENT", "test")
+            reset_settings_cache()
+            config = Config()
+            config.set_main_option("script_location", str(MIGRATIONS))
+            try:
+                command.downgrade(config, "-1")
+                command.upgrade(config, "head")
+            finally:
+                reset_settings_cache()
+            assert current_revision(engine) == head_revision()
+
+            with create_session_factory(engine)() as db:
+                assert db.scalar(select(func.count()).select_from(DocumentAcknowledgement)) == 1
         finally:
             engine.dispose()
 

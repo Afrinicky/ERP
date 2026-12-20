@@ -159,6 +159,9 @@ class IssuedDocument(Base, IdentifiedMixin, BusinessScopedMixin, BranchScopedMix
     template_version: Mapped[int | None] = mapped_column(Integer)
 
     number: Mapped[str] = mapped_column(String(40), nullable=False)
+    copy_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    """Which printing of the number this is. A record edited after issue is printed again
+    under its own number, and the earlier copy is kept, marked as replaced."""
     kind: Mapped[str] = mapped_column(String(24), nullable=False)
     issued_on: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     issued_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
@@ -177,9 +180,14 @@ class IssuedDocument(Base, IdentifiedMixin, BusinessScopedMixin, BranchScopedMix
     cancelled_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     cancelled_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     cancellation_reason: Mapped[str | None] = mapped_column(Text)
+    replaced_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    replaced_by_fk: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("issued_documents.id", ondelete="SET NULL")
+    )
+    """The copy printed after the record was edited. This one stays as it was sent."""
 
     __table_args__ = (
-        UniqueConstraint("business_id", "number", name=None),
+        UniqueConstraint("business_id", "number", "copy_number", name=None),
         Index("ix_issued_documents_kind", "business_id", "kind", "issued_on"),
         Index("ix_issued_documents_source", "business_id", "source_type", "source_id"),
         CheckConstraint("byte_count >= 0", name="byte_count_non_negative"),

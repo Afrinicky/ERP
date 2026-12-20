@@ -30,6 +30,7 @@ import { useInstruction, useView } from "@/lib/view";
 
 import { PrepareDialog } from "./PrepareDialog";
 import { ShipmentDialog } from "./ShipmentDialog";
+import { DispatchDetailsDialog } from "./Steps";
 
 type View = "preparing" | "transit" | "closed";
 
@@ -163,9 +164,19 @@ export function Dispatch() {
 
 function ShipmentTable({ rows, onOpen }: { rows: Shipment[]; onOpen: (id: string) => void }) {
   const purge = usePurge();
+  const { can } = useSession();
+  const [editing, setEditing] = useState<Shipment | null>(null);
   return (
     <div className="table-frame">
       {purge.dialog}
+      {editing ? (
+        <DispatchDetailsDialog
+          amend
+          shipment={editing}
+          onClose={() => setEditing(null)}
+          onDone={() => undefined}
+        />
+      ) : null}
       <table className="table">
         <thead>
           <tr>
@@ -223,7 +234,14 @@ function ShipmentTable({ rows, onOpen }: { rows: Shipment[]; onOpen: (id: string
                 </Button>
                 <RowMenu
                   label={`More for ${item.number}`}
-                  items={[purge.item("shipment", item.id)]}
+                  items={[
+                    can("dispatch.manage") &&
+                      item.state !== "cancelled" && {
+                        label: "Edit",
+                        onSelect: () => setEditing(item),
+                      },
+                    purge.item("shipment", item.id),
+                  ]}
                 />
               </td>
             </tr>

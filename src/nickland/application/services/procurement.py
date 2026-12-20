@@ -64,6 +64,8 @@ class PurchaseLineDraft:
     unit_id: uuid.UUID | None = None
     expected_on: date | None = None
     notes: str | None = None
+    line_id: uuid.UUID | None = None
+    """The order line this amends, when amending; left out for a line added."""
 
 
 @dataclass(slots=True)
@@ -286,6 +288,181 @@ class ProcurementService:
     def _total(self, order: PurchaseOrder) -> None:
         order.net_total = money(sum((line.line_total for line in order.lines), ZERO))
         order.total = money(order.net_total + order.tax_total)
+
+    # -- amending ----------------------------------------------------------------------
+
+    def amend(
+        self, actor: AnyActor, order_id: uuid.UUID, draft: PurchaseOrderDraft
+    ) -> PurchaseOrder:
+        """Edit an order in place, under its own number, until it is closed or cancelled.
+
+        After issue, what the supplier already sent is fixed: a line cannot be cut below
+        what was received or invoiced against it, a line with goods received keeps its
+        product, and the supplier and warehouse stay once anything arrived. What the
+        order procures for a customer's order moves with its quantities.
+        """
+        actor.require("purchase_order.manage")
+        order = self.require(actor, order_id)
+        label = order.number or "This purchase order"
+        if order.state in (PurchaseOrderState.CANCELLED.value, PurchaseOrderState.CLOSED.value):
+            raise ConflictError(f"{label} is {order.state}.")
+        if not draft.lines:
+            raise ValidationError("A purchase order carries at least one line.", field="lines")
+        if draft.exchange_rate <= ZERO:
+            raise ValidationError("The exchange rate is above zero.", field="exchange_rate")
+        before = self._amendable(order)
+        issued = order.state not in self.UNSENT_STATES
+        settled = any(
+            line.quantity_received > ZERO or line.quantity_invoiced > ZERO for line in order.lines
+        )
+
+        if draft.supplier_id != order.supplier_fk:
+            if settled:
+                raise ConflictError(
+                    f"{label} has goods received or invoiced, so its supplier stays.",
+                    field="supplier_id",
+                )
+            supplier = self._db.get(Party, draft.supplier_id)
+            if (
+                supplier is None
+                or supplier.business_id != order.business_id
+                or not supplier.is_supplier
+            ):
+                raise NotFoundError("Supplier not found.")
+            order.supplier_fk = supplier.id
+        if draft.warehouse_id != order.warehouse_fk:
+            if settled:
+                raise ConflictError(
+                    f"{label} has goods received, so they stay in the warehouse they reached.",
+                    field="warehouse_id",
+                )
+            if draft.warehouse_id is not None:
+                warehouse = self._db.get(Warehouse, draft.warehouse_id)
+                if warehouse is None or warehouse.business_id != order.business_id:
+                    raise NotFoundError("Warehouse not found.")
+            order.warehouse_fk = draft.warehouse_id
+        if draft.currency_code and draft.currency_code != order.currency_code:
+            if settled:
+                raise ConflictError(
+                    f"{label} has goods received or invoiced, so its currency stays.",
+                    field="currency_code",
+                )
+            order.currency_code = draft.currency_code
+        if draft.exchange_rate != order.exchange_rate and settled:
+            raise ConflictError(
+                f"{label} has goods received or invoiced, so its exchange rate stays.",
+                field="exchange_rate",
+            )
+        order.exchange_rate = draft.exchange_rate
+        order.expected_on = draft.expected_on
+        order.supplier_reference = (draft.supplier_reference or "").strip() or None
+        order.notes = (draft.notes or "").strip() or None
+
+        sales_order = (
+            self._orders.require(actor, order.sales_order_fk) if order.sales_order_fk else None
+        )
+        existing = {line.id: line for line in order.lines}
+        kept: set[uuid.UUID] = set()
+        for position, item in enumerate(draft.lines, start=1):
+            line = existing.get(item.line_id) if item.line_id is not None else None
+            if line is None:
+                added = self._line_from(actor, item, position, sales_order)
+                order.lines.append(added)
+                if issued:
+                    self._procure(added, added.quantity_ordered)
+                continue
+            kept.add(line.id)
+            fresh = self._line_from(actor, item, position, sales_order)
+            floor = max(line.quantity_received, line.quantity_invoiced)
+            if fresh.quantity_ordered < floor:
+                raise ConflictError(
+                    f"Line {position}: {floor.normalize():f} has already been received or "
+                    "invoiced, so the quantity cannot go below it.",
+                    field="quantity",
+                )
+            if fresh.product_fk != line.product_fk and line.quantity_received > ZERO:
+                raise ConflictError(
+                    f"Line {position}: goods were received against it, so its product stays.",
+                    field="product_id",
+                )
+            if fresh.sales_order_line_fk != line.sales_order_line_fk:
+                if issued:
+                    self._procure(line, -line.quantity_ordered)
+                line.sales_order_line_fk = fresh.sales_order_line_fk
+                if issued:
+                    self._procure(line, fresh.quantity_ordered)
+            elif issued:
+                self._procure(line, fresh.quantity_ordered - line.quantity_ordered)
+            line.position = position
+            line.product_fk = fresh.product_fk
+            line.description = fresh.description
+            line.unit_fk = fresh.unit_fk
+            line.quantity_ordered = fresh.quantity_ordered
+            line.unit_cost = fresh.unit_cost
+            line.discount_rate = fresh.discount_rate
+            line.net_unit_cost = fresh.net_unit_cost
+            line.line_total = fresh.line_total
+            line.expected_on = fresh.expected_on
+            line.notes = fresh.notes
+        for line_id, line in existing.items():
+            if line_id in kept:
+                continue
+            if line.quantity_received > ZERO or line.quantity_invoiced > ZERO:
+                raise ConflictError(
+                    f"{line.description}: goods were received or invoiced against it, so "
+                    "the line stays.",
+                    field="lines",
+                )
+            if issued:
+                self._procure(line, -line.quantity_ordered)
+            order.lines.remove(line)
+        self._total(order)
+        if order.state in (
+            PurchaseOrderState.ISSUED.value,
+            PurchaseOrderState.PARTIALLY_RECEIVED.value,
+            PurchaseOrderState.RECEIVED.value,
+        ):
+            ordered = sum((line.quantity_ordered for line in order.lines), ZERO)
+            received = sum((line.quantity_received or ZERO for line in order.lines), ZERO)
+            order.state = (
+                PurchaseOrderState.RECEIVED
+                if received >= ordered
+                else PurchaseOrderState.PARTIALLY_RECEIVED
+                if received > ZERO
+                else PurchaseOrderState.ISSUED
+            ).value
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "purchase_order_amended",
+            entity_type="purchase_order",
+            entity_id=order.id,
+            entity_label=order.number or f"draft for {self._supplier_name(order)}",
+            before=before,
+            after=self._amendable(order),
+        )
+        return order
+
+    def _procure(self, line: PurchaseOrderLine, quantity: Decimal) -> None:
+        """Count ``quantity`` more (or less) as procured on the sales line it serves."""
+        if line.sales_order_line_fk is None or quantity == ZERO:
+            return
+        sales_line = self._db.get(SalesOrderLine, line.sales_order_line_fk)
+        if sales_line is not None:
+            self._orders.record_procured(sales_line, quantity)
+
+    def _amendable(self, order: PurchaseOrder) -> dict[str, object]:
+        return {
+            "supplier": str(order.supplier_fk),
+            "expected_on": str(order.expected_on) if order.expected_on else None,
+            "supplier_reference": order.supplier_reference,
+            "total": str(order.total),
+            "lines": [
+                f"{line.description}: {line.quantity_ordered.normalize():f} @ "
+                f"{line.net_unit_cost.normalize():f}"
+                for line in order.lines
+            ],
+        }
 
     # -- lifecycle --------------------------------------------------------------------
 

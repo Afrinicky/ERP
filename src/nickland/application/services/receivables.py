@@ -94,6 +94,24 @@ class InvoiceDraft:
     notes: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class InvoiceLineAmendment:
+    line_id: uuid.UUID
+    quantity: Decimal
+    unit_price: Decimal
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class InvoiceAmendment:
+    lines: list[InvoiceLineAmendment]
+    """The lines kept, as edited. A line left out is taken off the invoice."""
+    issued_on: date | None = None
+    due_on: date | None = None
+    customer_reference: str | None = None
+    notes: str | None = None
+
+
 @dataclass(slots=True)
 class ReceiptDraft:
     customer_id: uuid.UUID
@@ -378,6 +396,234 @@ class ReceivablesService:
             after={"order": order.number, "total": str(invoice.total), "lines": len(wanted)},
         )
         return invoice
+
+    def amend_invoice(
+        self, actor: AnyActor, invoice_id: uuid.UUID, draft: InvoiceAmendment
+    ) -> SalesInvoice:
+        """Edit a posted invoice in place, under its own number.
+
+        The posting is reversed and the invoice posted again at its new figures, so the
+        books move by the difference and both entries stay on the record. Its tax is
+        assessed again. What was received against it stays allocated, so the total
+        cannot go below that; an invoice with a credit note or write-off against it is
+        changed by those instead.
+        """
+        from nickland.application.context import SystemActor
+        from nickland.application.services.taxation import TaxService
+        from nickland.persistence.tax_models import TaxAssessment
+
+        actor.require("sales_invoice.issue")
+        invoice = self.require_invoice(actor, invoice_id)
+        if invoice.origin == InvoiceOrigin.POS_SALE.value:
+            raise ConflictError("A register sale is changed at the register.")
+        if (
+            invoice.amount_credited > ZERO
+            or invoice.amount_written_off > ZERO
+            or invoice.amount_provided > ZERO
+        ):
+            raise ConflictError(
+                f"{invoice.number} has a credit note, write-off or provision against it, so "
+                "it is corrected by those. Delete them first to edit the invoice itself."
+            )
+        if not draft.lines:
+            raise ValidationError("An invoice keeps at least one line.", field="lines")
+        order = self._order(actor, invoice.sales_order_fk)
+        customer = self._customer(actor, invoice.customer_fk)
+        business = self._db.get(Business, invoice.business_id)
+        precision = business.currency_precision if business else 2
+        order_lines = {line.id: line for line in order.lines}
+        current = {line.id: line for line in invoice.lines}
+        before = self._invoice_snapshot(invoice)
+
+        wanted: dict[uuid.UUID, InvoiceLineAmendment] = {}
+        for position, item in enumerate(draft.lines, start=1):
+            line = current.get(item.line_id)
+            if line is None:
+                raise NotFoundError("That line is not on this invoice.")
+            if item.line_id in wanted:
+                raise ValidationError(f"Line {position} is given twice.", field="lines")
+            if not item.description.strip():
+                raise ValidationError(
+                    f"Line {position}: a description is required.", field="description"
+                )
+            if money(item.quantity) <= ZERO:
+                raise ValidationError(
+                    f"Line {position}: the quantity is above zero.", field="quantity"
+                )
+            if item.unit_price < ZERO:
+                raise ValidationError(
+                    f"Line {position}: the price is not negative.", field="unit_price"
+                )
+            ordered = order_lines.get(line.sales_order_line_fk or line.id)
+            if ordered is not None:
+                ceiling = money(
+                    ordered.quantity_ordered
+                    - ordered.quantity_cancelled
+                    - (ordered.quantity_invoiced - line.quantity)
+                )
+                if money(item.quantity) > ceiling:
+                    raise ConflictError(
+                        f"{item.description.strip()}: {ceiling.normalize():f} is on the order "
+                        "and not billed elsewhere.",
+                        field="quantity",
+                    )
+            wanted[item.line_id] = item
+
+        # Undo what the invoice counted on the order, then count it again as edited.
+        for line in list(invoice.lines):
+            ordered = order_lines.get(line.sales_order_line_fk or line.id)
+            edited = wanted.get(line.id)
+            if ordered is not None:
+                ordered.quantity_invoiced = money(
+                    ordered.quantity_invoiced
+                    - line.quantity
+                    + (edited.quantity if edited is not None else ZERO)
+                )
+            if edited is None:
+                invoice.lines.remove(line)
+                continue
+            item = edited
+            line.position = draft.lines.index(item) + 1
+            line.description = item.description.strip()
+            line.quantity = money(item.quantity)
+            line.unit_price = item.unit_price
+            line.net = present(multiply(item.unit_price, line.quantity), precision)
+        invoice.lines.sort(key=lambda line: line.position)
+        self._db.flush()
+
+        issued_on = draft.issued_on or invoice.issued_on
+        taxed = [
+            SaleLine(str(item.id), item.net, item.quantity, item.product_fk)
+            for item in invoice.lines
+        ]
+        taxes = tax_sale(
+            self._db,
+            self._clock,
+            invoice.business_id,
+            taxed,
+            customer_id=customer.id,
+            transaction_kind="sales_invoice",
+            on=issued_on,
+            currency_code=invoice.currency_code,
+            precision=precision,
+        )
+        for billed in invoice.lines:
+            charged = taxes.get(str(billed.id))
+            billed.tax = charged.total if charged else ZERO
+            billed.tax_breakdown = charged.breakdown if charged and charged.breakdown else None
+            billed.total = money(billed.net + billed.tax)
+        invoice.net_total = money(sum((item.net for item in invoice.lines), ZERO))
+        invoice.tax_total = money(sum((item.tax for item in invoice.lines), ZERO))
+        invoice.total = money(invoice.net_total + invoice.tax_total)
+        if invoice.total < invoice.amount_received:
+            raise ConflictError(
+                f"{money(invoice.amount_received)} has been received against {invoice.number}, "
+                "so its total cannot go below that. Refund or reallocate the receipt first."
+            )
+        if issued_on != invoice.issued_on and draft.due_on is None:
+            invoice.due_on = self._due(customer, issued_on)
+        if draft.due_on is not None:
+            if draft.due_on < issued_on:
+                raise ValidationError("An invoice falls due on or after its date.", field="due_on")
+            invoice.due_on = draft.due_on
+        invoice.issued_on = issued_on
+        invoice.customer_reference = _clean(draft.customer_reference)
+        invoice.notes = _clean(draft.notes)
+
+        # The tax is assessed again: the earlier assessments go, and what they were
+        # declared in is worked out again without them.
+        assessments = list(
+            self._db.scalars(
+                select(TaxAssessment).where(
+                    TaxAssessment.business_id == invoice.business_id,
+                    TaxAssessment.source_type == "sales_invoice",
+                    TaxAssessment.source_id == invoice.id,
+                )
+            )
+        )
+        declared = {row.obligation_fk for row in assessments}
+        for row in assessments:
+            self._db.delete(row)
+        self._db.flush()
+        tax_sale(
+            self._db,
+            self._clock,
+            invoice.business_id,
+            taxed,
+            customer_id=customer.id,
+            transaction_kind="sales_invoice",
+            on=issued_on,
+            currency_code=invoice.currency_code,
+            precision=precision,
+            record_as=("sales_invoice", invoice.id),
+        )
+        TaxService(self._db, clock=self._clock)._refresh_obligations(invoice.business_id, declared)
+
+        # The books: the earlier posting is reversed where it stood, and the invoice is
+        # posted again at its new figures on its date.
+        editor = SystemActor(
+            business_id=invoice.business_id,
+            reason=f"Invoice {invoice.number} edited",
+            user_id=actor.user_id,
+            branch_id=actor.branch_id,
+        )
+        if invoice.journal_entry_fk is not None:
+            JournalService(self._db, clock=self._clock).reverse(
+                editor, invoice.journal_entry_fk, f"Invoice {invoice.number} edited"
+            )
+        invoice.journal_entry_fk = self._post(
+            actor,
+            narration=f"Invoice {invoice.number} to {customer.name}, as edited",
+            lines=[
+                EntryLine(
+                    TRADE_RECEIVABLES,
+                    Side.DEBIT,
+                    invoice.total,
+                    f"Invoice {invoice.number}",
+                    party_id=customer.id,
+                    subledger=SubledgerKind.CUSTOMER,
+                ),
+                EntryLine(
+                    QUOTATION_REVENUE, Side.CREDIT, invoice.net_total, f"Sales, {order.number}"
+                ),
+                *tax_entry_lines(
+                    self._db,
+                    invoice.business_id,
+                    by_rule([item.tax_breakdown for item in invoice.lines]),
+                    Side.CREDIT,
+                ),
+            ],
+            on=issued_on,
+            source=JournalSource.SALES,
+            reference=invoice.number,
+            source_id=invoice.id,
+            key=f"sales_invoice:{invoice.id}:{new_id()}",
+        )
+        self._settle_state(invoice)
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "sales_invoice_amended",
+            entity_type="sales_invoice",
+            entity_id=invoice.id,
+            entity_label=invoice.number,
+            before=before,
+            after=self._invoice_snapshot(invoice),
+        )
+        return invoice
+
+    def _invoice_snapshot(self, invoice: SalesInvoice) -> dict[str, object]:
+        return {
+            "issued_on": str(invoice.issued_on),
+            "due_on": str(invoice.due_on),
+            "customer_reference": invoice.customer_reference,
+            "total": str(invoice.total),
+            "lines": [
+                f"{line.description}: {line.quantity.normalize():f} @ "
+                f"{line.unit_price.normalize():f}"
+                for line in invoice.lines
+            ],
+        }
 
     def record_pos_sale(self, sale: PosSale, amount: Decimal) -> SalesInvoice:
         """A register sale on account, so it ages and is collected like any invoice. The

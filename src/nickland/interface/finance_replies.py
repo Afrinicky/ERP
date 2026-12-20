@@ -145,6 +145,8 @@ def invoice(names: Names, item: SalesInvoice, today: date) -> InvoiceReply:
         disputed=item.disputed,
         days_overdue=max(0, (today - item.due_on).days) if outstanding > 0 else 0,
         credit_override_reason=item.credit_override_reason,
+        customer_reference=item.customer_reference,
+        notes=item.notes,
         lines=[
             InvoiceLineReply(
                 id=line.id,

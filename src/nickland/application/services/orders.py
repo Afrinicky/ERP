@@ -62,6 +62,27 @@ class AcceptanceDraft:
 
 
 @dataclass(frozen=True, slots=True)
+class OrderLineAmendment:
+    """One line of an order as edited. ``line_id`` names the line it amends."""
+
+    description: str
+    quantity: Decimal
+    unit_price: Decimal
+    line_id: uuid.UUID | None = None
+    product_id: uuid.UUID | None = None
+    specification: str | None = None
+    unit_id: uuid.UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OrderAmendment:
+    lines: list[OrderLineAmendment]
+    customer_reference: str | None = None
+    required_by: date | None = None
+    notes: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Settlement:
     """What the customer has paid towards an order, and what is left."""
 
@@ -533,6 +554,186 @@ class SalesOrderService:
             after=as_dict(line),
         )
         return order
+
+    def amend(self, actor: AnyActor, order_id: uuid.UUID, draft: OrderAmendment) -> SalesOrder:
+        """Edit an order in place, under its own number.
+
+        A line cannot be cut below what was procured, received, dispatched or invoiced
+        against it, and a line with any of those keeps its product. Invoices already
+        raised keep their figures; what is billed from now on is billed at the prices
+        here. The order's totals move by what the edit changed, so anything the
+        quotation carried beyond its lines is kept.
+        """
+        from nickland.application.services.tax_postings import SaleLine, tax_sale
+
+        actor.require("sales_order.manage")
+        order = self.require(actor, order_id)
+        if order.state == SalesOrderState.CANCELLED.value:
+            raise ConflictError(f"Order {order.number} is cancelled.")
+        if not draft.lines:
+            raise ValidationError("An order carries at least one line.", field="lines")
+        before = self._amendable(order)
+        order.customer_reference = (draft.customer_reference or "").strip() or None
+        order.required_by = draft.required_by
+        order.notes = (draft.notes or "").strip() or None
+
+        existing = {line.id: line for line in order.lines}
+        kept: set[uuid.UUID] = set()
+        net_change = ZERO
+        tax_change = ZERO
+        cost_change = ZERO
+        added: list[SalesOrderLine] = []
+        for position, item in enumerate(draft.lines, start=1):
+            description = item.description.strip()
+            if not description:
+                raise ValidationError(
+                    f"Line {position}: a description is required.", field="description"
+                )
+            if item.quantity <= ZERO:
+                raise ValidationError(
+                    f"Line {position}: the quantity is above zero.", field="quantity"
+                )
+            if item.unit_price < ZERO:
+                raise ValidationError(
+                    f"Line {position}: the price is not negative.", field="unit_price"
+                )
+            if item.product_id is not None:
+                product = self._db.get(Product, item.product_id)
+                if product is None or product.business_id != order.business_id:
+                    raise NotFoundError("Product not found.")
+            line_total = present(item.unit_price * item.quantity, order.precision)
+            line = existing.get(item.line_id) if item.line_id is not None else None
+            if line is None:
+                line = SalesOrderLine(
+                    business_id=order.business_id,
+                    position=position,
+                    product_fk=item.product_id,
+                    description=description,
+                    specification=(item.specification or "").strip() or None,
+                    unit_fk=item.unit_id,
+                    source_kind="supplier",
+                    quantity_ordered=item.quantity,
+                    unit_price=item.unit_price,
+                    line_total=money(line_total),
+                    tax_amount=ZERO,
+                    expected_unit_cost=ZERO,
+                )
+                order.lines.append(line)
+                added.append(line)
+                net_change += line.line_total
+                continue
+            kept.add(line.id)
+            floor = max(
+                line.quantity_procured,
+                line.quantity_received,
+                line.quantity_dispatched,
+                line.quantity_invoiced,
+            )
+            if item.quantity - line.quantity_cancelled < floor:
+                raise ConflictError(
+                    f"Line {position}: {floor.normalize():f} has already been sourced, "
+                    "shipped or invoiced, so the quantity cannot go below "
+                    f"{(floor + line.quantity_cancelled).normalize():f}.",
+                    field="quantity",
+                )
+            if item.product_id != line.product_fk and floor > ZERO:
+                raise ConflictError(
+                    f"Line {position}: it has been sourced, so its product stays. "
+                    "Substitute the product instead.",
+                    field="product_id",
+                )
+            had_basis = line.line_total > ZERO
+            new_total = money(line_total)
+            new_tax = (
+                money(line.tax_amount * new_total / line.line_total)
+                if line.line_total > ZERO
+                else ZERO
+            )
+            net_change += new_total - line.line_total
+            tax_change += new_tax - line.tax_amount
+            cost_change += (item.quantity - line.quantity_ordered) * line.expected_unit_cost
+            line.position = position
+            line.product_fk = item.product_id
+            line.description = description
+            line.specification = (item.specification or "").strip() or None
+            line.unit_fk = item.unit_id
+            line.quantity_ordered = item.quantity
+            line.unit_price = item.unit_price
+            line.line_total = new_total
+            line.tax_amount = new_tax
+            if not had_basis and line.line_total > ZERO:
+                added.append(line)
+        for line_id, line in existing.items():
+            if line_id in kept:
+                continue
+            if (
+                max(
+                    line.quantity_procured,
+                    line.quantity_received,
+                    line.quantity_dispatched,
+                    line.quantity_invoiced,
+                )
+                > ZERO
+            ):
+                raise ConflictError(
+                    f"{line.description}: it has been sourced, shipped or invoiced, so the "
+                    "line stays. Cancel what is outstanding on it instead.",
+                    field="lines",
+                )
+            net_change -= line.line_total
+            tax_change -= line.tax_amount
+            cost_change -= line.quantity_ordered * line.expected_unit_cost
+            order.lines.remove(line)
+        self._db.flush()
+
+        # Lines with no tax to scale from are taxed as the invoice will tax them.
+        priced = [line for line in added if line.line_total > ZERO]
+        if priced:
+            taxes = tax_sale(
+                self._db,
+                self._clock,
+                order.business_id,
+                [
+                    SaleLine(str(line.id), line.line_total, line.quantity_ordered, line.product_fk)
+                    for line in priced
+                ],
+                customer_id=order.customer_fk,
+                transaction_kind="sales_invoice",
+                on=self._today(actor),
+                currency_code=order.currency_code,
+                precision=order.precision,
+            )
+            for line in priced:
+                charged = taxes.get(str(line.id))
+                line.tax_amount = money(charged.total) if charged else ZERO
+                tax_change += line.tax_amount
+        order.net_total = money(order.net_total + net_change)
+        order.tax_total = money(order.tax_total + tax_change)
+        order.total_payable = money(order.total_payable + net_change + tax_change)
+        order.expected_cost_total = money(order.expected_cost_total + cost_change)
+        self._refresh_position(order)
+        self._audit.record(
+            actor,
+            "sales_order_amended",
+            entity_type="sales_order",
+            entity_id=order.id,
+            entity_label=order.number,
+            before=before,
+            after=self._amendable(order),
+        )
+        return order
+
+    def _amendable(self, order: SalesOrder) -> dict[str, Any]:
+        return {
+            "customer_reference": order.customer_reference,
+            "required_by": str(order.required_by) if order.required_by else None,
+            "total_payable": str(order.total_payable),
+            "lines": [
+                f"{line.description}: {line.quantity_ordered.normalize():f} @ "
+                f"{line.unit_price.normalize():f}"
+                for line in order.lines
+            ],
+        }
 
     def cancel(self, actor: AnyActor, order_id: uuid.UUID, *, reason: str) -> SalesOrder:
         """Cancel what is outstanding on every line."""

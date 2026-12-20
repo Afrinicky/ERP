@@ -39,8 +39,9 @@ import { useDetour, useResume } from "@/lib/detour";
 import { liveParameters, useInstruction } from "@/lib/view";
 import { RecordLink, Related } from "@/components/links";
 import { usePurge } from "@/components/purge";
+import { LinesEditor, type AmendLine } from "@/components/amend";
 import { describe } from "@/lib/errors";
-import { date as formatDate, humanise, money, quantity } from "@/lib/format";
+import { date as formatDate, humanise, money, quantity, editable } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
 
 type Tone = "neutral" | "info" | "ok" | "warning" | "error";
@@ -77,6 +78,7 @@ export function PurchaseOrders({
   const forSupplier = parameters.get("supplier");
   const [cancelling, setCancelling] = useState<PurchaseOrder | null>(null);
   const [removing, setRemoving] = useState<PurchaseOrder | null>(null);
+  const [editing, setEditing] = useState<PurchaseOrder | null>(null);
   const purge = usePurge();
 
   /* The "New" menu opens the form straight away; a supplier's page names the supplier. */
@@ -303,6 +305,11 @@ export function PurchaseOrders({
                       <RowMenu
                         label={`More for ${item.number ?? "draft purchase order"}`}
                         items={[
+                          canManage &&
+                            EDITABLE.includes(item.state) && {
+                              label: "Edit",
+                              onSelect: () => setEditing(item),
+                            },
                           item.number !== null &&
                             !["draft", "approved", "cancelled"].includes(item.state) && {
                               label: "Purchase order PDF",
@@ -341,6 +348,7 @@ export function PurchaseOrders({
       </Card>
 
       {raising ? <RaiseDialog restored={raising} onClose={() => setRaising(null)} /> : null}
+      {editing ? <EditOrderDialog orderId={editing.id} onClose={() => setEditing(null)} /> : null}
       {purge.dialog}
       {cancelling ? (
         <CancelDialog order={cancelling} onClose={() => setCancelling(null)} />
@@ -362,6 +370,167 @@ export function PurchaseOrders({
 
 /** Never sent to the supplier: still the business's own to change or throw away. */
 const UNSENT = ["draft", "approved"];
+
+const EDITABLE = ["draft", "approved", "issued", "partially_received", "received"];
+
+function EditOrderDialog({ orderId, onClose }: { orderId: string; onClose: () => void }) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const currency = useCurrency();
+  const order = useQuery({
+    queryKey: ["purchases", "orders", "one", orderId],
+    queryFn: () => api.purchases.order(orderId),
+  });
+  const [form, setForm] = useState<{
+    supplier: { id: string; name: string } | null;
+    lines: AmendLine[];
+    expected_on: string;
+    supplier_reference: string;
+    notes: string;
+  } | null>(null);
+  useEffect(() => {
+    const loaded = order.data;
+    if (!loaded || form) return;
+    setForm({
+      supplier: { id: loaded.supplier_fk, name: loaded.supplier_name ?? "Supplier" },
+      lines: loaded.lines.map((line) => ({
+        line_id: line.id,
+        product_id: line.product_fk,
+        description: line.description,
+        quantity: editable(line.quantity_ordered),
+        price: editable(line.unit_cost),
+        floor: Math.max(Number(line.quantity_received), Number(line.quantity_invoiced)),
+      })),
+      expected_on: loaded.expected_on ?? "",
+      supplier_reference: loaded.supplier_reference ?? "",
+      notes: loaded.notes ?? "",
+    });
+  }, [order.data, form]);
+
+  const save = useMutation({
+    mutationFn: () => {
+      const loaded = order.data!;
+      const current = form!;
+      const before = new Map(loaded.lines.map((line) => [line.id, line]));
+      return api.purchases.amend(orderId, {
+        supplier_id: current.supplier!.id,
+        warehouse_id: loaded.warehouse_fk,
+        currency_code: loaded.currency_code,
+        exchange_rate: loaded.exchange_rate,
+        expected_on: current.expected_on || null,
+        supplier_reference: current.supplier_reference || null,
+        notes: current.notes || null,
+        lines: current.lines
+          .filter((line) => line.description.trim())
+          .map((line) => {
+            const earlier = line.line_id ? before.get(line.line_id) : undefined;
+            return {
+              line_id: line.line_id,
+              product_id: line.product_id,
+              description: line.description,
+              quantity: line.quantity,
+              unit_cost: line.price,
+              sales_order_line_id: earlier?.sales_order_line_fk ?? null,
+              discount_rate: earlier?.discount_rate,
+              expected_on: earlier?.expected_on ?? null,
+              notes: earlier?.notes ?? null,
+            };
+          }),
+      });
+    },
+    onSuccess: (updated) => {
+      toast.show("success", `${updated.number ?? "The draft"} saved.`);
+      void client.invalidateQueries({ queryKey: ["purchases"] });
+      void client.invalidateQueries({ queryKey: ["sales"] });
+      void client.invalidateQueries({ queryKey: ["documents"] });
+      onClose();
+    },
+  });
+
+  const loaded = order.data;
+  const started = loaded?.lines.some(
+    (line) => Number(line.quantity_received) > 0 || Number(line.quantity_invoiced) > 0,
+  );
+  return (
+    <Dialog
+      size="lg"
+      title={`Edit ${loaded?.number ?? "purchase order"}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button tone="plain" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            tone="primary"
+            onClick={() => save.mutate()}
+            busy={save.isPending}
+            disabled={!form?.supplier || !form.lines.some((line) => line.description.trim())}
+          >
+            Save
+          </Button>
+        </>
+      }
+    >
+      {!form || !loaded ? (
+        <Skeleton rows={4} />
+      ) : (
+        <div className="stack gap-4">
+          {save.isError ? <Alert tone="error" title={describe(save.error).message} /> : null}
+          {started ? (
+            <Details rows={[["Supplier", form.supplier?.name ?? "—"]]} />
+          ) : (
+            <PartyFinder
+              label="Supplier"
+              kind="supplier"
+              selected={form.supplier}
+              onSelect={(party) =>
+                setForm({ ...form, supplier: party ? { id: party.id, name: party.name } : null })
+              }
+            />
+          )}
+          <LinesEditor
+            lines={form.lines}
+            onChange={(lines) => setForm({ ...form, lines })}
+            priceLabel="Unit cost"
+            currency={currency}
+          />
+          <div className="form-grid">
+            <Field label="Expected on" optional>
+              {(id) => (
+                <TextInput
+                  id={id}
+                  type="date"
+                  value={form.expected_on}
+                  onChange={(event) => setForm({ ...form, expected_on: event.target.value })}
+                />
+              )}
+            </Field>
+            <Field label="Supplier reference" optional>
+              {(id) => (
+                <TextInput
+                  id={id}
+                  value={form.supplier_reference}
+                  onChange={(event) => setForm({ ...form, supplier_reference: event.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+          <Field label="Notes" optional>
+            {(id) => (
+              <TextArea
+                id={id}
+                rows={2}
+                value={form.notes}
+                onChange={(event) => setForm({ ...form, notes: event.target.value })}
+              />
+            )}
+          </Field>
+        </div>
+      )}
+    </Dialog>
+  );
+}
 
 function OrderLines({ order }: { order: PurchaseOrder }) {
   const currency = useCurrency();

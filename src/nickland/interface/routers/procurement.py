@@ -22,6 +22,7 @@ from nickland.application.services.supplier_billing import (
 from nickland.domain.money import suggested_tenders
 from nickland.interface.dependencies import (
     ActorDependency,
+    DocumentDependency,
     PartyDependency,
     PayablesDependency,
     ProcurementDependency,
@@ -253,37 +254,57 @@ def raise_order(
     parties: PartyDependency,
     orders: SalesOrderDependency,
 ) -> PurchaseOrderReply:
-    order = procurement.raise_order(
-        actor,
-        PurchaseOrderDraft(
-            supplier_id=payload.supplier_id,
-            lines=[
-                PurchaseLineDraft(
-                    description=line.description,
-                    quantity=line.quantity,
-                    unit_cost=line.unit_cost,
-                    product_id=line.product_id,
-                    sales_order_line_id=line.sales_order_line_id,
-                    supplier_quotation_line_id=line.supplier_quotation_line_id,
-                    discount_rate=line.discount_rate,
-                    unit_id=line.unit_id,
-                    expected_on=line.expected_on,
-                    notes=line.notes,
-                )
-                for line in payload.lines
-            ],
-            sales_order_id=payload.sales_order_id,
-            supplier_quotation_id=payload.supplier_quotation_id,
-            warehouse_id=payload.warehouse_id,
-            purpose=payload.purpose,
-            currency_code=payload.currency_code,
-            exchange_rate=payload.exchange_rate,
-            expected_on=payload.expected_on,
-            supplier_reference=payload.supplier_reference,
-            notes=payload.notes,
-        ),
-    )
+    order = procurement.raise_order(actor, _purchase_draft(payload))
     return _order_reply(actor, parties, orders, order)
+
+
+@router.put(
+    "/orders/{order_id}", response_model=PurchaseOrderReply, summary="Edit a purchase order"
+)
+def amend_order(
+    order_id: uuid.UUID,
+    payload: PurchaseOrderContract,
+    actor: ActorDependency,
+    procurement: ProcurementDependency,
+    parties: PartyDependency,
+    orders: SalesOrderDependency,
+    documents: DocumentDependency,
+) -> PurchaseOrderReply:
+    """Edit the order under its own number. A copy already sent is printed again."""
+    order = procurement.amend(actor, order_id, _purchase_draft(payload))
+    documents.reprint_after_edit(actor, "purchase_order", order.id)
+    return _order_reply(actor, parties, orders, order)
+
+
+def _purchase_draft(payload: PurchaseOrderContract) -> PurchaseOrderDraft:
+    return PurchaseOrderDraft(
+        supplier_id=payload.supplier_id,
+        lines=[
+            PurchaseLineDraft(
+                description=line.description,
+                quantity=line.quantity,
+                unit_cost=line.unit_cost,
+                product_id=line.product_id,
+                sales_order_line_id=line.sales_order_line_id,
+                supplier_quotation_line_id=line.supplier_quotation_line_id,
+                discount_rate=line.discount_rate,
+                unit_id=line.unit_id,
+                expected_on=line.expected_on,
+                notes=line.notes,
+                line_id=line.line_id,
+            )
+            for line in payload.lines
+        ],
+        sales_order_id=payload.sales_order_id,
+        supplier_quotation_id=payload.supplier_quotation_id,
+        warehouse_id=payload.warehouse_id,
+        purpose=payload.purpose,
+        currency_code=payload.currency_code,
+        exchange_rate=payload.exchange_rate,
+        expected_on=payload.expected_on,
+        supplier_reference=payload.supplier_reference,
+        notes=payload.notes,
+    )
 
 
 @router.get("/orders", response_model=list[PurchaseOrderReply], summary="List purchase orders")

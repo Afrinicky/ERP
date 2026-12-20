@@ -140,6 +140,21 @@ class InvoiceContract(Contract):
     notes: str | None = None
 
 
+class InvoiceLineAmendContract(_Figures):
+    line_id: uuid.UUID
+    quantity: Decimal
+    unit_price: Decimal
+    description: str = Field(min_length=1, max_length=300)
+
+
+class InvoiceAmendContract(Contract):
+    lines: list[InvoiceLineAmendContract] = Field(min_length=1)
+    issued_on: date | None = None
+    due_on: date | None = None
+    customer_reference: str | None = Field(default=None, max_length=120)
+    notes: str | None = None
+
+
 class InvoiceLineReply(Reply):
     id: uuid.UUID
     position: int
@@ -175,6 +190,8 @@ class InvoiceReply(Reply):
     disputed: bool
     days_overdue: int
     credit_override_reason: str | None
+    customer_reference: str | None = None
+    notes: str | None = None
     lines: list[InvoiceLineReply]
 
 

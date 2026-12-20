@@ -11,7 +11,9 @@ from nickland.application.services.receivables import (
     CreditDraft,
     CreditLineDraft,
     DepositDraft,
+    InvoiceAmendment,
     InvoiceDraft,
+    InvoiceLineAmendment,
     InvoiceLineDraft,
     ReceiptDraft,
 )
@@ -19,6 +21,7 @@ from nickland.domain.finance import CollectionNoteKind
 from nickland.domain.orders import AgeingBucket
 from nickland.interface.dependencies import (
     ActorDependency,
+    DocumentDependency,
     ReceivablesDependency,
     SessionDependency,
     TreasuryDependency,
@@ -39,6 +42,7 @@ from nickland.interface.finance_schemas import (
     DepositContract,
     DepositReply,
     InvoiceableLineReply,
+    InvoiceAmendContract,
     InvoiceContract,
     InvoiceReply,
     NoteContract,
@@ -109,6 +113,40 @@ def issue_invoice(
         ),
     )
     return invoice(Names(db), made, _today(treasury, actor))
+
+
+@router.put("/invoices/{invoice_id}", response_model=InvoiceReply, summary="Edit an invoice")
+def amend_invoice(
+    invoice_id: uuid.UUID,
+    body: InvoiceAmendContract,
+    actor: ActorDependency,
+    receivables: ReceivablesDependency,
+    documents: DocumentDependency,
+    treasury: TreasuryDependency,
+    db: SessionDependency,
+) -> InvoiceReply:
+    """Edit the invoice under its own number, posted again. A printed copy is reprinted."""
+    edited = receivables.amend_invoice(
+        actor,
+        invoice_id,
+        InvoiceAmendment(
+            lines=[
+                InvoiceLineAmendment(
+                    line_id=item.line_id,
+                    quantity=item.quantity,
+                    unit_price=item.unit_price,
+                    description=item.description,
+                )
+                for item in body.lines
+            ],
+            issued_on=body.issued_on,
+            due_on=body.due_on,
+            customer_reference=body.customer_reference,
+            notes=body.notes,
+        ),
+    )
+    documents.reprint_after_edit(actor, "sales_invoice", edited.id)
+    return invoice(Names(db), edited, _today(treasury, actor))
 
 
 @router.get("/invoices", response_model=list[InvoiceReply], summary="Invoices")

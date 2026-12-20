@@ -6,7 +6,12 @@ import uuid
 
 from fastapi import APIRouter
 
-from nickland.application.services.orders import AcceptanceDraft, SalesOrderService
+from nickland.application.services.orders import (
+    AcceptanceDraft,
+    OrderAmendment,
+    OrderLineAmendment,
+    SalesOrderService,
+)
 from nickland.domain.money import present
 from nickland.interface.dependencies import (
     ActorDependency,
@@ -19,6 +24,7 @@ from nickland.interface.order_schemas import (
     CancelLineContract,
     ConvertContract,
     LineVarianceReply,
+    OrderAmendContract,
     OrderVarianceReply,
     ReasonContract,
     SalesOrderLineReply,
@@ -172,6 +178,38 @@ def read_order(
     parties: PartyDependency,
 ) -> SalesOrderReply:
     return _reply(orders, actor, parties, orders.require(actor, order_id))
+
+
+@router.put("/{order_id}", response_model=SalesOrderReply, summary="Edit a sales order")
+def amend_order(
+    order_id: uuid.UUID,
+    payload: OrderAmendContract,
+    actor: ActorDependency,
+    orders: SalesOrderDependency,
+    parties: PartyDependency,
+) -> SalesOrderReply:
+    order = orders.amend(
+        actor,
+        order_id,
+        OrderAmendment(
+            lines=[
+                OrderLineAmendment(
+                    description=line.description,
+                    quantity=line.quantity,
+                    unit_price=line.unit_price,
+                    line_id=line.line_id,
+                    product_id=line.product_id,
+                    specification=line.specification,
+                    unit_id=line.unit_id,
+                )
+                for line in payload.lines
+            ],
+            customer_reference=payload.customer_reference,
+            required_by=payload.required_by,
+            notes=payload.notes,
+        ),
+    )
+    return _reply(orders, actor, parties, order)
 
 
 @router.post(

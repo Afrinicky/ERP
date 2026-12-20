@@ -97,6 +97,16 @@ export function Quotations({
     void api.quotations.read(opening).then(setOpen, () => undefined);
   }, [opening, forgetOpening]);
 
+  /* An issued quotation is changed as its next revision, under the same number. */
+  const reopen = useMutation({
+    mutationFn: (quotation: Quotation) => api.quotations.revise(quotation.id, "Edited"),
+    onSuccess: (created) => {
+      void client.invalidateQueries({ queryKey: ["sales"] });
+      onEdit?.(created.id);
+    },
+    onError: (error) => toast.show("error", describe(error).message),
+  });
+
   const remove = useMutation({
     mutationFn: (quotation: Quotation) => api.quotations.remove(quotation.id),
     onSuccess: (_, quotation) => {
@@ -442,7 +452,13 @@ export function Quotations({
                               onSelect: () => setDeciding(item),
                             },
                           canManage &&
-                            ["issued", "accepted", "rejected", "expired"].includes(item.state) && {
+                            onEdit !== undefined &&
+                            item.state === "issued" && {
+                              label: "Edit",
+                              onSelect: () => reopen.mutate(item),
+                            },
+                          canManage &&
+                            ["accepted", "rejected", "expired"].includes(item.state) && {
                               label: "Revise",
                               onSelect: () => setRevising(item),
                             },

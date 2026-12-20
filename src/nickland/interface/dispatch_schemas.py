@@ -56,6 +56,17 @@ class DispatchContract(Contract):
     override_reason: str | None = Field(default=None, max_length=300)
 
 
+class ShipmentDetailsContract(Contract):
+    mode: str = Field(pattern="^(carrier|own_vehicle|courier|collection)$")
+    package_count: int = Field(ge=0, le=9999)
+    carrier: str | None = Field(default=None, max_length=160)
+    driver: str | None = Field(default=None, max_length=160)
+    vehicle: str | None = Field(default=None, max_length=80)
+    destination: str | None = Field(default=None, max_length=500)
+    tracking_reference: str | None = Field(default=None, max_length=120)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
 class OutcomeContract(_Figures):
     shipment_line_id: uuid.UUID
     delivered: Decimal

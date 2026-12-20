@@ -30,14 +30,16 @@ import {
   Skeleton,
   StatusChip,
   Tabs,
+  TextArea,
   TextInput,
   type Tone,
   useToast,
 } from "@/components/primitives";
 import { usePurge } from "@/components/purge";
+import { LinesEditor, type AmendLine } from "@/components/amend";
 import { isZero } from "@/lib/decimal";
 import { describe } from "@/lib/errors";
-import { date as formatDate, money, quantity } from "@/lib/format";
+import { date as formatDate, money, quantity, editable } from "@/lib/format";
 import { useDetour, useResume } from "@/lib/detour";
 import { useCurrency, useSession } from "@/lib/session";
 import { useInstruction } from "@/lib/view";
@@ -932,6 +934,7 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
   const [promisedOn, setPromisedOn] = useState("");
   const [creditQuantities, setCreditQuantities] = useState<Record<string, string>>({});
   const [generating, setGenerating] = useState(false);
+  const [editing, setEditing] = useState(false);
   const purge = usePurge();
 
   const refresh = () => {
@@ -1008,6 +1011,8 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
   }
 
   if (purge.dialog) return <>{purge.dialog}</>;
+
+  if (data && editing) return <EditInvoiceDialog invoice={data} onClose={() => setEditing(false)} />;
 
   return (
     <Dialog title={data ? `Invoice ${data.number}` : "Invoice"} size="lg" onClose={onClose}>
@@ -1100,7 +1105,14 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
               <div className="grow" />
               <RowMenu
                 label={`More for ${data.number}`}
-                items={[purge.item("invoice", invoiceId, onClose)]}
+                items={[
+                  can("sales_invoice.issue") &&
+                    data.origin === "sales_order" && {
+                      label: "Edit",
+                      onSelect: () => setEditing(true),
+                    },
+                  purge.item("invoice", invoiceId, onClose),
+                ]}
               />
             </div>
           ) : null}
@@ -1175,6 +1187,113 @@ function InvoiceDialog({ invoiceId, onClose }: { invoiceId: string; onClose: () 
           ) : null}
         </div>
       )}
+    </Dialog>
+  );
+}
+
+function EditInvoiceDialog({ invoice, onClose }: { invoice: SalesInvoice; onClose: () => void }) {
+  const currency = useCurrency();
+  const toast = useToast();
+  const queries = useQueryClient();
+  const [lines, setLines] = useState<AmendLine[]>(() =>
+    invoice.lines.map((line) => ({
+      line_id: line.id,
+      product_id: null,
+      description: line.description,
+      quantity: editable(line.quantity),
+      price: editable(line.unit_price),
+      floor: Number(line.quantity_credited),
+    })),
+  );
+  const [issuedOn, setIssuedOn] = useState(invoice.issued_on);
+  const [dueOn, setDueOn] = useState(invoice.due_on);
+  const [reference, setReference] = useState(invoice.customer_reference ?? "");
+  const [notes, setNotes] = useState(invoice.notes ?? "");
+  const save = useMutation({
+    mutationFn: () =>
+      api.receivables.amendInvoice(invoice.id, {
+        lines: lines.map((line) => ({
+          line_id: line.line_id!,
+          description: line.description,
+          quantity: line.quantity,
+          unit_price: line.price,
+        })),
+        issued_on: issuedOn || null,
+        due_on: dueOn && dueOn !== invoice.due_on ? dueOn : null,
+        customer_reference: reference || null,
+        notes: notes || null,
+      }),
+    onSuccess: (updated) => {
+      void queries.invalidateQueries({ queryKey: ["receivables"] });
+      void queries.invalidateQueries({ queryKey: ["sales"] });
+      void queries.invalidateQueries({ queryKey: ["documents"] });
+      toast.show("success", `Invoice ${updated.number} saved.`);
+      onClose();
+    },
+  });
+  return (
+    <Dialog
+      size="lg"
+      title={`Edit invoice ${invoice.number}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button tone="plain" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            tone="primary"
+            onClick={() => save.mutate()}
+            busy={save.isPending}
+            disabled={lines.length === 0 || lines.some((line) => !line.description.trim())}
+          >
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="stack gap-4">
+        {save.isError ? <Alert tone="error" title={describe(save.error).message} /> : null}
+        <LinesEditor
+          lines={lines}
+          onChange={setLines}
+          priceLabel="Unit price"
+          currency={currency}
+          canAdd={false}
+        />
+        <div className="form-grid">
+          <Field label="Invoice date">
+            {(id) => (
+              <TextInput
+                id={id}
+                type="date"
+                value={issuedOn}
+                onChange={(event) => setIssuedOn(event.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="Due on">
+            {(id) => (
+              <TextInput
+                id={id}
+                type="date"
+                value={dueOn}
+                onChange={(event) => setDueOn(event.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="Customer reference" optional>
+            {(id) => (
+              <TextInput id={id} value={reference} onChange={(event) => setReference(event.target.value)} />
+            )}
+          </Field>
+        </div>
+        <Field label="Notes" optional>
+          {(id) => (
+            <TextArea id={id} rows={2} value={notes} onChange={(event) => setNotes(event.target.value)} />
+          )}
+        </Field>
+      </div>
     </Dialog>
   );
 }

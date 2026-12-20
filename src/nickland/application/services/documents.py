@@ -20,7 +20,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DbSession
 
 from nickland.application.audit import AuditRecorder
@@ -452,26 +452,42 @@ class DocumentRecordService:
         source_type: str | None = None,
         source_id: uuid.UUID | None = None,
         party_id: uuid.UUID | None = None,
+        replacing: IssuedDocument | None = None,
     ) -> IssuedDocument:
         """Keep the bytes that were produced, with their hash.
 
         The snapshot is what a reprint serves. Re-rendering later could differ — a
         price list moved, a template was amended, an address was corrected — and a
         reprint that differs from the customer's copy is worse than no reprint.
+
+        ``replacing`` is the copy this one replaces after its record was edited: the new
+        copy carries the same number, and the earlier one is kept, marked as replaced.
         """
-        actor.require("document.issue")
+        if replacing is None:
+            # A revised copy is part of the edit that made it, which was permitted itself.
+            actor.require("document.issue")
         business_id = _business_of(actor)
         number = validate_document_number(context.number)
-        duplicate = self._db.scalar(
-            select(IssuedDocument.id).where(
-                IssuedDocument.business_id == business_id, IssuedDocument.number == number
+        if replacing is not None:
+            if replacing.number != number or replacing.business_id != business_id:
+                raise ConflictError("A revised copy carries the number of the copy it replaces.")
+            latest = self._db.scalar(
+                select(func.max(IssuedDocument.copy_number)).where(
+                    IssuedDocument.business_id == business_id, IssuedDocument.number == number
+                )
             )
-        )
-        if duplicate is not None:
-            raise ConflictError(
-                f"Document {number} has already been issued. A number is never reused.",
-                number=number,
+            context.copy = (latest or 1) + 1
+        else:
+            duplicate = self._db.scalar(
+                select(IssuedDocument.id).where(
+                    IssuedDocument.business_id == business_id, IssuedDocument.number == number
+                )
             )
+            if duplicate is not None:
+                raise ConflictError(
+                    f"Document {number} has already been issued. A number is never reused.",
+                    number=number,
+                )
 
         issued = IssuedDocument(
             business_id=business_id,
@@ -480,6 +496,7 @@ class DocumentRecordService:
             template_fk=template.id,
             template_version=template.version,
             number=number,
+            copy_number=context.copy if replacing is not None else 1,
             kind=document_type.kind,
             issued_on=context.issued_on,
             issued_at=self._clock.now(),
@@ -495,10 +512,14 @@ class DocumentRecordService:
         )
         self._db.add(issued)
         self._db.flush()
+        if replacing is not None:
+            replacing.replaced_at = issued.issued_at
+            replacing.replaced_by_fk = issued.id
+            self._db.flush()
 
         self._audit.record(
             actor,
-            "document_issued",
+            "document_reissued" if replacing is not None else "document_issued",
             entity_type="issued_document",
             entity_id=issued.id,
             entity_label=f"{document_type.name} {number}",
@@ -508,6 +529,9 @@ class DocumentRecordService:
                 "template_version": template.version,
                 "content_hash": issued.content_hash,
                 "bytes": issued.byte_count,
+                **(
+                    {"copy": issued.copy_number, "replaces": str(replacing.id)} if replacing else {}
+                ),
             },
         )
         return issued

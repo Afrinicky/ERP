@@ -41,5 +41,6 @@ The following are already specified in full and require no further module docume
 - Automatic product SKUs — [specification](product-sku.md), added 2026-12-19
 - Categories and units: automatic codes, amending and deleting — [specification](categories.md), added 2026-12-20
 - Permanent deletion of any record — [ADR-0012](../decisions/adr-0012-permanent-delete.md), added 2026-12-20
+- Editing issued and posted records in place — [ADR-0013](../decisions/adr-0013-edit-after-issue.md), added 2026-12-20
 - Budgets, forecasting, profitability and analytics — [module specification](analytics.md), written at the commencement of Phase 13
 - Access control — [module specification](access-control.md): roles, individual exceptions, sessions and the sign-in policy

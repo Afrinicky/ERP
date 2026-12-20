@@ -173,6 +173,7 @@ class DocumentRenderService:
                     IssuedDocument.number == number,
                     IssuedDocument.source_type == "quotation",
                     IssuedDocument.source_id == quotation_id,
+                    IssuedDocument.replaced_at.is_(None),
                 )
             )
             if kept is not None:
@@ -227,6 +228,7 @@ class DocumentRenderService:
                 IssuedDocument.business_id == business_id,
                 IssuedDocument.source_type == "purchase_order",
                 IssuedDocument.source_id == order_id,
+                IssuedDocument.replaced_at.is_(None),
             )
             .order_by(IssuedDocument.issued_at.desc())
             .limit(1)
@@ -307,6 +309,7 @@ class DocumentRenderService:
         source_id: uuid.UUID | None = None,
         party_id: uuid.UUID | None = None,
         payment: PaymentChoice | None = None,
+        replacing: IssuedDocument | None = None,
     ) -> IssuedDocument:
         """Render a document and keep what was produced.
 
@@ -349,6 +352,7 @@ class DocumentRenderService:
             source_type=source_type,
             source_id=source_id,
             party_id=party_id,
+            replacing=replacing,
         )
 
     def issue_for_shipment(
@@ -413,6 +417,103 @@ class DocumentRenderService:
         pos = PosService(self._db, clock=self._clock)
         sale = pos.require_sale(actor, sale_id)
         return render_thermal_text(pos.receipt_context(actor, sale), width=width)
+
+    def reprint_after_edit(
+        self, actor: AnyActor, source_type: str, source_id: uuid.UUID
+    ) -> list[IssuedDocument]:
+        """Print again every current copy issued from a record that was just edited.
+
+        Each new copy carries the number the customer already holds, says on its face
+        that it is a revised copy, and replaces the earlier one, which is kept as it was
+        sent. A copy the business cancelled is left alone.
+        """
+        business_id = _business_of(actor)
+        current = list(
+            self._db.scalars(
+                select(IssuedDocument)
+                .where(
+                    IssuedDocument.business_id == business_id,
+                    IssuedDocument.source_type == source_type,
+                    IssuedDocument.source_id == source_id,
+                    IssuedDocument.replaced_at.is_(None),
+                    IssuedDocument.cancelled_at.is_(None),
+                )
+                .order_by(IssuedDocument.issued_at)
+            )
+        )
+        return [self.reprint_copy(actor, earlier) for earlier in current]
+
+    def reprint_copy(self, actor: AnyActor, earlier: IssuedDocument) -> IssuedDocument:
+        """Render ``earlier`` again from its record as it stands, under the same number."""
+        from nickland.application.services.dispatch import DispatchService
+        from nickland.application.services.document_sources import DocumentSourceService
+        from nickland.application.services.pos import PosService
+        from nickland.persistence.document_models import DocumentType
+
+        if earlier.replaced_at is not None:
+            raise ValidationError(
+                f"Copy {earlier.copy_number} of {earlier.number} was already replaced."
+            )
+        if earlier.source_id is None:
+            raise ValidationError(f"{earlier.number} was not issued from a record.")
+        document_type = self._db.get(DocumentType, earlier.type_fk)
+        if document_type is None:
+            raise NotFoundError("Document type not found.")
+        kind = DocumentKind(earlier.kind)
+        sources = DocumentSourceService(self._db, clock=self._clock)
+        source_id = earlier.source_id
+        if earlier.source_type == "quotation":
+            context = sources.context_for_quotation(actor, source_id, kind, number=earlier.number)
+        elif earlier.source_type == "sales_invoice":
+            context = sources.context_for_invoice(actor, source_id, kind, number=earlier.number)
+        elif earlier.source_type == "purchase_order":
+            context = sources.context_for_purchase_order(actor, source_id, kind)
+        elif earlier.source_type == "shipment":
+            dispatch = DispatchService(self._db, clock=self._clock)
+            context = dispatch.context(
+                actor, dispatch.require(actor, source_id), kind, number=earlier.number
+            )
+        elif earlier.source_type == "pos_sale":
+            pos = PosService(self._db, clock=self._clock)
+            context = pos.receipt_context(actor, pos.require_sale(actor, source_id))
+        else:
+            raise ValidationError(f"{earlier.number} cannot be printed again from its record.")
+        context.number = earlier.number
+        issued = self.issue(
+            actor,
+            document_type.code,
+            context,
+            page=PageFormat(earlier.page_format),
+            source_type=earlier.source_type,
+            source_id=source_id,
+            party_id=earlier.party_fk,
+            replacing=earlier,
+        )
+        self._point_at(earlier, issued)
+        return issued
+
+    def _point_at(self, earlier: IssuedDocument, issued: IssuedDocument) -> None:
+        """Records that point at the earlier copy point at the new one."""
+        from sqlalchemy import update
+
+        from nickland.application.services.dispatch import DOCUMENT_FIELD
+        from nickland.persistence.dispatch_models import Shipment
+        from nickland.persistence.finance_models import SalesInvoice
+        from nickland.persistence.pos_models import PosSale
+
+        for model, column in (
+            (SalesInvoice, "document_fk"),
+            (PosSale, "receipt_fk"),
+            *((Shipment, field) for field in DOCUMENT_FIELD.values()),
+        ):
+            attribute = getattr(model, column)
+            self._db.execute(
+                update(model)
+                .where(attribute == earlier.id)
+                .values({column: issued.id})
+                .execution_options(synchronize_session="fetch")
+            )
+        self._db.flush()
 
     def reprint(self, actor: AnyActor, document_id: uuid.UUID) -> RenderedDocument:
         """Serve the stored snapshot, so a reprint matches the copy already sent."""

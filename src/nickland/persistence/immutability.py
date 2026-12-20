@@ -60,11 +60,14 @@ ISSUED_FIELDS_AFTER_ISSUE = frozenset(
         "cancelled_at",
         "cancelled_by_id",
         "cancellation_reason",
+        "replaced_at",
+        "replaced_by_fk",
     }
 )
 """What may still change on an issued document.
 
-Only the three columns that record its cancellation. The bytes, the hash, the number
+Only the columns that record its cancellation, or that it was replaced by a later copy
+printed after the record was edited. The bytes, the hash, the number
 and the template version are what a reprint serves, and a reprint that differs from
 the copy the customer holds is worse than no reprint at all.
 """

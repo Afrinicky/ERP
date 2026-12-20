@@ -7,6 +7,9 @@
 
 import type {
   Acceptance,
+  InvoiceAmendment,
+  SalesOrderAmendment,
+  ShipmentDetails,
   PurgeKind,
   PurgePlan,
   AccessPolicy,
@@ -1142,6 +1145,8 @@ export const api = {
         customer_id: customerId,
       }),
     read: (orderId: string) => request<SalesOrder>('GET', `/orders/${orderId}`),
+    amend: (orderId: string, payload: SalesOrderAmendment) =>
+      request<SalesOrder>('PUT', `/orders/${orderId}`, payload),
     cancelLine: (orderId: string, lineId: string, payload: { quantity: string; reason: string }) =>
       request<SalesOrder>('POST', `/orders/${orderId}/lines/${lineId}/cancel`, payload),
     cancel: (orderId: string, reason: string) =>
@@ -1206,6 +1211,9 @@ export const api = {
       request<SalesInvoice[]>('GET', '/receivables/invoices', undefined, query),
     invoice: (invoiceId: string) =>
       request<SalesInvoice>('GET', `/receivables/invoices/${invoiceId}`),
+    /** Change a posted invoice in place: books, tax and the printed copy follow. */
+    amendInvoice: (invoiceId: string, payload: InvoiceAmendment) =>
+      request<SalesInvoice>('PUT', `/receivables/invoices/${invoiceId}`, payload),
     credit: (
       invoiceId: string,
       payload: { lines: { invoice_line_id: string; quantity: string }[]; reason: string },
@@ -1631,6 +1639,9 @@ export const api = {
       query: { state?: string; supplier_id?: string; sales_order_id?: string; limit?: number } = {},
     ) => request<PurchaseOrder[]>('GET', '/purchases/orders', undefined, query),
     order: (orderId: string) => request<PurchaseOrder>('GET', `/purchases/orders/${orderId}`),
+    /** Change an order in place, sent or not; its printed copy is reprinted. */
+    amend: (orderId: string, payload: PurchaseOrderInput) =>
+      request<PurchaseOrder>('PUT', `/purchases/orders/${orderId}`, payload),
     approve: (orderId: string) =>
       request<PurchaseOrder>('POST', `/purchases/orders/${orderId}/approve`),
     issue: (orderId: string) =>
@@ -1866,6 +1877,8 @@ export const api = {
     shipments: (query: { order_id?: string; state?: string } = {}) =>
       request<Shipment[]>('GET', '/dispatch/shipments', undefined, query),
     shipment: (shipmentId: string) => request<Shipment>('GET', `/dispatch/shipments/${shipmentId}`),
+    amend: (shipmentId: string, payload: ShipmentDetails) =>
+      request<Shipment>('PUT', `/dispatch/shipments/${shipmentId}`, payload),
     shippable: (orderId: string) =>
       request<ShippableLine[]>('GET', `/dispatch/orders/${orderId}/lines`),
     prepare: (payload: {

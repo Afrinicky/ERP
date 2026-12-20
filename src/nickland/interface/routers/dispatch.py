@@ -36,6 +36,7 @@ from nickland.interface.dispatch_schemas import (
     PackContract,
     PrepareContract,
     ProofReply,
+    ShipmentDetailsContract,
     ShipmentLineReply,
     ShipmentReply,
     ShippableLineReply,
@@ -248,6 +249,34 @@ def dispatch_shipment(
             override_reason=payload.override_reason,
         ),
     )
+    return _reply(reports, shipment)
+
+
+@router.put("/shipments/{shipment_id}", response_model=ShipmentReply, summary="Edit the details")
+def amend_shipment(
+    shipment_id: uuid.UUID,
+    payload: ShipmentDetailsContract,
+    actor: ActorDependency,
+    dispatch: DispatchDependency,
+    documents: DocumentDependency,
+    reports: InventoryReportDependency,
+) -> ShipmentReply:
+    """Correct how the goods travel. Its waybill and delivery note are printed again."""
+    shipment = dispatch.amend_details(
+        actor,
+        shipment_id,
+        DispatchDraft(
+            mode=payload.mode,
+            package_count=payload.package_count,
+            carrier=payload.carrier,
+            driver=payload.driver,
+            vehicle=payload.vehicle,
+            destination=payload.destination,
+            tracking_reference=payload.tracking_reference,
+        ),
+        notes=payload.notes,
+    )
+    documents.reprint_after_edit(actor, "shipment", shipment.id)
     return _reply(reports, shipment)
 
 
