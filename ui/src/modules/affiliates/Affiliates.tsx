@@ -21,15 +21,17 @@ import {
   EmptyState,
   Field,
   Measure,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
   TextArea,
   TextInput,
-  useToast,
   type Tone,
+  useToast,
 } from "@/components/primitives";
 import { ContextBar, PageHeading, WorkSurface } from "@/components/shell";
+import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, percent } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
@@ -53,6 +55,7 @@ export function Affiliates() {
   const [paying, setPaying] = useState<CommissionAccrual | null>(null);
   const [overriding, setOverriding] = useState<CommissionAccrual | null>(null);
   const [cancelling, setCancelling] = useState<CommissionAccrual | null>(null);
+  const purge = usePurge();
 
   const totals = useQuery({
     queryKey: ["commissions", "totals"],
@@ -250,6 +253,10 @@ export function Affiliates() {
                               </Button>
                             </>
                           ) : null}
+                          <RowMenu
+                            label="More for this commission"
+                            items={[purge.item("commission", row.id)]}
+                          />
                         </td>
                       </tr>
                     ))}
@@ -260,6 +267,7 @@ export function Affiliates() {
           </Card>
         </div>
 
+        {purge.dialog}
         {paying ? (
           <PayDialog accrual={paying} onClose={() => setPaying(null)} />
         ) : null}

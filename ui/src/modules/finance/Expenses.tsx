@@ -17,14 +17,16 @@ import {
   EmptyState,
   Field,
   RadioGroup,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
   Tabs,
   TextInput,
-  useToast,
   type Tone,
+  useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, money } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
@@ -47,6 +49,7 @@ export function Expenses() {
   const [recording, setRecording] = useState(false);
   const [settling, setSettling] = useState<ExpenseRecord | null>(null);
   const [rejecting, setRejecting] = useState<ExpenseRecord | null>(null);
+  const purge = usePurge();
 
   const state = view === "all" || view === "recurring" ? undefined : view;
   const list = useQuery({
@@ -173,6 +176,10 @@ export function Expenses() {
                             Pay
                           </Button>
                         ) : null}
+                        <RowMenu
+                          label={`More for ${item.number}`}
+                          items={[purge.item("expense", item.id)]}
+                        />
                       </div>
                     </td>
                   </tr>
@@ -184,6 +191,7 @@ export function Expenses() {
       )}
 
       {recording ? <ExpenseDialog onClose={() => setRecording(false)} /> : null}
+      {purge.dialog}
       {settling ? <SettleDialog expense={settling} onClose={() => setSettling(null)} /> : null}
       {rejecting ? (
         <ConfirmDialog
@@ -462,6 +470,7 @@ function Recurring() {
   const queries = useQueryClient();
   const { can } = useSession();
   const list = useQuery({ queryKey: ["expenses", "recurring"], queryFn: api.expenses.recurring });
+  const purge = usePurge();
   const raise = useMutation({
     mutationFn: api.expenses.raiseDue,
     onSuccess: (raised) => {
@@ -474,6 +483,8 @@ function Recurring() {
     onError: (error) => toast.show("error", describe(error).message),
   });
   return (
+    <>
+    {purge.dialog}
     <Card
       title="Recurring expenses"
       actions={
@@ -496,6 +507,7 @@ function Recurring() {
               <th>Frequency</th>
               <th>Next due</th>
               <th className="numeric">Amount</th>
+              <th style={{ width: "4%" }} />
             </tr>
           </thead>
           <tbody>
@@ -509,11 +521,18 @@ function Recurring() {
                 <td style={{ textTransform: "capitalize" }}>{item.frequency}</td>
                 <td>{formatDate(item.next_due)}</td>
                 <td className="numeric">{money(item.net, currency)}</td>
+                <td className="table__actions">
+                  <RowMenu
+                    label={`More for ${item.name}`}
+                    items={[purge.item("recurring-expense", item.id)]}
+                  />
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
     </Card>
+    </>
   );
 }

@@ -17,6 +17,7 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
   Select,
   Skeleton,
   Stepper,
@@ -24,6 +25,7 @@ import {
   TextInput,
   useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, quantity } from "@/lib/format";
 
@@ -38,6 +40,7 @@ export function Inspection({ canInspect }: { canInspect: boolean }) {
   });
   const [inspecting, setInspecting] = useState<StockPosition | null>(null);
   const [returning, setReturning] = useState<StockPosition | null>(null);
+  const purge = usePurge();
 
   const held = (positions.data ?? []).filter((row) => Number(row.quarantine) > 0);
   const rejected = (positions.data ?? []).filter((row) => Number(row.rejected) > 0);
@@ -144,6 +147,7 @@ export function Inspection({ canInspect }: { canInspect: boolean }) {
                     Failed
                   </th>
                   <th style={{ width: "16%" }}>Inspector</th>
+                  <th style={{ width: "4%" }} />
                 </tr>
               </thead>
               <tbody>
@@ -158,6 +162,12 @@ export function Inspection({ canInspect }: { canInspect: boolean }) {
                     <td className="numeric">{quantity(item.quantity_passed)}</td>
                     <td className="numeric">{quantity(item.quantity_failed)}</td>
                     <td>{item.inspector ?? "—"}</td>
+                    <td className="table__actions">
+                      <RowMenu
+                        label={`More for this inspection`}
+                        items={[purge.item("inspection", item.id)]}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -170,6 +180,7 @@ export function Inspection({ canInspect }: { canInspect: boolean }) {
         <InspectDialog position={inspecting} onClose={() => setInspecting(null)} />
       ) : null}
       {returning ? <ReturnDialog position={returning} onClose={() => setReturning(null)} /> : null}
+      {purge.dialog}
     </div>
   );
 }

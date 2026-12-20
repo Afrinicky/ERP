@@ -43,6 +43,15 @@ class CreateUnitContract(Contract):
     decimal_places: int = Field(default=0, ge=0, le=6)
 
 
+class AmendUnitContract(Contract):
+    """What may be changed on a unit; only the fields sent are changed."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    plural_name: str | None = Field(default=None, max_length=60)
+    decimal_places: int | None = Field(default=None, ge=0, le=6)
+    is_active: bool | None = None
+
+
 class ConvertContract(Contract):
     amount: Decimal
     from_unit_id: uuid.UUID
@@ -69,12 +78,28 @@ class CategoryReply(Reply):
 
 
 class CreateCategoryContract(Contract):
-    code: str = Field(min_length=3, max_length=40)
+    code: str | None = Field(default=None, max_length=40)
+    """Left out or blank, the code is made from the name."""
     name: str = Field(min_length=1, max_length=120)
     parent_id: uuid.UUID | None = None
     description: str | None = Field(default=None, max_length=2000)
     default_tax_code: str | None = Field(default=None, max_length=40)
     display_order: int = Field(default=0, ge=0, le=9999)
+
+
+class AmendCategoryContract(Contract):
+    """What may be changed on a category; only the fields sent are changed."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    code: str | None = Field(default=None, max_length=40)
+    """Blank gives the code made from the name."""
+    parent_id: uuid.UUID | None = None
+    description: str | None = Field(default=None, max_length=2000)
+    is_active: bool | None = None
+
+
+class NextCategoryCodeReply(Reply):
+    code: str
 
 
 class AttributeReply(Reply):

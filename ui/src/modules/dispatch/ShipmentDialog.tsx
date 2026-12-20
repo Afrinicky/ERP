@@ -7,6 +7,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
+import { showDocument } from "@/lib/paper";
 import type { DocumentLink, PaymentChoice, Shipment } from "@/api/types";
 import { RecordLink, Related } from "@/components/links";
 import { GenerateDocumentDialog } from "@/components/payment";
@@ -113,8 +114,7 @@ export function ShipmentDialog({
     mutationFn: async ({ kind, choice }: { kind: DocumentKindName; choice?: PaymentChoice }) => {
       const issued = await api.dispatch.issueDocument(shipmentId, kind, choice);
       const url = await api.documents.file(issued.id);
-      window.open(url, "_blank", "noreferrer");
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      await showDocument(url, issued.number);
       return issued;
     },
     onSuccess: () => {

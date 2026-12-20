@@ -87,6 +87,10 @@ class IssuedDocumentReply(Reply):
     content_hash: str
     byte_count: int
     cancelled_at: datetime | None
+    copy_number: int = 1
+    replaced_at: datetime | None = None
+    source_type: str | None = None
+    source_id: uuid.UUID | None = None
 
 
 class ThermalPreviewReply(Reply):

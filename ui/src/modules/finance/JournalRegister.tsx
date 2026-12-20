@@ -18,16 +18,18 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
   SearchField,
   Select,
   StatusChip,
   TableSkeleton,
   TextArea,
   TextInput,
+  type Tone,
   TotalDisplay,
   useToast,
-  type Tone,
 } from '@/components/primitives';
+import { usePurge } from '@/components/purge';
 import { difference, isNegative, isZero, magnitude, sum } from '@/lib/decimal';
 import { describe, fieldError } from '@/lib/errors';
 import { date as formatDate, money } from '@/lib/format';
@@ -483,6 +485,7 @@ function EntryDialog({ entry, onClose }: { entry: JournalEntry; onClose: () => v
   const { can } = useSession();
   const [reversing, setReversing] = useState(false);
   const [decision, setDecision] = useState<'approve' | 'reject' | null>(null);
+  const purge = usePurge();
 
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ['journals'] });
@@ -516,6 +519,8 @@ function EntryDialog({ entry, onClose }: { entry: JournalEntry; onClose: () => v
 
   const pending = entry.state === 'pending_approval';
 
+  if (purge.dialog) return <>{purge.dialog}</>;
+
   return (
     <Dialog
       title={entry.number ?? 'Journal entry'}
@@ -526,6 +531,10 @@ function EntryDialog({ entry, onClose }: { entry: JournalEntry; onClose: () => v
           <StatusChip tone={STATE_TONE[entry.state] ?? 'neutral'}>
             {STATE_LABEL[entry.state] ?? entry.state}
           </StatusChip>
+          <RowMenu
+            label={`More for ${entry.number ?? 'this entry'}`}
+            items={[purge.item('journal', entry.id, onClose)]}
+          />
           <div className="grow" />
           <Button tone="plain" onClick={onClose}>
             Close

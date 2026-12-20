@@ -14,6 +14,7 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
@@ -21,9 +22,10 @@ import {
   Tabs,
   TextArea,
   TextInput,
-  useToast,
   type Tone,
+  useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, dateTime, editable, money } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
@@ -43,6 +45,7 @@ export function Budgets() {
   const currency = useCurrency();
   const [openId, setOpenId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const purge = usePurge();
   const list = useQuery({ queryKey: ["planning", "budgets"], queryFn: api.planning.budgets });
 
   if (openId)
@@ -77,6 +80,7 @@ export function Budgets() {
                 <th>Status</th>
                 <th>Owner</th>
                 <th className="numeric">Planned</th>
+                <th style={{ width: "4%" }} />
               </tr>
             </thead>
             <tbody>
@@ -103,12 +107,19 @@ export function Budgets() {
                   </td>
                   <td>{item.owner ?? "—"}</td>
                   <td className="numeric">{money(item.total, currency)}</td>
+                  <td className="table__actions">
+                    <RowMenu
+                      label={`More for ${item.name}`}
+                      items={[purge.item("budget", item.id)]}
+                    />
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
       </Card>
+      {purge.dialog}
       {creating ? (
         <BudgetDialog
           onClose={() => setCreating(false)}

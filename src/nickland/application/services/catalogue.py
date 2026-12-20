@@ -21,6 +21,7 @@ from nickland.domain.catalogue import (
     assert_bundle_valid,
     assert_expiry_consistent,
     assert_tracking_consistent,
+    category_code,
     derive_variant_sku,
     sku_category,
     sku_initials,
@@ -117,11 +118,39 @@ class CatalogueService:
             )
         )
 
+    def next_category_code(
+        self, actor: AnyActor, *, name: str, keeping: uuid.UUID | None = None
+    ) -> str:
+        """The code a category of this name would be given now: its initials, and a
+        number after them where a category already has that code. ``keeping`` is the
+        category being amended, whose own code does not count as taken."""
+        actor.require("product.manage")
+        return self._free_category_code(actor, category_code(name), keeping=keeping)
+
+    def _free_category_code(
+        self, actor: AnyActor, base: str, *, keeping: uuid.UUID | None = None
+    ) -> str:
+        taken = set(
+            self._db.scalars(
+                select(ProductCategory.code).where(
+                    ProductCategory.business_id == actor.business_id,
+                    ProductCategory.code.startswith(base),
+                    *([ProductCategory.id != keeping] if keeping else []),
+                )
+            )
+        )
+        if base not in taken:
+            return base
+        for suffix in range(2, 1000):
+            if f"{base}{suffix}" not in taken:
+                return f"{base}{suffix}"
+        raise ConflictError("No free category code is left for this name. Type one.")
+
     def create_category(
         self,
         actor: AnyActor,
         *,
-        code: str,
+        code: str | None = None,
         name: str,
         parent_id: uuid.UUID | None = None,
         description: str | None = None,
@@ -129,18 +158,22 @@ class CatalogueService:
         display_order: int = 0,
     ) -> ProductCategory:
         actor.require("product.manage")
-        category_code = validate_code(code, field="code")[:40]
         if not name.strip():
             raise ValidationError("A category name is required.", field="name")
+        chosen = (
+            validate_code(code, field="code")[:40]
+            if code and code.strip()
+            else self._free_category_code(actor, category_code(name))
+        )
 
         existing = self._db.scalar(
             select(ProductCategory).where(
                 ProductCategory.business_id == actor.business_id,
-                ProductCategory.code == category_code,
+                ProductCategory.code == chosen,
             )
         )
         if existing is not None:
-            raise ConflictError(f"A category with code {category_code!r} already exists.")
+            raise ConflictError(f"A category with code {chosen!r} already exists.", field="code")
 
         parent: ProductCategory | None = None
         if parent_id is not None:
@@ -152,7 +185,7 @@ class CatalogueService:
 
         category = ProductCategory(
             business_id=actor.business_id,
-            code=category_code,
+            code=chosen,
             name=name.strip(),
             description=description or None,
             parent_fk=parent.id if parent else None,
@@ -176,6 +209,99 @@ class CatalogueService:
             after={"code": category.code, "name": category.name},
         )
         return category
+
+    def amend_category(
+        self, actor: AnyActor, category_id: uuid.UUID, changes: dict[str, Any]
+    ) -> ProductCategory:
+        """Rename, recode, move or withdraw a category.
+
+        Moving a category carries everything beneath it, so its descendants' paths and
+        depths are rewritten with it; a category cannot be moved beneath itself. Products
+        keep their category, and SKUs already given keep the letters they were given.
+        """
+        actor.require("product.manage")
+        category = self._require_category(actor, category_id)
+        before = {
+            "code": category.code,
+            "name": category.name,
+            "parent_fk": str(category.parent_fk) if category.parent_fk else None,
+            "is_active": category.is_active,
+        }
+
+        if "name" in changes:
+            name = str(changes["name"] or "").strip()
+            if not name:
+                raise ValidationError("A category name is required.", field="name")
+            category.name = name[:120]
+        if "code" in changes:
+            raw = str(changes["code"] or "").strip()
+            chosen = (
+                validate_code(raw, field="code")[:40]
+                if raw
+                else self._free_category_code(
+                    actor, category_code(category.name), keeping=category.id
+                )
+            )
+            clash = self._db.scalar(
+                select(ProductCategory.id).where(
+                    ProductCategory.business_id == actor.business_id,
+                    ProductCategory.code == chosen,
+                    ProductCategory.id != category.id,
+                )
+            )
+            if clash is not None:
+                raise ConflictError(
+                    f"A category with code {chosen!r} already exists.", field="code"
+                )
+            category.code = chosen
+        if "description" in changes:
+            category.description = str(changes["description"] or "").strip() or None
+        if "is_active" in changes and changes["is_active"] is not None:
+            category.is_active = bool(changes["is_active"])
+        if "parent_id" in changes:
+            self._move_category(actor, category, changes["parent_id"])
+
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "category_amended",
+            entity_type="product_category",
+            entity_id=category.id,
+            entity_label=category.name,
+            before=before,
+            after={
+                "code": category.code,
+                "name": category.name,
+                "parent_fk": str(category.parent_fk) if category.parent_fk else None,
+                "is_active": category.is_active,
+            },
+        )
+        return category
+
+    def _move_category(
+        self, actor: AnyActor, category: ProductCategory, parent_id: uuid.UUID | None
+    ) -> None:
+        if parent_id == category.parent_fk:
+            return
+        subtree = self.descendants(actor, category.id)
+        parent = self._require_category(actor, parent_id) if parent_id else None
+        if parent is not None and any(item.id == parent.id for item in subtree):
+            raise ValidationError(
+                "A category cannot be placed within itself or a category beneath it.",
+                field="parent_id",
+            )
+        depth = (parent.depth + 1) if parent else 0
+        shift = depth - category.depth
+        if max(item.depth for item in subtree) + shift > 6:
+            raise ValidationError(
+                "A category may be nested six levels deep at most.", field="parent_id"
+            )
+        old_path = category.path
+        new_path = f"{parent.path}/{category.id}" if parent else str(category.id)
+        for item in subtree:
+            item.path = new_path + item.path[len(old_path) :]
+            item.depth += shift
+        category.parent_fk = parent.id if parent else None
 
     def descendants(self, actor: AnyActor, category_id: uuid.UUID) -> list[ProductCategory]:
         """A category and everything beneath it, read from the materialised path."""

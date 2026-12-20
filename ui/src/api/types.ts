@@ -953,6 +953,10 @@ export interface IssuedDocument {
   content_hash: string;
   byte_count: number;
   cancelled_at: string | null;
+  copy_number: number;
+  replaced_at: string | null;
+  source_type: string | null;
+  source_id: string | null;
 }
 
 export interface Acknowledgement {
@@ -1857,6 +1861,8 @@ export type PurchaseOrderState =
   | 'cancelled';
 
 export interface PurchaseLineInput {
+  /** The line being changed, when amending an order. */
+  line_id?: string | null;
   description: string;
   quantity: string;
   unit_cost: string;
@@ -2810,6 +2816,8 @@ export interface SalesInvoice {
   disputed: boolean;
   days_overdue: number;
   credit_override_reason: string | null;
+  customer_reference: string | null;
+  notes: string | null;
   lines: SalesInvoiceLine[];
 }
 
@@ -4045,4 +4053,95 @@ export interface QuotationDraft {
     discount_value: string;
   }[];
   expenses: { category: string; amount: string; reference: string | null; method: string }[];
+}
+
+/* ------------------------------------------------------------------ Permanent delete */
+
+export type PurgeKind =
+  | 'party'
+  | 'product'
+  | 'category'
+  | 'unit'
+  | 'customer-request'
+  | 'quotation'
+  | 'supplier-request'
+  | 'supplier-quotation'
+  | 'sales-order'
+  | 'purchase-order'
+  | 'goods-receipt'
+  | 'supplier-invoice'
+  | 'supplier-payment'
+  | 'supplier-credit-note'
+  | 'invoice'
+  | 'receipt'
+  | 'deposit'
+  | 'credit-note'
+  | 'shipment'
+  | 'pos-sale'
+  | 'pos-refund'
+  | 'transfer'
+  | 'count'
+  | 'inspection'
+  | 'landed-charge'
+  | 'expense'
+  | 'recurring-expense'
+  | 'price-list'
+  | 'customer-price'
+  | 'margin-policy'
+  | 'instalment-plan'
+  | 'discount-limit'
+  | 'commission'
+  | 'journal'
+  | 'document'
+  | 'loan'
+  | 'debt'
+  | 'tax-payment'
+  | 'account-transfer'
+  | 'budget'
+  | 'stock-operation';
+
+export interface PurgePlan {
+  kind: PurgeKind;
+  record_id: string;
+  reference: string;
+  /** Typed exactly (ignoring case and spacing) to confirm. */
+  sentence: string;
+  items: { noun: string; reference: string; root: boolean }[];
+  more: number;
+  counts: { label: string; count: number }[];
+  /** Sent back with the confirmation, so a list that grew since is shown again. */
+  fingerprint: string;
+}
+
+export interface SalesOrderAmendment {
+  lines: {
+    line_id?: string | null;
+    product_id?: string | null;
+    description: string;
+    quantity: string;
+    unit_price: string;
+    specification?: string | null;
+  }[];
+  customer_reference?: string | null;
+  required_by?: string | null;
+  notes?: string | null;
+}
+
+export interface InvoiceAmendment {
+  lines: { line_id: string; description: string; quantity: string; unit_price: string }[];
+  issued_on?: string | null;
+  due_on?: string | null;
+  customer_reference?: string | null;
+  notes?: string | null;
+}
+
+export interface ShipmentDetails {
+  mode: 'carrier' | 'own_vehicle' | 'courier' | 'collection';
+  package_count: number;
+  carrier?: string | null;
+  driver?: string | null;
+  vehicle?: string | null;
+  destination?: string | null;
+  tracking_reference?: string | null;
+  notes?: string | null;
 }

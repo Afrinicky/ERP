@@ -15,6 +15,7 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
   Skeleton,
   StatusChip,
   Stepper,
@@ -22,6 +23,7 @@ import {
   type Tone,
   useToast,
 } from "@/components/primitives";
+import { useCanPurge, usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, quantity } from "@/lib/format";
 
@@ -38,6 +40,9 @@ export function Transfers({ canTransfer }: { canTransfer: boolean }) {
   const client = useQueryClient();
   const toast = useToast();
   const [raising, setRaising] = useState(false);
+  const purge = usePurge();
+  const canPurge = useCanPurge();
+  const actions = canTransfer || canPurge;
   const transfers = useQuery({
     queryKey: ["inventory", "transfers"],
     queryFn: () => api.inventory.transfers(),
@@ -96,7 +101,7 @@ export function Transfers({ canTransfer }: { canTransfer: boolean }) {
                   <th>Items</th>
                   <th style={{ width: "12%" }}>Dispatched</th>
                   <th style={{ width: "12%" }}>Standing</th>
-                  {canTransfer ? <th style={{ width: "18%" }} /> : null}
+                  {actions ? <th style={{ width: "22%" }} /> : null}
                 </tr>
               </thead>
               <tbody>
@@ -114,9 +119,9 @@ export function Transfers({ canTransfer }: { canTransfer: boolean }) {
                     <td>
                       <StatusChip tone={STATE[item.state][1]}>{STATE[item.state][0]}</StatusChip>
                     </td>
-                    {canTransfer ? (
+                    {actions ? (
                       <td className="table__actions">
-                        {item.state === "draft" ? (
+                        {canTransfer && item.state === "draft" ? (
                           <>
                             <Button
                               tone="secondary"
@@ -135,7 +140,7 @@ export function Transfers({ canTransfer }: { canTransfer: boolean }) {
                             </Button>
                           </>
                         ) : null}
-                        {item.state === "dispatched" ? (
+                        {canTransfer && item.state === "dispatched" ? (
                           <Button
                             tone="secondary"
                             size="touch"
@@ -145,6 +150,10 @@ export function Transfers({ canTransfer }: { canTransfer: boolean }) {
                             Receive
                           </Button>
                         ) : null}
+                        <RowMenu
+                          label={`More for ${item.number ?? "transfer"}`}
+                          items={[purge.item("transfer", item.id)]}
+                        />
                       </td>
                     ) : null}
                   </tr>
@@ -155,6 +164,7 @@ export function Transfers({ canTransfer }: { canTransfer: boolean }) {
         )}
       </Card>
       {raising ? <RaiseDialog onClose={() => setRaising(false)} /> : null}
+      {purge.dialog}
     </div>
   );
 }

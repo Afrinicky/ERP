@@ -15,10 +15,12 @@ import {
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
   Skeleton,
   TextInput,
   useToast,
 } from "@/components/primitives";
+import { useCanPurge, usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, money, quantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
@@ -28,6 +30,9 @@ import { MOVEMENT_LABEL, StateChip } from "./shared";
 export function Movements({ canReverse, showCost }: { canReverse: boolean; showCost: boolean }) {
   const currency = useCurrency();
   const [reversing, setReversing] = useState<StockMovementRow | null>(null);
+  const purge = usePurge();
+  const canPurge = useCanPurge();
+  const actions = canReverse || canPurge;
   const movements = useQuery({
     queryKey: ["inventory", "movements"],
     queryFn: () => api.inventory.movements({ limit: 300 }),
@@ -61,13 +66,13 @@ export function Movements({ canReverse, showCost }: { canReverse: boolean; showC
                     Value
                   </th>
                 ) : null}
-                {canReverse ? <th style={{ width: "9%" }} /> : null}
+                {actions ? <th style={{ width: "12%" }} /> : null}
               </tr>
             </thead>
             <tbody>
               {rows.map((row) => {
-                const offer =
-                  canReverse && row.reversible && !firstOfOperation.has(row.operation_id);
+                const first = !firstOfOperation.has(row.operation_id);
+                const offer = canReverse && row.reversible && first;
                 firstOfOperation.add(row.operation_id);
                 return (
                   <tr key={row.id}>
@@ -101,12 +106,18 @@ export function Movements({ canReverse, showCost }: { canReverse: boolean; showC
                         {row.state === "reserved" ? "—" : money(row.value, currency)}
                       </td>
                     ) : null}
-                    {canReverse ? (
+                    {actions ? (
                       <td className="table__actions">
                         {offer ? (
                           <Button tone="plain" size="compact" onClick={() => setReversing(row)}>
                             Reverse
                           </Button>
+                        ) : null}
+                        {first ? (
+                          <RowMenu
+                            label={`More for ${row.reference ?? "this movement"}`}
+                            items={[purge.item("stock-operation", row.operation_id)]}
+                          />
                         ) : null}
                       </td>
                     ) : null}
@@ -118,6 +129,7 @@ export function Movements({ canReverse, showCost }: { canReverse: boolean; showC
         </div>
       )}
       {reversing ? <ReverseDialog row={reversing} onClose={() => setReversing(null)} /> : null}
+      {purge.dialog}
     </Card>
   );
 }

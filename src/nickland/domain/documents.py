@@ -344,6 +344,8 @@ class DocumentContext:
     number: str
     issued_on: date
     issuer: Issuer
+    copy: int = 1
+    """Which printing of the number this is: above 1 once the record was edited after issue."""
     currency_code: str = "GHS"
     currency_symbol: str = "GH₵"
     currency_precision: int = 2

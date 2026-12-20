@@ -14,10 +14,12 @@ import {
   Button,
   Card,
   EmptyState,
+  RowMenu,
   Select,
   Skeleton,
   StatusChip,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { useResume } from "@/lib/detour";
 import { date as formatDate, money, quantity } from "@/lib/format";
 import { useCurrency } from "@/lib/session";
@@ -54,6 +56,7 @@ export function Sourcing({
   /* The request in view is held by the page, in the address. */
   const selected = requestId ?? requests.data?.items[0]?.id ?? "";
   const setSelected = onSelect;
+  const purge = usePurge();
   const [asking, setAsking] = useState<{ restored: AskForm | null } | null>(
     null,
   );
@@ -282,6 +285,7 @@ export function Sourcing({
                   <th style={{ width: "14%" }}>Issued</th>
                   <th style={{ width: "14%" }}>Answer by</th>
                   <th style={{ width: "14%" }}>Standing</th>
+                  <th style={{ width: "4%" }} />
                 </tr>
               </thead>
               <tbody>
@@ -318,6 +322,12 @@ export function Sourcing({
                                 : "Draft"}
                       </StatusChip>
                     </td>
+                    <td className="table__actions">
+                      <RowMenu
+                        label={`More for ${item.number}`}
+                        items={[purge.item("supplier-request", item.id)]}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -344,6 +354,7 @@ export function Sourcing({
                   <th className="numeric" style={{ width: "8%" }}>
                     Lines
                   </th>
+                  <th style={{ width: "4%" }} />
                 </tr>
               </thead>
               <tbody>
@@ -364,6 +375,12 @@ export function Sourcing({
                       {money(item.other_charges, currency)}
                     </td>
                     <td className="numeric">{item.lines.length}</td>
+                    <td className="table__actions">
+                      <RowMenu
+                        label={`More for ${item.reference}`}
+                        items={[purge.item("supplier-quotation", item.id)]}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -372,6 +389,7 @@ export function Sourcing({
         </Card>
       ) : null}
 
+      {purge.dialog}
       {asking && request ? (
         <AskSupplierDialog
           request={request}

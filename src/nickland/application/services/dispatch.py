@@ -51,6 +51,7 @@ from nickland.domain.inventory import (
     StockState,
 )
 from nickland.domain.money import ZERO, money, plain
+from nickland.persistence.base import as_dict
 from nickland.persistence.catalogue_models import Product, UnitOfMeasure
 from nickland.persistence.dispatch_models import DeliveryException, Shipment, ShipmentLine
 from nickland.persistence.document_models import DocumentAcknowledgement, IssuedDocument
@@ -64,6 +65,18 @@ from nickland.persistence.inventory_models import (
 from nickland.persistence.models import Business
 from nickland.persistence.order_models import SalesOrder, SalesOrderLine
 from nickland.platform.clock import Clock, SystemClock
+
+_CARRIAGE = (
+    "mode",
+    "carrier",
+    "driver",
+    "vehicle",
+    "destination",
+    "package_count",
+    "tracking_reference",
+    "notes",
+)
+"""What describes the journey, and may be corrected after the goods have left."""
 
 DOCUMENT_FIELD = {
     DocumentKind.PICK_LIST: "pick_list_fk",
@@ -321,6 +334,50 @@ class DispatchService:
         return shipment
 
     # -- dispatching --------------------------------------------------------------------
+
+    def amend_details(
+        self, actor: AnyActor, shipment_id: uuid.UUID, draft: DispatchDraft, *, notes: str | None
+    ) -> Shipment:
+        """Correct how the goods travel: mode, carrier, driver, vehicle, destination,
+        packages and tracking. Nothing is posted from these, so they can be corrected at
+        any point; the documents already printed are printed again by the caller."""
+        actor.require("dispatch.manage")
+        shipment = self.require(actor, shipment_id)
+        if shipment.state == ShipmentState.CANCELLED.value:
+            raise ConflictError(f"Shipment {shipment.number} is cancelled.")
+        before = as_dict(shipment)
+        detail = DispatchDetail(
+            mode=DispatchMode(draft.mode),
+            carrier=_clean(draft.carrier),
+            driver=_clean(draft.driver),
+            vehicle=_clean(draft.vehicle),
+            destination=_clean(draft.destination),
+            package_count=draft.package_count,
+            tracking_reference=_clean(draft.tracking_reference),
+        )
+        if shipment.dispatch_operation_id is not None:
+            detail.validate()
+        elif draft.package_count < 0:
+            raise ValidationError("The package count is not negative.", field="package_count")
+        shipment.mode = detail.mode.value
+        shipment.carrier = detail.carrier
+        shipment.driver = detail.driver
+        shipment.vehicle = detail.vehicle
+        shipment.destination = detail.destination
+        shipment.package_count = detail.package_count
+        shipment.tracking_reference = detail.tracking_reference
+        shipment.notes = _clean(notes)
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "shipment_amended",
+            entity_type="shipment",
+            entity_id=shipment.id,
+            entity_label=shipment.number,
+            before={key: before.get(key) for key in _CARRIAGE},
+            after={key: as_dict(shipment).get(key) for key in _CARRIAGE},
+        )
+        return shipment
 
     def dispatch(self, actor: AnyActor, shipment_id: uuid.UUID, draft: DispatchDraft) -> Shipment:
         """The goods leave: usable at the bay into transit, Dr 12200, Cr 12000."""

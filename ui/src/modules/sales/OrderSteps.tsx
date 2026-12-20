@@ -12,6 +12,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
+import { showDocument } from "@/lib/paper";
 import type {
   PaymentChoice,
   PurchaseOrder,
@@ -112,8 +113,7 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
         ...choice,
       });
       const url = await api.documents.file(issued.id);
-      window.open(url, "_blank", "noreferrer");
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      await showDocument(url, issued.number);
     },
     onSuccess: () => {
       setOpen(null);

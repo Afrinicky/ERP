@@ -33,6 +33,8 @@ import {
   EmptyState,
   Field,
   RadioGroup,
+  RowMenu,
+  type RowMenuItem,
   SearchField,
   Select,
   Skeleton,
@@ -40,9 +42,10 @@ import {
   Tabs,
   TextArea,
   TextInput,
-  useToast,
   type Tone,
+  useToast,
 } from "@/components/primitives";
+import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, editable, money } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
@@ -506,8 +509,11 @@ function Agreements({ onOpen }: { onOpen: (id: string) => void }) {
     queryKey: ["financing", "loans", direction],
     queryFn: () => api.financing.loans(direction === "all" ? undefined : direction),
   });
+  const purge = usePurge();
 
   return (
+    <>
+    {purge.dialog}
     <Card
       title="Loan agreements"
       actions={
@@ -540,16 +546,24 @@ function Agreements({ onOpen }: { onOpen: (id: string) => void }) {
               <th>Status</th>
               <th className="numeric">Principal</th>
               <th className="numeric">Outstanding</th>
+              <th style={{ width: "4%" }} />
             </tr>
           </thead>
           <tbody>
             {(list.data ?? []).map((item) => (
-              <AgreementRow key={item.id} item={item} currency={currency} onOpen={onOpen} />
+              <AgreementRow
+                key={item.id}
+                item={item}
+                currency={currency}
+                onOpen={onOpen}
+                menu={purge.item("loan", item.id)}
+              />
             ))}
           </tbody>
         </table>
       )}
     </Card>
+    </>
   );
 }
 
@@ -557,10 +571,12 @@ function AgreementRow({
   item,
   currency,
   onOpen,
+  menu = null,
 }: {
   item: LoanSummary;
   currency: ReturnType<typeof useCurrency>;
   onOpen: (id: string) => void;
+  menu?: RowMenuItem | null;
 }) {
   return (
     <tr>
@@ -597,6 +613,9 @@ function AgreementRow({
       </td>
       <td className="numeric">{money(item.principal, currency)}</td>
       <td className="numeric">{money(item.outstanding, currency)}</td>
+      <td className="table__actions">
+        <RowMenu label={`More for ${item.number}`} items={[menu]} />
+      </td>
     </tr>
   );
 }
