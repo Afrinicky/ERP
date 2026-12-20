@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from nickland.application.context import Actor
+from nickland.application.services.attachments import AttachmentService
 from nickland.application.services.dispatch import DeliveryDraft, DispatchService, OutcomeDraft
 from nickland.application.services.integrity import IntegrityService
 from nickland.application.services.purge import PurgeService
@@ -32,7 +33,7 @@ from nickland.persistence.dispatch_models import Shipment
 from nickland.persistence.finance_models import CustomerReceipt, SalesInvoice
 from nickland.persistence.inventory_models import StockMovement, StockPosition
 from nickland.persistence.ledger_models import JournalEntry
-from nickland.persistence.models import AuditEvent
+from nickland.persistence.models import Attachment, AuditEvent
 from nickland.persistence.order_models import SalesOrder
 from nickland.persistence.pricing_models import Quotation
 from nickland.platform.clock import FixedClock
@@ -314,3 +315,62 @@ class TestMidChain:
         assert db.get(JournalEntry, entry_id) is None
         assert db.get(SalesInvoice, invoice_id) is None
         whole(db, clock, admin)
+
+
+class TestReviewedEdges:
+    def test_a_list_that_grew_since_it_was_shown_deletes_nothing(
+        self,
+        db: Session,
+        clock: FixedClock,
+        admin: Actor,
+        world: dict,  # noqa: F811
+        dispatch: DispatchService,  # noqa: F811
+    ) -> None:
+        order_id = world["order"].id
+        service = PurgeService(db, clock=clock)
+        shown = service.plan(admin, "sales-order", order_id)
+        ship(dispatch, admin, world, [("gloves", "2")])
+        db.flush()
+        with pytest.raises(ConflictError):
+            service.purge(
+                admin,
+                "sales-order",
+                order_id,
+                confirmation=shown.sentence,
+                fingerprint=shown.fingerprint,
+            )
+        assert db.get(SalesOrder, order_id) is not None
+        again = service.plan(admin, "sales-order", order_id)
+        assert again.fingerprint != shown.fingerprint
+        service.purge(
+            admin,
+            "sales-order",
+            order_id,
+            confirmation=again.sentence,
+            fingerprint=again.fingerprint,
+        )
+        db.flush()
+        assert db.get(SalesOrder, order_id) is None
+
+    def test_the_stored_file_of_an_attachment_goes_too(
+        self,
+        db: Session,
+        clock: FixedClock,
+        admin: Actor,
+        world: dict,  # noqa: F811
+    ) -> None:
+        order_id = world["order"].id
+        store = AttachmentService(db, clock=clock)
+        kept = store.store(
+            admin,
+            content=b"%PDF-1.4 purchase order from the customer",
+            filename="lpo.pdf",
+            media_type="application/pdf",
+            owner_type="sales_order",
+            owner_id=order_id,
+        )
+        kept_id, path = kept.id, store._path_for(kept.storage_key)
+        assert path.exists()
+        purge(db, clock, admin, "sales-order", order_id)
+        assert count(db, Attachment, id=kept_id) == 0
+        assert not path.exists()

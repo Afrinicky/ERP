@@ -659,11 +659,11 @@ export const api = {
   /** Permanent deletion of a record and everything made from it. */
   purge: {
     plan: (kind: PurgeKind, id: string) => request<PurgePlan>('GET', `/purge/${kind}/${id}`),
-    run: (kind: PurgeKind, id: string, confirmation: string) =>
+    run: (kind: PurgeKind, id: string, confirmation: string, fingerprint?: string) =>
       request<{ kind: PurgeKind; reference: string; deleted: number }>(
         'POST',
         `/purge/${kind}/${id}`,
-        { confirmation },
+        { confirmation, fingerprint },
       ),
   },
 

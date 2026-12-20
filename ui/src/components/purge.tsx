@@ -101,7 +101,8 @@ export function PurgeDialog({
     retry: false,
   });
   const run = useMutation({
-    mutationFn: (sentence: string) => api.purge.run(kind, id, sentence),
+    mutationFn: (sentence: string) =>
+      api.purge.run(kind, id, sentence, plan.data?.fingerprint),
     onSuccess: (outcome) => {
       onClose();
       onDone?.();

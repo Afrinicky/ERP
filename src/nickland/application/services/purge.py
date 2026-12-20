@@ -38,6 +38,8 @@ this way: a deletion that would need to is refused.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
@@ -555,6 +557,8 @@ class _Collector:
                     movements.c.warehouse_fk,
                     movements.c.batch_fk,
                     movements.c.quantity,
+                    movements.c.source_type,
+                    movements.c.source_id,
                 ).where(
                     movements.c.business_id == self.business_id,
                     movements.c.operation_id.in_(chunk),
@@ -563,7 +567,8 @@ class _Collector:
                     movements.c.reverses_operation_id.is_(None),
                 )
             ).all()
-            for product, warehouse, batch, quantity in holds:
+            order_lines = _table("sales_order_lines")
+            for product, warehouse, batch, quantity, source_type, source_id in holds:
                 query = select(reservations.c.id).where(
                     reservations.c.business_id == self.business_id,
                     reservations.c.operation_id.is_(None),
@@ -576,6 +581,14 @@ class _Collector:
                         else reservations.c.batch_fk == batch
                     ),
                 )
+                if source_type == "sales_order" and source_id is not None:
+                    # A hold placed for an order is one of that order's holds, never
+                    # another order's that happens to match it.
+                    query = query.where(
+                        reservations.c.sales_order_line_fk.in_(
+                            select(order_lines.c.id).where(order_lines.c.order_fk == source_id)
+                        )
+                    )
                 taken = self.ids["stock_reservations"]
                 for candidate in self.db.scalars(
                     query.order_by(reservations.c.created_at, reservations.c.id)
@@ -696,6 +709,17 @@ class PurgePlan:
     more: int = 0
     counts: list[PlanCount] = field(default_factory=list)
 
+    @property
+    def fingerprint(self) -> str:
+        """What the plan lists, condensed: a confirmation given against one list does not
+        carry over to a list that grew after it was shown."""
+        listed = [
+            *(f"{item.noun}\x1f{item.reference}" for item in self.items),
+            f"more\x1f{self.more}",
+            *(f"{count.label}\x1f{count.count}" for count in self.counts),
+        ]
+        return hashlib.sha256("\x1e".join(listed).encode()).hexdigest()[:24]
+
 
 @dataclass(frozen=True, slots=True)
 class PurgeOutcome:
@@ -732,9 +756,19 @@ class PurgeService:
         return self._describe(definition, record_id, reference, collector)
 
     def purge(
-        self, actor: AnyActor, kind: str, record_id: uuid.UUID, *, confirmation: str
+        self,
+        actor: AnyActor,
+        kind: str,
+        record_id: uuid.UUID,
+        *,
+        confirmation: str,
+        fingerprint: str | None = None,
     ) -> PurgeOutcome:
-        """Delete the record and everything made from it, then put right what remains."""
+        """Delete the record and everything made from it, then put right what remains.
+
+        ``fingerprint`` is the plan's as it was shown. Where it is given and what would go
+        has changed since, nothing is deleted, so nothing goes that was not listed.
+        """
         _require(actor)
         definition = _kind(kind)
         self._db.flush()
@@ -751,10 +785,12 @@ class PurgeService:
                 else _UnitRemoval(self._db, actor.business_id, record_id)
             )
             plan = removal.plan(definition, reference)
+            _same_plan(plan, fingerprint)
             deleted = removal.carry_out()
         else:
             collector = self._collect(actor, definition, record_id)
             plan = self._describe(definition, record_id, reference, collector)
+            _same_plan(plan, fingerprint)
             deleted = _Deletion(self._db, actor.business_id, collector, self._clock).carry_out()
         self._audit.record(
             actor,
@@ -1024,6 +1060,15 @@ class _UnitRemoval:
 # ---------------------------------------------------------------------------------------
 
 
+def _same_plan(plan: PurgePlan, fingerprint: str | None) -> None:
+    if fingerprint is not None and fingerprint != plan.fingerprint:
+        raise ConflictError(
+            "More is linked to this record than when the list was shown. Look at the list "
+            "again before deleting.",
+            field="confirmation",
+        )
+
+
 class _Deletion:
     def __init__(
         self, db: DbSession, business_id: uuid.UUID, collector: _Collector, clock: Clock
@@ -1049,6 +1094,7 @@ class _Deletion:
         repairs.gather()
         pools = self.collector.pools()
         serials = self._serials_touched()
+        files = [row.storage_key for row in self.rows("attachments")]
         self._unlink()
         deleted = self._delete()
         self.db.expire_all()
@@ -1056,7 +1102,17 @@ class _Deletion:
         _rebuild_stock(self.db, self.business_id, pools)
         _replace_serials(self.db, self.business_id, serials)
         self.db.flush()
+        self._erase_files(files)
         return deleted
+
+    def _erase_files(self, keys: list[str]) -> None:
+        """The stored bytes of deleted attachments go too, as removing one by hand does."""
+        from nickland.application.services.attachments import AttachmentService
+
+        store = AttachmentService(self.db, clock=self.clock)
+        for key in keys:
+            with contextlib.suppress(OSError, ConflictError):
+                store._path_for(key).unlink()
 
     def _serials_touched(self) -> set[uuid.UUID]:
         movements = _table("stock_movements")

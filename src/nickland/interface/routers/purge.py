@@ -32,10 +32,12 @@ class PurgePlanReply(Reply):
     items: list[PurgeItemReply]
     more: int
     counts: list[PurgeCountReply]
+    fingerprint: str
 
 
 class PurgeContract(Contract):
     confirmation: str
+    fingerprint: str | None = None
 
 
 class PurgeReply(Reply):
@@ -68,6 +70,10 @@ def purge(
 ) -> PurgeReply:
     """Delete the record and everything made from it, once the sentence is typed."""
     outcome = PurgeService(session, clock=runtime.clock).purge(
-        actor, kind, record_id, confirmation=contract.confirmation
+        actor,
+        kind,
+        record_id,
+        confirmation=contract.confirmation,
+        fingerprint=contract.fingerprint,
     )
     return PurgeReply.model_validate(outcome)

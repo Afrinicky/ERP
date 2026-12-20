@@ -4101,4 +4101,6 @@ export interface PurgePlan {
   items: { noun: string; reference: string; root: boolean }[];
   more: number;
   counts: { label: string; count: number }[];
+  /** Sent back with the confirmation, so a list that grew since is shown again. */
+  fingerprint: string;
 }
