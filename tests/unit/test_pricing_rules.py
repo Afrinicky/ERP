@@ -784,9 +784,7 @@ class TestWithholdingGrossUp:
         assert abs(line.net_price * (1 - D("0.075")) - D("1000")) < D("0.0001")
 
     def test_a_fixed_discount_costs_the_business_what_it_says(self) -> None:
-        line = price_line(
-            self._line(discount_method=DiscountMethod.FIXED, discount_value=D("100"))
-        )
+        line = price_line(self._line(discount_method=DiscountMethod.FIXED, discount_value=D("100")))
         left = line.net_price * (1 - D("0.075"))
         assert abs(left - D("900")) < D("0.0001")
 
