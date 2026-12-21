@@ -1264,6 +1264,10 @@ class TestWithholding:
         offer = quotations.offer(admin, quotation.id)
         assert offer["withholding_total"] == D("81.0811")
         assert "withholding_gross_up" not in offer["lines"][0]
+        # Sold at cost: the gross-up is the customer's to withhold, not a profit.
+        assert (
+            quotations.costing(admin, quotation.id).build_up.contribution_before_commission == ZERO
+        )
 
     def test_a_person_pays_in_full(
         self, db: Session, clock: FixedClock, quotations: QuotationService, admin: Actor

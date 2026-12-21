@@ -1398,6 +1398,8 @@ export interface Quotation {
   payable_before_tax: string;
   tax_total: string;
   total_payable: string;
+  withholding_total: string;
+  tax_exclusions: string[] | null;
   terms: string | null;
   notes: string | null;
   lines: QuotationLine[];
@@ -1417,9 +1419,20 @@ export interface QuotationPage {
  * `costing` is null for anyone without the costing permission: the preview says what
  * the customer pays and nothing about the margin behind it.
  */
+export interface QuotationTax {
+  code: string;
+  name: string;
+  rate: string;
+  /** Kept back by the customer from what it pays, rather than added to the price. */
+  withheld: boolean;
+  amount: string;
+  on: boolean;
+}
+
 export interface QuotationPreview {
   quotation: Quotation;
   costing: Costing | null;
+  taxes: QuotationTax[];
 }
 
 export interface BuildUpStep {
@@ -1823,6 +1836,7 @@ export interface SalesOrder {
   amount_paid: string;
   balance_due: string;
   invoice_outstanding: string;
+  invoice_withholding: string;
   notes: string | null;
   cancelled_at: string | null;
   cancellation_reason: string | null;
@@ -2806,6 +2820,7 @@ export interface SalesInvoice {
   net_total: string;
   tax_total: string;
   total: string;
+  withholding_total: string;
   amount_received: string;
   amount_credited: string;
   amount_written_off: string;
@@ -2829,6 +2844,7 @@ export interface CustomerReceipt {
   account: string | null;
   received_on: string;
   amount: string;
+  withheld: string;
   allocated: string;
   refunded: string;
   unapplied: string;
@@ -4025,6 +4041,7 @@ export interface QuotationDraft {
   document_discount_value: string;
   terms: string | null;
   notes: string | null;
+  tax_exclusions: string[];
   lines: {
     description: string;
     quantity: string;

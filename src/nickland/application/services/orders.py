@@ -92,6 +92,8 @@ class Settlement:
     """The order's total less what has been paid, never below nothing."""
     owed: Decimal
     """Outstanding on the order's invoices."""
+    withholding: Decimal = ZERO
+    """Of ``owed``, what the customer is expected to withhold rather than pay."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -454,8 +456,19 @@ class SalesOrderService:
         else:
             paid = sum((item.amount - item.refunded for item in deposits), ZERO)
         owed = sum((max(item.outstanding, ZERO) for item in invoices), ZERO)
+        withholding = sum(
+            (
+                min(item.withholding_total, max(item.outstanding, ZERO))
+                for item in invoices
+                if item.amount_received == ZERO
+            ),
+            ZERO,
+        )
         return Settlement(
-            paid=money(paid), balance=money(max(order.total_payable - paid, ZERO)), owed=money(owed)
+            paid=money(paid),
+            balance=money(max(order.total_payable - paid, ZERO)),
+            owed=money(owed),
+            withholding=money(withholding),
         )
 
     def stage(self, order: SalesOrder) -> str:

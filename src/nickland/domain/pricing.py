@@ -1005,8 +1005,16 @@ class LineBuildUp:
     def contribution_before_commission(self) -> Decimal:
         """Net price less landed cost. The finance charge is excluded: it is a charge
         for time, not a margin on goods, and conflating them overstates trading
-        performance."""
-        return money(self.net_price - self.landed_cost)
+        performance. Nor is the gross-up for withholding: the customer keeps it back
+        and pays it over as tax, so it is not earned on the sale."""
+        return money(self.net_price - self.landed_cost - self.withheld_share)
+
+    @property
+    def withheld_share(self) -> Decimal:
+        """The part of the net price that is the withholding gross-up, after discount."""
+        if self.withholding_gross_up == ZERO or self.list_price == ZERO:
+            return ZERO
+        return money(divide(multiply(self.net_price, self.withholding_gross_up), self.list_price))
 
     @property
     def contribution_after_commission(self) -> Decimal:

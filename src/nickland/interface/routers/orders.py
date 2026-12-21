@@ -67,6 +67,7 @@ def _reply(
         amount_paid=present(settlement.paid, 2),
         balance_due=present(settlement.balance, 2),
         invoice_outstanding=present(settlement.owed, 2),
+        invoice_withholding=present(settlement.withholding, 2),
         notes=order.notes,
         cancelled_at=order.cancelled_at,
         cancellation_reason=order.cancellation_reason,
