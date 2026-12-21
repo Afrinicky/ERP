@@ -300,17 +300,56 @@ body {{ margin: 0; }}
   page-break-inside: avoid;
 }}
 
-.signature {{ flex: 1 1 0; }}
+.signature {{ flex: 1 1 0; max-width: 70mm; }}
 
-.signature__rule {{
-  height: 10mm;
-  border-bottom: 0.5pt solid {RULE_STRONG};
+.signature__name {{
+  padding-top: 8mm;
+  border-bottom: 0.5pt solid {INK};
+  font-weight: 600;
+  font-size: 9pt;
 }}
 
-.signature__label {{
-  margin: 1.2mm 0 0;
+.signature__designation {{
+  margin-top: 1mm;
+  font-size: 8pt;
+}}
+
+.signature__role {{
+  margin-top: 0.8mm;
+  font-size: 7pt;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: {MUTED};
+}}
+
+.signature__meta {{
+  display: flex;
+  align-items: flex-end;
+  gap: 2mm;
+  margin-top: 2.5mm;
   font-size: 7.5pt;
   color: {MUTED};
+}}
+
+.signature__meta span:nth-child(3) {{ margin-left: 3mm; }}
+
+.signature__meta span:nth-child(4) {{ color: {INK}; }}
+
+.signature__box {{
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 35mm;
+  height: 8mm;
+  border-bottom: 0.5pt solid {INK};
+  overflow: hidden;
+}}
+
+.signature__image {{
+  max-width: 100%;
+  max-height: 7.6mm;
+  object-fit: contain;
+  mix-blend-mode: multiply;
 }}
 
 /* --------------------------------------------------------------------- footer */

@@ -23,6 +23,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import type { HealthState } from '@/api/types';
 import { Mark as BrandMark } from '@/components/brand';
+import { ProfileDialog } from '@/components/profile';
 import { Icons, type IconName } from '@/components/icons';
 import { useBusinesses } from '@/lib/businesses';
 import { KIND_NAME, useDetourTarget } from '@/lib/detour';
@@ -408,6 +409,7 @@ function AccountMenu() {
   const { businesses, canAdd, switchBusiness } = useBusinesses();
   const several = businesses.length > 1;
   const menu = useMenu();
+  const [profileOpen, setProfileOpen] = useState(false);
   const role = actor?.role_codes.map((code) => code.replace(/_/g, ' ')).join(', ') ?? '';
 
   return (
@@ -438,6 +440,20 @@ function AccountMenu() {
           </div>
           <SystemSummary />
           <div className="menu__rule" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="menu__item"
+            onClick={() => {
+              menu.setOpen(false);
+              setProfileOpen(true);
+            }}
+          >
+            <span className="menu__icon">
+              <Icons.profile />
+            </span>
+            My profile
+          </button>
           {can('business.view') ? (
             <Link to="/settings" role="menuitem" className="menu__item">
               <span className="menu__icon">
@@ -467,6 +483,7 @@ function AccountMenu() {
           </button>
         </div>
       ) : null}
+      {profileOpen ? <ProfileDialog onClose={() => setProfileOpen(false)} /> : null}
     </div>
   );
 }

@@ -530,3 +530,29 @@ class PageReply(Reply):
     total: int
     offset: int
     limit: int
+
+
+class ProfileReply(Reply):
+    full_name: str
+    designation: str | None = None
+    signature: str | None = None
+    """The signature as a data URI, ready to show."""
+
+
+class ProfileContract(Contract):
+    designation: str | None = Field(default=None, max_length=120)
+
+
+class SignatureContract(Contract):
+    media_type: str = Field(max_length=120)
+    content_base64: str = Field(max_length=2_000_000)
+
+
+class BusinessPreferencesReply(Reply):
+    show_prepared_by: bool
+    autosave: bool
+
+
+class BusinessPreferencesContract(Contract):
+    show_prepared_by: bool | None = None
+    autosave: bool | None = None

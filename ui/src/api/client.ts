@@ -44,6 +44,7 @@ import type {
   BudgetRequestRecord,
   BudgetSummary,
   Business,
+  BusinessPreferences,
   BusinessDirectory,
   DeletedBusiness,
   CashClassRecord,
@@ -143,6 +144,7 @@ import type {
   PriceList,
   PriceListLine,
   Product,
+  Profile,
   ProfitAndLoss,
   ProfitabilityReport,
   PurchaseOrder,
@@ -690,11 +692,20 @@ export const api = {
     signOut: () => request<void>('DELETE', '/session'),
     changePassword: (current_password: string, new_password: string) =>
       request<void>('POST', '/session/password', { current_password, new_password }),
+    profile: () => request<Profile>('GET', '/session/profile'),
+    setDesignation: (designation: string | null) =>
+      request<Profile>('PUT', '/session/profile', { designation }),
+    setSignature: (media_type: string, content_base64: string) =>
+      request<Profile>('PUT', '/session/profile/signature', { media_type, content_base64 }),
+    removeSignature: () => request<Profile>('DELETE', '/session/profile/signature'),
   },
 
   business: {
     get: () => request<Business>('GET', '/business'),
     amend: (changes: Partial<Business>) => request<Business>('PATCH', '/business', changes),
+    preferences: () => request<BusinessPreferences>('GET', '/business/preferences'),
+    setPreferences: (changes: Partial<BusinessPreferences>) =>
+      request<BusinessPreferences>('PUT', '/business/preferences', changes),
     paymentAccounts: (includeInactive = false) =>
       request<PaymentAccount[]>('GET', '/business/payment-accounts', undefined, {
         include_inactive: includeInactive,

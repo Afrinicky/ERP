@@ -4146,3 +4146,20 @@ a.todo__item:hover {
     transform: none;
   }
 }
+
+.profile-signature {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 88px;
+  border: 1px solid var(--colour-border-default);
+  border-radius: var(--radius-md);
+  background: var(--colour-surface-raised);
+  color: var(--colour-text-secondary);
+}
+
+.profile-signature img {
+  max-width: 90%;
+  max-height: 72px;
+  object-fit: contain;
+}

@@ -130,6 +130,18 @@ export interface PaymentChoice {
   extra_payment_details?: { label: string; value: string }[];
 }
 
+export interface BusinessPreferences {
+  show_prepared_by: boolean;
+  autosave: boolean;
+}
+
+export interface Profile {
+  full_name: string;
+  designation: string | null;
+  /** The signature as a data URI, or null. */
+  signature: string | null;
+}
+
 export interface Business {
   id: string;
   name: string;

@@ -223,6 +223,16 @@ _GEOMETRY: dict[PageFormat, PageGeometry] = {
 
 
 @dataclass(frozen=True, slots=True)
+class Signatory:
+    """Who signs a document for the business: the person who issued it."""
+
+    name: str
+    designation: str | None = None
+    signature_data_uri: str | None = None
+    """The person's signature as an image, drawn in the signature box."""
+
+
+@dataclass(frozen=True, slots=True)
 class Issuer:
     """The business issuing the document."""
 
@@ -364,6 +374,10 @@ class DocumentContext:
     our_reference: str | None = None
     prepared_by: str | None = None
     approved_by: str | None = None
+    signatory: Signatory | None = None
+    """Who authorises the document. Without one, the person who prepared it is named."""
+    show_prepared_by: bool = False
+    """Whether a "Prepared by" block is printed beside "Authorised by"."""
 
     lines: list[Line] = field(default_factory=list)
     totals: Totals = field(default_factory=Totals)

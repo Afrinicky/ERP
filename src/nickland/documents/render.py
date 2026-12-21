@@ -29,7 +29,6 @@ from nickland.domain.binding import (
     line_values,
 )
 from nickland.domain.documents import (
-    GOODS_DOCUMENTS,
     BankAccount,
     DocumentContext,
     DocumentKind,
@@ -389,28 +388,68 @@ def _notes(context: DocumentContext, options: TemplateOptions) -> str:
     return f'<section class="block">{body}</section>'
 
 
+def _signature(
+    role: str,
+    name: str | None,
+    designation: str | None,
+    image: str | None,
+    dated: date | None,
+) -> str:
+    """One block: the name on the rule, the designation and role beneath, then the
+    signature drawn in a box of fixed size and the date. A signature image is scaled to
+    fit the box, so every signature sits the same however it was scanned; with none
+    the box is left as a line to sign on."""
+    drawn = f'<img class="signature__image" src="{_e(image)}" alt="" />' if image else ""
+    return (
+        '<div class="signature">'
+        f'<div class="signature__name">{_e(name) if name else "&nbsp;"}</div>'
+        + (f'<div class="signature__designation">{_e(designation)}</div>' if designation else "")
+        + f'<div class="signature__role">{_e(role)}</div>'
+        '<div class="signature__meta">'
+        f'<span>Signature</span><span class="signature__box">{drawn}</span>'
+        f"<span>Date</span><span>{_e(_day(dated)) if dated else '&nbsp;' * 12}</span>"
+        "</div></div>"
+    )
+
+
 def _signatures(context: DocumentContext, options: TemplateOptions) -> str:
+    """The business's own block, "Authorised by", signed by whoever issued the document,
+    with "Prepared by" beside it where the business asks for it; then, on what the
+    customer receives or signs for, a block for the customer."""
     if not options.show_signatures:
         return ""
-    if context.kind in (DocumentKind.PRO_FORMA, DocumentKind.QUOTATION, DocumentKind.STATEMENT):
-        blocks = [("Prepared by", context.prepared_by), ("Approved by", context.approved_by)]
-    elif context.kind is DocumentKind.PICK_LIST:
-        blocks = [("Picked by", context.prepared_by), ("Checked by", None)]
-    elif context.kind in GOODS_DOCUMENTS:
-        blocks = [("Dispatched by", context.prepared_by), ("Received by", None)]
-    else:
-        blocks = [
-            ("Authorised by", context.approved_by or context.prepared_by),
-            ("Received by", None),
-        ]
-    body = "".join(
-        f'<div class="signature"><div class="signature__rule"></div>'
-        f'<p class="signature__label">{_e(label)}'
-        + (f" — {_e(name)}" if name else "")
-        + "</p></div>"
-        for label, name in blocks
+    signer = context.signatory
+    authoriser = signer.name if signer else (context.approved_by or context.prepared_by)
+    blocks: list[str] = []
+    if context.show_prepared_by and context.prepared_by:
+        same = signer is not None and signer.name == context.prepared_by
+        blocks.append(
+            _signature(
+                "Prepared by",
+                context.prepared_by,
+                signer.designation if same and signer else None,
+                signer.signature_data_uri if same and signer else None,
+                context.issued_on,
+            )
+        )
+    blocks.append(
+        _signature(
+            "Authorised by",
+            authoriser,
+            signer.designation if signer else None,
+            signer.signature_data_uri if signer else None,
+            context.issued_on,
+        )
     )
-    return f'<section class="signatures">{body}</section>'
+    if context.kind is DocumentKind.PICK_LIST:
+        blocks.append(_signature("Checked by", None, None, None, None))
+    elif context.kind not in (
+        DocumentKind.PRO_FORMA,
+        DocumentKind.QUOTATION,
+        DocumentKind.STATEMENT,
+    ):
+        blocks.append(_signature("Received by", None, None, None, None))
+    return f'<section class="signatures">{"".join(blocks)}</section>'
 
 
 def render_html(
