@@ -1269,6 +1269,36 @@ class TestWithholding:
             quotations.costing(admin, quotation.id).build_up.contribution_before_commission == ZERO
         )
 
+    def test_a_sales_person_quotes_the_same_taxes(
+        self, db: Session, clock: FixedClock, quotations: QuotationService, admin: Actor
+    ) -> None:
+        """Pricing works out tax whether or not the person quoting may view tax rules."""
+        from nickland.application.services.identity import IdentityService
+
+        identity = IdentityService(db, clock=clock)
+        identity.create_user(
+            admin,
+            username="seller1",
+            full_name="E. Mensah",
+            password="Counter-Staff-2026",
+            role_codes=["sales_person"],
+            must_change_password=False,
+        )
+        assert admin.business_id is not None
+        seller = identity.sign_in(
+            "seller1", "Counter-Staff-2026", business_id=admin.business_id
+        ).actor
+        assert not seller.has("tax.view")
+
+        quotation = self._quote(db, clock, quotations, seller)
+        assert quotation.lines[0].list_price == D("1081.0811")
+        assert quotation.withholding_total == D("81.0811")
+        assert quotation.tax_total > ZERO
+        assert {item["code"] for item in quotations.taxes(seller, quotation.id)} >= {
+            "vat",
+            "wht_suffered",
+        }
+
     def test_a_person_pays_in_full(
         self, db: Session, clock: FixedClock, quotations: QuotationService, admin: Actor
     ) -> None:

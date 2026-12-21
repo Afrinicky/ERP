@@ -761,3 +761,38 @@ class TestLifecycle:
 
     def test_an_unrecorded_actual_cost_is_not_a_variance(self) -> None:
         assert not CostVariance(reference="1", estimated=D("1000"), actual=ZERO).is_known
+
+
+class TestWithholdingGrossUp:
+    """The price is raised so that what is left after the customer withholds is the
+    price intended, discount included."""
+
+    @staticmethod
+    def _line(**overrides: object) -> LineInputs:
+        values: dict[str, object] = {
+            "reference": "L1",
+            "quantity": D("1"),
+            "unit_cost": D("1000"),
+            "withholding_rate": D("0.075"),
+        }
+        values.update(overrides)
+        return LineInputs(**values)  # type: ignore[arg-type]
+
+    def test_what_is_left_after_withholding_is_the_price(self) -> None:
+        line = price_line(self._line())
+        assert line.list_price == D("1081.081081")
+        assert abs(line.net_price * (1 - D("0.075")) - D("1000")) < D("0.0001")
+
+    def test_a_fixed_discount_costs_the_business_what_it_says(self) -> None:
+        line = price_line(
+            self._line(discount_method=DiscountMethod.FIXED, discount_value=D("100"))
+        )
+        left = line.net_price * (1 - D("0.075"))
+        assert abs(left - D("900")) < D("0.0001")
+
+    def test_a_percentage_discount_comes_out_the_same(self) -> None:
+        line = price_line(
+            self._line(discount_method=DiscountMethod.PERCENTAGE, discount_value=D("0.10"))
+        )
+        left = line.net_price * (1 - D("0.075"))
+        assert abs(left - D("900")) < D("0.0001")

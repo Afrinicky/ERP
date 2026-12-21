@@ -1157,8 +1157,15 @@ def price_line(inputs: LineInputs) -> LineBuildUp:
         reason=inputs.commission_reason,
     )
 
+    # Withholding is taken from what the customer pays, after any discount, so the price
+    # is raised after the discount too: a fixed discount then costs the business what it
+    # says, and a percentage one comes out the same either way.
+    discounted, _ = apply_discount(
+        outcome.list_price, inputs.discount_method, inputs.discount_value
+    )
     list_price, gross_up = apply_withholding_gross_up(outcome.list_price, inputs.withholding_rate)
-    net, discount = apply_discount(list_price, inputs.discount_method, inputs.discount_value)
+    net, _ = apply_withholding_gross_up(discounted, inputs.withholding_rate)
+    discount = money(list_price - net)
     payable, finance_charge = apply_uplift(
         net,
         method=inputs.uplift_method,

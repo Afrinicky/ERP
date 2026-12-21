@@ -36,7 +36,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session as DbSession
 
 from nickland.application.audit import AuditRecorder
-from nickland.application.context import AnyActor
+from nickland.application.context import AnyActor, SystemActor
 from nickland.application.services.pricing_policy import PricingPolicyService
 from nickland.domain.catalogue import ItemClass
 from nickland.domain.errors import (
@@ -1738,10 +1738,8 @@ class QuotationService:
         """
         from nickland.application.services.taxation import TaxService
 
-        if not actor.has("tax.view"):
-            return {}, []
         evaluation = TaxService(self._db, clock=self._clock).evaluate(
-            actor, self._taxable_lines(quotation), self._tax_context(quotation)
+            _tax_engine(quotation), self._taxable_lines(quotation), self._tax_context(quotation)
         )
         by_line = {
             line.id: next(
@@ -1805,10 +1803,12 @@ class QuotationService:
         from nickland.application.services.taxation import TaxService
         from nickland.domain.taxation import CalculationMethod, TaxTreatment
 
-        if not actor.has("tax.view") or not quotation.lines:
+        if not quotation.lines:
             return {}
         evaluation = TaxService(self._db, clock=self._clock).evaluate(
-            actor, self._taxable_lines(quotation, probe=True), self._tax_context(quotation)
+            _tax_engine(quotation),
+            self._taxable_lines(quotation, probe=True),
+            self._tax_context(quotation),
         )
         rates: dict[str, Decimal] = {}
         for assessed in evaluation.lines:
@@ -1833,11 +1833,12 @@ class QuotationService:
 
         actor.require("quotation.view")
         quotation = self.require(actor, quotation_id)
-        if not actor.has("tax.view") or not quotation.lines:
+        if not quotation.lines:
             return []
+        engine = _tax_engine(quotation)
         service = TaxService(self._db, clock=self._clock)
         evaluation = service.evaluate(
-            actor,
+            engine,
             self._taxable_lines(quotation),
             self._tax_context(quotation, kept=False),
         )
@@ -1859,7 +1860,7 @@ class QuotationService:
                     },
                 )
                 entry["amount"] = money(entry["amount"] + item.amount)
-        order = {rule.code: rule.cascade_order for rule in service.rules(actor)}
+        order = {rule.code: rule.cascade_order for rule in service.rules(engine)}
         return sorted(found.values(), key=lambda entry: order.get(entry["code"], 0))
 
     def set_taxes(self, actor: AnyActor, quotation_id: uuid.UUID, off: list[str]) -> Quotation:
@@ -1873,10 +1874,8 @@ class QuotationService:
     def _tax_by_rule(self, actor: AnyActor, quotation: Quotation) -> dict[str, Decimal]:
         from nickland.application.services.taxation import TaxService
 
-        if not actor.has("tax.view"):
-            return {}
         evaluation = TaxService(self._db, clock=self._clock).evaluate(
-            actor, self._taxable_lines(quotation), self._tax_context(quotation)
+            _tax_engine(quotation), self._taxable_lines(quotation), self._tax_context(quotation)
         )
         return evaluation.by_rule()
 
@@ -2398,3 +2397,13 @@ def uplift_preview(
 def _exclusions(codes: list[str] | None) -> list[str] | None:
     """The taxes switched off, in a stable order; ``None`` where every tax is on."""
     return sorted({code.strip() for code in codes or () if code.strip()}) or None
+
+
+def _tax_engine(quotation: Quotation) -> SystemActor:
+    """The actor the tax engine is asked as when pricing a quotation.
+
+    Working out the tax on a price is part of pricing it, not a look at the tax
+    configuration, so it does not depend on whether the person quoting may view tax:
+    a quotation made by anyone carries the same taxes. Invoices are taxed the same way.
+    """
+    return SystemActor(business_id=quotation.business_id, reason="Quotation tax")

@@ -24,7 +24,8 @@ On the open questions the owner decided:
 
 ### Tax rules
 
-- `POST /taxation/rules` adds a rule. The interface offers four kinds:
+- `POST /taxation/rules` adds a rule, with its conditions in the same transaction. The
+  interface offers four kinds:
   - added to the price;
   - included in the price;
   - withheld from us by the customer;
@@ -57,15 +58,20 @@ On the open questions the owner decided:
 | Any other organisation | Yes |
 | Any other individual | No |
 
-**Pricing.** `domain.pricing.apply_withholding_gross_up` raises the list price to
-`list ÷ (1 − rate)`, after commission and before discount. The business therefore
-receives its price once the customer has deducted the tax. The gross-up:
+**Pricing.** `domain.pricing.apply_withholding_gross_up` raises a price to
+`price ÷ (1 − rate)`. It is applied after commission, to the list price and to the price
+after discount alike. The business therefore receives its discounted price once the
+customer has deducted the tax, whether the discount is a percentage or a fixed amount.
+The gross-up:
 
 - appears as a confidential step, "Withholding tax gross-up";
 - is left out of the contribution.
 
 **Quotations.**
 
+- Pricing asks the tax engine as the system, the way invoices already did. A quotation
+  therefore carries the same taxes whoever writes it, including a salesperson without
+  `tax.view`. Before this change, such a quotation carried no tax at all.
 - Each quotation stores `withholding_total` and `tax_exclusions`.
 - The builder has a Tax section that lists every applicable tax, each with a switch.
 - A rule switched off is not applicable to that quotation.

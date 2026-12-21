@@ -460,7 +460,7 @@ function AddRuleDialog({ onClose }: { onClose: () => void }) {
     mutationFn: async () => {
       const chosen = KINDS[kind];
       const taken = new Set((all.data ?? []).map((rule) => rule.code));
-      const rule = await api.taxation.createRule({
+      return api.taxation.createRule({
         code: codeFor(name, taken),
         name: name.trim(),
         category: chosen.treatment === 'withheld' ? 'withholding' : category,
@@ -473,13 +473,11 @@ function AddRuleDialog({ onClose }: { onClose: () => void }) {
         compounds_on_preceding: compounds,
         liability_account_code: chosen.liability,
         recoverable_account_code: chosen.recoverable,
+        conditions:
+          kind === 'withheld_from_us'
+            ? [{ field: 'party_is_withholding_agent', operator: 'equals', value: 'true', values: [] }]
+            : [],
       });
-      if (kind === 'withheld_from_us') {
-        return api.taxation.setConditions(rule.id, [
-          { field: 'party_is_withholding_agent', operator: 'equals', value: 'true', values: [] },
-        ]);
-      }
-      return rule;
     },
     onSuccess: (rule) => {
       void client.invalidateQueries({ queryKey: ['taxation'] });

@@ -116,6 +116,8 @@ class CreateRuleContract(Contract):
     threshold: Decimal | None = None
     threshold_applies_to_excess: bool = True
     bands: list[dict[str, Any]] | None = None
+    conditions: list[ConditionContract] = Field(default_factory=list, max_length=20)
+    """Set with the rule, in the same transaction, so it never stands without them."""
 
     @field_validator("rate", "fixed_amount", "threshold", mode="before")
     @classmethod
