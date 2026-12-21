@@ -3,7 +3,7 @@
  * approved, issued, received against.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -35,6 +35,7 @@ import {
   useToast,
 } from "@/components/primitives";
 import { PartyFinder, ProductFinder } from "@/components/finders";
+import { ResumeBar, useAutosave } from "@/lib/autosave";
 import { useDetour, useResume } from "@/lib/detour";
 import { liveParameters, useInstruction } from "@/lib/view";
 import { RecordLink, Related } from "@/components/links";
@@ -662,6 +663,25 @@ export function RaiseDialog({
   const [notes, setNotes] = useState(start.notes);
   const supplierId = supplier?.id ?? "";
 
+  /* Buying for stock is kept as it is typed, and offered back on coming back. */
+  const baseline = useRef(JSON.stringify(resumed ? blankRaise() : start));
+  const unchanged = useCallback(
+    (state: RaiseState) => JSON.stringify(state) === baseline.current,
+    [],
+  );
+  const autosave = useAutosave<RaiseState>({
+    name: presetSalesOrderId ? null : "purchase-order:new",
+    value: useMemo(() => ({ supplier, lines, notes }), [supplier, lines, notes]),
+    blank: unchanged,
+    restore: (state) => {
+      setMode("replenishment");
+      setSupplier(state.supplier);
+      setLines(state.lines);
+      setNotes(state.notes);
+    },
+    skip: Boolean(resumed),
+  });
+
   /* Leave to add a supplier or a product, and come back to this form as it was. */
   const away = (kind: "supplier" | "product", slot: string, typed: string) =>
     detour<RaiseState>({
@@ -725,6 +745,7 @@ export function RaiseDialog({
       );
       void client.invalidateQueries({ queryKey: ["purchases"] });
       void client.invalidateQueries({ queryKey: ["sales"] });
+      autosave.clear();
       onRaised?.(raised);
       onClose();
     },
@@ -809,6 +830,7 @@ export function RaiseDialog({
       }
     >
       <div className="stack gap-4">
+        <ResumeBar autosave={autosave} />
         {raise.isError ? <Alert tone="error" title={describe(raise.error).message} /> : null}
         <RadioGroup
           legend="Buying for"

@@ -328,7 +328,7 @@ def get_document_records(
 def get_document_service(
     session: SessionDependency, runtime: RuntimeDependency
 ) -> DocumentRenderService:
-    return DocumentRenderService(session, clock=runtime.clock)
+    return DocumentRenderService(session, clock=runtime.clock, settings=runtime.settings)
 
 
 def get_designer(session: SessionDependency, runtime: RuntimeDependency) -> DesignerService:

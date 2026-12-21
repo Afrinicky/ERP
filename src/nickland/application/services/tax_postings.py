@@ -21,6 +21,8 @@ from nickland.application.services.taxation import TaxableLine, TaxContext, TaxS
 from nickland.domain.errors import ConflictError
 from nickland.domain.ledger import EntryLine, Side, SubledgerKind
 from nickland.domain.money import ZERO, money, present
+from nickland.domain.parties import withholds
+from nickland.domain.taxation import TaxTreatment
 from nickland.persistence.catalogue_models import Party, Product
 from nickland.persistence.tax_models import TaxRule
 from nickland.platform.clock import Clock
@@ -38,6 +40,8 @@ class SaleLine:
 class LineTax:
     total: Decimal
     breakdown: dict[str, str]
+    withheld: Decimal = ZERO
+    """What the customer will withhold from this line and remit for us."""
 
 
 def tax_sale(
@@ -52,6 +56,7 @@ def tax_sale(
     currency_code: str,
     precision: int,
     record_as: tuple[str, uuid.UUID] | None = None,
+    excluded_rules: frozenset[str] | list[str] | None = None,
 ) -> dict[str, LineTax]:
     """Each line's charged tax, by line reference. With ``record_as``, the evaluation is
     also recorded against that source."""
@@ -80,7 +85,11 @@ def tax_sale(
         party_id=customer_id,
         party_tax_treatment=party.tax_treatment if party else None,
         party_tax_identifier=party.tax_identifier if party else None,
+        party_is_withholding_agent=(
+            withholds(party.party_type, party.tax_treatment) if party else False
+        ),
         currency_code=currency_code,
+        excluded_rules=frozenset(excluded_rules or ()),
     )
     service = TaxService(db, clock=clock)
     evaluation = service.evaluate(actor, taxable, context)
@@ -90,12 +99,17 @@ def tax_sale(
     for assessed in evaluation.lines:
         breakdown: dict[str, str] = {}
         total = ZERO
+        withheld = ZERO
         for item in assessed.assessments:
-            if item.is_charged:
+            if item.is_charged and item.treatment is TaxTreatment.WITHHELD:
+                withheld = money(withheld + present(item.amount, precision))
+            elif item.is_charged:
                 amount = present(item.amount, precision)
                 breakdown[item.rule_code] = str(amount)
                 total = money(total + amount)
-        result[assessed.line_reference] = LineTax(total=total, breakdown=breakdown)
+        result[assessed.line_reference] = LineTax(
+            total=total, breakdown=breakdown, withheld=withheld
+        )
     return result
 
 

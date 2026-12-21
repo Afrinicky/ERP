@@ -5,7 +5,7 @@
  * and "sourcing" mean different things to the person deciding what to do next.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -32,6 +32,7 @@ import {
 } from "@/components/primitives";
 import { usePurge } from "@/components/purge";
 import { describe, fieldError } from "@/lib/errors";
+import { ResumeBar, useAutosave } from "@/lib/autosave";
 import { useDetour, useResume } from "@/lib/detour";
 import { date as formatDate, humanise, quantity } from "@/lib/format";
 import { useInstruction } from "@/lib/view";
@@ -459,6 +460,18 @@ function CaptureRequest({
   const toast = useToast();
   const detour = useDetour();
   const [form, setForm] = useState<CaptureState>(restored ?? blankCapture());
+  const baseline = useRef(JSON.stringify(blankCapture()));
+  const unchanged = useCallback(
+    (state: CaptureState) => JSON.stringify(state) === baseline.current,
+    [],
+  );
+  const autosave = useAutosave<CaptureState>({
+    name: "request:new",
+    value: form,
+    blank: unchanged,
+    restore: setForm,
+    skip: restored !== null,
+  });
   const patch = (changes: Partial<CaptureState>) =>
     setForm((state) => ({ ...state, ...changes }));
   const amend = (index: number, changes: Partial<LineForm>) =>
@@ -488,6 +501,7 @@ function CaptureRequest({
       }),
     onSuccess: (created) => {
       toast.show("success", `Request ${created.number} recorded.`);
+      autosave.clear();
       onSaved(created);
     },
   });
@@ -528,6 +542,7 @@ function CaptureRequest({
       }
     >
       <div className="stack gap-4">
+        <ResumeBar autosave={autosave} />
         {create.isError ? (
           <Alert tone="error" title={describe(create.error).message} />
         ) : null}

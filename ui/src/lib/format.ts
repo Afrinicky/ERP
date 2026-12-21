@@ -6,6 +6,8 @@
  * for arithmetic — only for presentation.
  */
 
+import { rounded } from './decimal';
+
 export interface CurrencyProfile {
   symbol: string;
   precision: number;
@@ -20,8 +22,9 @@ export interface CurrencyProfile {
  */
 export function money(amount: string | null | undefined, profile: CurrencyProfile): string {
   if (amount === null || amount === undefined || amount === '') return '—';
-  const negative = amount.trimStart().startsWith('-');
-  const digits = amount.replace('-', '').trim();
+  const exact = rounded(amount, profile.precision);
+  const negative = exact.trimStart().startsWith('-');
+  const digits = exact.replace('-', '').trim();
   const [whole = '0', fraction = ''] = digits.split('.');
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
   const scaled =

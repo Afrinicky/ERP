@@ -23,6 +23,7 @@ import type {
 import { GenerateDocumentDialog } from "@/components/payment";
 import { Button, Card, StatusChip, useToast } from "@/components/primitives";
 import { describe } from "@/lib/errors";
+import { difference } from "@/lib/decimal";
 import { money } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
 import { PrepareDialog } from "@/modules/dispatch/PrepareDialog";
@@ -336,7 +337,11 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
       {open?.kind === "receipt" ? (
         <ReceiptDialog
           title={`Payment for ${order.number}`}
-          preset={{ customer, amount: order.invoice_outstanding }}
+          preset={{
+            customer,
+            amount: difference(order.invoice_outstanding, order.invoice_withholding),
+            withheld: order.invoice_withholding,
+          }}
           onClose={() => setOpen(null)}
         />
       ) : null}

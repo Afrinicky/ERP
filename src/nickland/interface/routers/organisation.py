@@ -18,6 +18,8 @@ from nickland.interface.schemas import (
     AmendPaymentAccountContract,
     AmendSequenceContract,
     BranchReply,
+    BusinessPreferencesContract,
+    BusinessPreferencesReply,
     BusinessReply,
     CreateBranchContract,
     CreateWarehouseContract,
@@ -28,6 +30,32 @@ from nickland.interface.schemas import (
 )
 
 router = APIRouter(tags=["organisation"])
+
+
+@router.get(
+    "/business/preferences",
+    response_model=BusinessPreferencesReply,
+    summary="The business's own choices",
+)
+def get_preferences(
+    actor: ActorDependency, organisation: OrganisationDependency
+) -> BusinessPreferencesReply:
+    return BusinessPreferencesReply(**organisation.preferences(actor))
+
+
+@router.put(
+    "/business/preferences",
+    response_model=BusinessPreferencesReply,
+    summary="Change the business's own choices",
+)
+def set_preferences(
+    contract: BusinessPreferencesContract,
+    actor: ActorDependency,
+    organisation: OrganisationDependency,
+) -> BusinessPreferencesReply:
+    return BusinessPreferencesReply(
+        **organisation.set_preferences(actor, contract.model_dump(exclude_none=True))
+    )
 
 
 @router.get("/business", response_model=BusinessReply, summary="Describe the business")

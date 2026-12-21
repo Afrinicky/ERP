@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from tests.e2e.conftest import API
 
 
-def _party(client: TestClient, name: str, **roles: bool) -> dict[str, str]:
+def _party(client: TestClient, name: str, **roles: bool | str) -> dict[str, str]:
     response = client.post(f"{API}/parties", json={"name": name, **roles})
     assert response.status_code == 201, response.text
     return dict(response.json())
@@ -151,7 +151,9 @@ class TestQuotations:
         assert draft["expenses"][0]["category"] == "Freight"
 
     def test_a_draft_is_edited_and_keeps_its_number(self, admin_client: TestClient) -> None:
-        customer = _party(admin_client, "Banhart Hospital", is_customer=True)
+        customer = _party(
+            admin_client, "Banhart Hospital", is_customer=True, tax_treatment="not_withholding"
+        )
         supplier = _party(admin_client, "DCL Ghana", is_supplier=True)
         product = _product(admin_client, "ED001", "EDTA tubes")
         quotation = _quotation(admin_client, customer["id"], supplier["id"], product["id"])

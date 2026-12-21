@@ -142,7 +142,7 @@ PARTY_COLUMNS = {
     "email": "",
     "telephone": "",
     "tax_identifier": "",
-    "tax_treatment": "standard, exempt, zero_rated or withholding_agent.",
+    "tax_treatment": "standard, exempt, zero_rated, withholding_agent or not_withholding.",
     "payment_terms": "immediate, net_30 and so on, or eom_15, or dom_10.",
     "credit_limit": "A decimal.",
     "contact_name": "A primary contact to create alongside the party.",

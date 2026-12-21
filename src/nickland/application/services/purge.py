@@ -117,6 +117,7 @@ KINDS: dict[str, Kind] = {
         Kind("loan", "loan_agreements", "Loan"),
         Kind("debt", "other_debts", "Debt"),
         Kind("tax-payment", "tax_payments", "Tax payment"),
+        Kind("tax-rule", "tax_rules", "Tax rule"),
         Kind("account-transfer", "treasury_movements", "Transfer between accounts"),
         Kind("budget", "budgets", "Budget"),
         Kind("stock-operation", "stock_movements", "Stock operation"),
@@ -752,6 +753,8 @@ class PurgeService:
             )
         if definition.table == "units_of_measure":
             return _UnitRemoval(self._db, actor.business_id, record_id).plan(definition, reference)
+        if definition.table == "tax_rules":
+            return _TaxRuleRemoval(self, actor, record_id).plan(definition, reference)
         collector = self._collect(actor, definition, record_id)
         return self._describe(definition, record_id, reference, collector)
 
@@ -787,6 +790,11 @@ class PurgeService:
             plan = removal.plan(definition, reference)
             _same_plan(plan, fingerprint)
             deleted = removal.carry_out()
+        elif definition.table == "tax_rules":
+            rule_removal = _TaxRuleRemoval(self, actor, record_id)
+            plan = rule_removal.plan(definition, reference)
+            _same_plan(plan, fingerprint)
+            deleted = rule_removal.carry_out()
         else:
             collector = self._collect(actor, definition, record_id)
             plan = self._describe(definition, record_id, reference, collector)
@@ -993,6 +1001,124 @@ class _CategoryRemoval:
                 categories.c.id == self.category_id,
             )
         )
+        self.db.expire_all()
+        return deleted
+
+
+class _TaxRuleRemoval:
+    """A tax rule goes with what it worked out: its versions and conditions, the
+    assessments that name it, the amounts owed under it and their returns.
+
+    The figures it put on invoices stay where they are, since they are part of what the
+    customer was billed and of the books; only the rule's own record of them goes. A
+    payment allocated to what it owed is left unallocated, its allocation posting
+    deleted with it, so the payment can be set against something else.
+    """
+
+    def __init__(self, service: PurgeService, actor: AnyActor, rule_id: uuid.UUID) -> None:
+        self.service = service
+        self.actor = actor
+        self.db = service._db
+        self.business_id = actor.business_id
+        self.rule_id = rule_id
+
+    def _ids(self, name: str, column: str, values: Iterable[uuid.UUID]) -> list[uuid.UUID]:
+        chosen = list(values)
+        if not chosen:
+            return []
+        table = _table(name)
+        return list(
+            self.db.scalars(
+                select(table.c.id).where(
+                    table.c.business_id == self.business_id, table.c[column].in_(chosen)
+                )
+            )
+        )
+
+    def _obligations(self) -> list[uuid.UUID]:
+        return self._ids("tax_obligations", "rule_fk", [self.rule_id])
+
+    def plan(self, definition: Kind, reference: str) -> PurgePlan:
+        obligations = self._obligations()
+        counts = [
+            PlanCount(
+                "Tax worked out on transactions",
+                len(self._ids("tax_assessments", "rule_fk", [self.rule_id])),
+            ),
+            PlanCount("Amounts owed and returns", len(obligations)),
+            PlanCount(
+                "Payments set against it, left unallocated",
+                len(self._ids("tax_payment_allocations", "obligation_fk", obligations)),
+            ),
+        ]
+        return PurgePlan(
+            kind=definition.code,
+            record_id=self.rule_id,
+            reference=reference,
+            sentence=_sentence(reference),
+            items=[PlanItem(definition.noun, reference, root=True)],
+            more=0,
+            counts=[count for count in counts if count.count],
+        )
+
+    def carry_out(self) -> int:
+        """Delete the rule and its own records; returns how many rows were deleted."""
+        obligations = self._obligations()
+        allocations = _table("tax_payment_allocations")
+        rows = (
+            self.db.execute(
+                select(allocations.c.payment_fk, allocations.c.journal_entry_fk).where(
+                    allocations.c.business_id == self.business_id,
+                    allocations.c.obligation_fk.in_(obligations),
+                )
+            ).all()
+            if obligations
+            else []
+        )
+        payments = {row.payment_fk for row in rows}
+        deleted = 0
+        postings = [row.journal_entry_fk for row in rows if row.journal_entry_fk is not None]
+        if postings:
+            collector = _Collector(self.db, self.business_id)
+            collector.add("journal_entries", postings)
+            collector.settle_stock()
+            deleted += _Deletion(
+                self.db, self.business_id, collector, self.service._clock
+            ).carry_out()
+
+        def remove(name: str, column: str, values: list[uuid.UUID]) -> None:
+            nonlocal deleted
+            if not values:
+                return
+            table = _table(name)
+            result = self.db.execute(
+                sql_delete(table).where(
+                    table.c.business_id == self.business_id, table.c[column].in_(values)
+                )
+            )
+            deleted += int(getattr(result, "rowcount", 0) or 0)
+
+        assessments = self._ids("tax_assessments", "rule_fk", [self.rule_id])
+        remove("tax_payment_allocations", "obligation_fk", obligations)
+        remove("tax_filings", "obligation_fk", obligations)
+        remove("tax_overrides", "assessment_fk", assessments)
+        remove("tax_assessments", "rule_fk", [self.rule_id])
+        remove("tax_obligations", "rule_fk", [self.rule_id])
+        remove("tax_rule_conditions", "rule_fk", [self.rule_id])
+        remove("tax_rule_versions", "rule_fk", [self.rule_id])
+        remove("tax_rules", "id", [self.rule_id])
+
+        if payments:
+            table = _table("tax_payments")
+            for payment in payments:
+                allocated = self.db.scalar(
+                    select(func.coalesce(func.sum(allocations.c.amount), 0)).where(
+                        allocations.c.payment_fk == payment
+                    )
+                )
+                self.db.execute(
+                    update(table).where(table.c.id == payment).values(allocated=allocated)
+                )
         self.db.expire_all()
         return deleted
 
@@ -1737,7 +1863,7 @@ def _noun_of(table: str, row: Any, noun: str) -> str:
 def _label(table: str, row: Any) -> str:
     if table == "products":
         return f"{row['sku']} {row['name']}".strip()
-    if table in {"parties", "product_categories", "units_of_measure"}:
+    if table in {"parties", "product_categories", "units_of_measure", "tax_rules"}:
         return str(row["name"])
     if table == "discount_limits":
         return str(row["role_code"])

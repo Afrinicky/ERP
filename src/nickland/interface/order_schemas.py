@@ -164,6 +164,7 @@ class SalesOrderReply(Reply):
     amount_paid: Decimal = Decimal("0")
     balance_due: Decimal = Decimal("0")
     invoice_outstanding: Decimal = Decimal("0")
+    invoice_withholding: Decimal = Decimal("0")
     notes: str | None
     cancelled_at: datetime | None
     cancellation_reason: str | None

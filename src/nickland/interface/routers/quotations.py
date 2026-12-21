@@ -50,6 +50,7 @@ from nickland.interface.pricing_schemas import (
     QuotationPageReply,
     QuotationPreviewReply,
     QuotationReply,
+    QuotationTaxReply,
     RescheduleContract,
     ReviseContract,
     SalesSummaryReply,
@@ -152,6 +153,10 @@ def preview(
         quotation = quotations.create(actor, _draft(body))
         reply = QuotationPreviewReply(
             quotation=_quotation(actor, parties, quotation),
+            taxes=[
+                QuotationTaxReply.model_validate(item)
+                for item in quotations.taxes(actor, quotation.id)
+            ],
             # Costing is the confidentiality boundary of PRD 14: a sales person
             # previews the price and never the margin behind it.
             costing=(
@@ -222,6 +227,7 @@ def draft_of(
         document_discount_value=draft.document_discount_value,
         terms=draft.terms,
         notes=draft.notes,
+        tax_exclusions=draft.tax_exclusions or [],
         lines=[
             DraftLineReply(
                 description=line.description,
@@ -767,6 +773,7 @@ def _draft(body: CreateQuotationContract) -> QuotationDraft:
         terms=body.terms,
         notes=body.notes,
         internal_notes=body.internal_notes,
+        tax_exclusions=body.tax_exclusions,
         lines=[
             LineDraft(
                 description=line.description,

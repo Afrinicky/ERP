@@ -696,3 +696,128 @@ class TestProofOfReceipt:
         stranger = make_actor(uuid.uuid4())
         with pytest.raises(NotFoundError):
             records.acknowledge(stranger, issued.id, recipient_name="A. Mensah")
+
+
+SIGNATURE_PNG = b"\x89PNG\r\n\x1a\n-- strokes of a signature --"
+
+
+class TestAuthorisation:
+    """Owner's decision (2026-12-21): "Authorised by" alone by default, with the issuer's
+    name, designation, signature and the date; "Prepared by" only where the business
+    turns it on."""
+
+    def _context(self, records: DocumentRecordService, admin: Actor, kind: DocumentKind):  # type: ignore[no-untyped-def]
+        return records.sample_context(admin.business_id, kind)  # type: ignore[arg-type]
+
+    def test_only_authorised_by_is_shown_by_default(
+        self, records: DocumentRecordService, admin: Actor
+    ) -> None:
+        markup = render_html(self._context(records, admin, DocumentKind.INVOICE))
+        assert "Authorised by" in markup
+        assert "Prepared by" not in markup
+        assert "Approved by" not in markup
+        assert "Received by" in markup
+
+    def test_a_quotation_carries_no_customer_block(
+        self, records: DocumentRecordService, admin: Actor
+    ) -> None:
+        markup = render_html(self._context(records, admin, DocumentKind.QUOTATION))
+        assert "Authorised by" in markup
+        assert "Received by" not in markup
+
+    def test_prepared_by_is_shown_when_the_business_asks(
+        self, records: DocumentRecordService, admin: Actor
+    ) -> None:
+        context = self._context(records, admin, DocumentKind.INVOICE)
+        context.show_prepared_by = True
+        assert "Prepared by" in render_html(context)
+
+    def test_the_signatory_is_printed_with_designation_signature_and_date(
+        self, records: DocumentRecordService, admin: Actor
+    ) -> None:
+        from nickland.domain.documents import Signatory
+
+        context = self._context(records, admin, DocumentKind.QUOTATION)
+        context.signatory = Signatory(
+            name="Ama Mensah",
+            designation="Managing Director",
+            signature_data_uri="data:image/png;base64,AAAA",
+        )
+        markup = render_html(context)
+        assert "Ama Mensah" in markup
+        assert "Managing Director" in markup
+        assert 'src="data:image/png;base64,AAAA"' in markup
+        assert "Date" in markup
+
+    def test_the_issuer_signs_with_their_profile(
+        self,
+        db: Session,
+        clock: FixedClock,
+        settings: object,
+        records: DocumentRecordService,
+        admin: Actor,
+    ) -> None:
+        from nickland.application.services.organisation import OrganisationService
+        from nickland.application.services.profile import ProfileService
+
+        profiles = ProfileService(db, clock=clock, settings=settings)  # type: ignore[arg-type]
+        profiles.set_designation(admin, "Managing Director")
+        profiles.set_signature(admin, SIGNATURE_PNG, "image/png")
+        OrganisationService(db, clock=clock).set_preferences(admin, {"show_prepared_by": True})
+
+        documents = DocumentRenderService(db, clock=clock, settings=settings)  # type: ignore[arg-type]
+        context = documents._signed(admin, self._context(records, admin, DocumentKind.INVOICE))
+        assert context.show_prepared_by is True
+        assert context.signatory is not None
+        assert context.signatory.designation == "Managing Director"
+        assert context.signatory.signature_data_uri is not None
+        assert context.signatory.signature_data_uri.startswith("data:image/png;base64,")
+
+
+class TestProfile:
+    def test_designation_and_signature_are_kept(
+        self, db: Session, clock: FixedClock, settings: object, admin: Actor
+    ) -> None:
+        from nickland.application.services.profile import ProfileService
+
+        profiles = ProfileService(db, clock=clock, settings=settings)  # type: ignore[arg-type]
+        assert profiles.get(admin).signature_data_uri is None
+        profiles.set_designation(admin, "  Managing Director ")
+        saved = profiles.set_signature(admin, SIGNATURE_PNG, "image/png")
+        assert saved.designation == "Managing Director"
+        assert saved.signature_data_uri is not None
+        assert profiles.remove_signature(admin).signature_data_uri is None
+
+    def test_only_images_of_modest_size_are_accepted(
+        self, db: Session, clock: FixedClock, settings: object, admin: Actor
+    ) -> None:
+        from nickland.application.services.profile import ProfileService
+
+        profiles = ProfileService(db, clock=clock, settings=settings)  # type: ignore[arg-type]
+        with pytest.raises(ValidationError):
+            profiles.set_signature(admin, b"%PDF-1.7", "application/pdf")
+        with pytest.raises(ValidationError):
+            profiles.set_signature(admin, b"\x89PNG" + b"0" * (1024 * 1024), "image/png")
+
+
+class TestPreferences:
+    def test_the_defaults(self, db: Session, clock: FixedClock, admin: Actor) -> None:
+        from nickland.application.services.organisation import OrganisationService
+
+        assert OrganisationService(db, clock=clock).preferences(admin) == {
+            "show_prepared_by": False,
+            "autosave": True,
+        }
+
+    def test_only_a_manager_of_the_business_changes_them(
+        self, db: Session, clock: FixedClock, admin: Actor
+    ) -> None:
+        from nickland.application.services.organisation import OrganisationService
+
+        service = OrganisationService(db, clock=clock)
+        clerk = make_actor(admin.business_id, permissions={"business.view"})  # type: ignore[arg-type]
+        with pytest.raises(PermissionDeniedError):
+            service.set_preferences(clerk, {"autosave": False})
+        assert service.set_preferences(admin, {"autosave": False})["autosave"] is False
+        with pytest.raises(ValidationError):
+            service.set_preferences(admin, {"nonsense": True})

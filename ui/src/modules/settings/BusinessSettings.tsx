@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
-import type { Branch, Business } from '@/api/types';
+import type { Branch, Business, BusinessPreferences } from '@/api/types';
 import {
   Alert,
   Button,
@@ -16,6 +16,7 @@ import {
   Select,
   Skeleton,
   StatusChip,
+  Switch,
   TextInput,
   useToast,
 } from '@/components/primitives';
@@ -264,12 +265,49 @@ export function BusinessSettings() {
         </div>
       </Card>
 
+      <Preferences editable={editable} />
+
       <PaymentAccountsCard editable={editable} />
 
       <Locations />
 
       {editable && canAdd ? <DeleteBusiness name={current.trading_name || current.name} /> : null}
     </div>
+  );
+}
+
+function Preferences({ editable }: { editable: boolean }) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const preferences = useQuery({ queryKey: ['preferences'], queryFn: api.business.preferences });
+  const save = useMutation({
+    mutationFn: (changes: Partial<BusinessPreferences>) => api.business.setPreferences(changes),
+    onSuccess: (saved) => client.setQueryData(['preferences'], saved),
+    onError: (error) => toast.show('error', describe(error).message),
+  });
+  const current = preferences.data;
+
+  return (
+    <Card title="Preferences">
+      {current ? (
+        <div className="stack gap-3">
+          <Switch
+            label="Show Prepared by on documents"
+            checked={current.show_prepared_by}
+            disabled={!editable || save.isPending}
+            onChange={(checked) => save.mutate({ show_prepared_by: checked })}
+          />
+          <Switch
+            label="Auto-save work in progress"
+            checked={current.autosave}
+            disabled={!editable || save.isPending}
+            onChange={(checked) => save.mutate({ autosave: checked })}
+          />
+        </div>
+      ) : (
+        <Skeleton rows={2} />
+      )}
+    </Card>
   );
 }
 

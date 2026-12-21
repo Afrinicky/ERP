@@ -869,6 +869,18 @@ def band_for(bands: list[DurationBand], months: int) -> DurationBand:
     )
 
 
+def apply_withholding_gross_up(list_price: Decimal, rate: Decimal) -> tuple[Decimal, Decimal]:
+    """Raise a price so that, once the customer withholds ``rate`` of it, the price
+    intended is what is left. Returns the raised price and the amount it was raised by."""
+    if rate == ZERO:
+        return money(list_price), ZERO
+    rate = validate_rate(rate, field_name="withholding_rate")
+    if rate >= ONE:
+        raise ValidationError("Withholding must be under 100%.", field="withholding_rate")
+    raised = money(divide(list_price, ONE - rate))
+    return raised, money(raised - list_price)
+
+
 def apply_uplift(
     net_price: Decimal,
     *,
@@ -938,6 +950,10 @@ class LineInputs:
     uplift_fixed_per_unit: Decimal = ZERO
     payment_plan: PaymentPlan = PaymentPlan.OUTRIGHT
 
+    withholding_rate: Decimal = ZERO
+    """What the customer will withhold from this line, as a fraction. The list price
+    is raised by it, so what is left after the deduction is the price intended."""
+
 
 @dataclass(frozen=True, slots=True)
 class LineBuildUp:
@@ -981,12 +997,24 @@ class LineBuildUp:
     multiplied by a quantity does not reproduce the presented line total, and the
     specification requires the line total to be derived from the stored unit price."""
 
+    withholding_gross_up: Decimal = ZERO
+    """How much the list price was raised so the customer's withholding comes out of
+    their payment rather than the margin."""
+
     @property
     def contribution_before_commission(self) -> Decimal:
         """Net price less landed cost. The finance charge is excluded: it is a charge
         for time, not a margin on goods, and conflating them overstates trading
-        performance."""
-        return money(self.net_price - self.landed_cost)
+        performance. Nor is the gross-up for withholding: the customer keeps it back
+        and pays it over as tax, so it is not earned on the sale."""
+        return money(self.net_price - self.landed_cost - self.withheld_share)
+
+    @property
+    def withheld_share(self) -> Decimal:
+        """The part of the net price that is the withholding gross-up, after discount."""
+        if self.withholding_gross_up == ZERO or self.list_price == ZERO:
+            return ZERO
+        return money(divide(multiply(self.net_price, self.withholding_gross_up), self.list_price))
 
     @property
     def contribution_after_commission(self) -> Decimal:
@@ -1011,6 +1039,8 @@ class LineBuildUp:
         rows.append(("3", MARGIN_LABELS[self.margin_method][0], self.margin_amount))
         if self.commission != ZERO:
             rows.append(("4", "Affiliate commission", self.commission))
+        if self.withholding_gross_up != ZERO:
+            rows.append(("4", "Withholding tax gross-up", self.withholding_gross_up))
         rows.append(("—", "List price", self.list_price))
         if self.discount != ZERO:
             rows.append(("5", "Discount", -self.discount))
@@ -1042,6 +1072,7 @@ CONFIDENTIAL_FIELDS: Final[frozenset[str]] = frozenset(
         "contribution_after_commission",
         "realised_margin_rate",
         "unit_cost",
+        "withholding_gross_up",
     }
 )
 """What a customer-facing document may never carry, per PRD §14.
@@ -1126,9 +1157,15 @@ def price_line(inputs: LineInputs) -> LineBuildUp:
         reason=inputs.commission_reason,
     )
 
-    net, discount = apply_discount(
+    # Withholding is taken from what the customer pays, after any discount, so the price
+    # is raised after the discount too: a fixed discount then costs the business what it
+    # says, and a percentage one comes out the same either way.
+    discounted, _ = apply_discount(
         outcome.list_price, inputs.discount_method, inputs.discount_value
     )
+    list_price, gross_up = apply_withholding_gross_up(outcome.list_price, inputs.withholding_rate)
+    net, _ = apply_withholding_gross_up(discounted, inputs.withholding_rate)
+    discount = money(list_price - net)
     payable, finance_charge = apply_uplift(
         net,
         method=inputs.uplift_method,
@@ -1156,13 +1193,14 @@ def price_line(inputs: LineInputs) -> LineBuildUp:
         commission=outcome.commission,
         commission_in_scope=outcome.in_scope,
         commission_reason=outcome.reason,
-        list_price=outcome.list_price,
+        list_price=list_price,
         discount=discount,
         net_price=net,
         finance_charge=finance_charge,
         payable_before_tax=payable,
-        unit_list_price=divide(outcome.list_price, quantity),
+        unit_list_price=divide(list_price, quantity),
         unit_net_price=divide(net, quantity),
+        withholding_gross_up=gross_up,
     )
 
 

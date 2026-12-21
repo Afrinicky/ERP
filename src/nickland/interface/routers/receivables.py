@@ -263,6 +263,7 @@ def receive(
                 else None
             ),
             notes=body.notes,
+            withheld=body.withheld,
         ),
     )
     return receipt(Names(db), made)

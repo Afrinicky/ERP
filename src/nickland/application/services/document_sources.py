@@ -142,6 +142,10 @@ class DocumentSourceService:
                 tax=tax,
                 grand_total=grand,
                 amount_in_words=amount_in_words(grand),
+                withholding=money(offer["withholding_total"]),
+                withholding_rate=self._single(
+                    set(self._quotations._withholding_rates(actor, quotation).values())
+                ),
                 # No tax summary. The quotation stores one tax total, not the
                 # components behind it, and dividing that total by the basis to
                 # recover a rate would print a rate nobody charged: a line taxed at
@@ -213,6 +217,8 @@ class DocumentSourceService:
                 balance_due=money(invoice.outstanding),
                 amount_in_words=amount_in_words(grand),
                 components=self._tax_components(invoice),
+                withholding=money(invoice.withholding_total),
+                withholding_rate=self._single(self._withheld_rates(invoice)),
             ),
             terms=[("Payment due", _on(invoice.due_on))],
             notes=[part for part in (invoice.notes,) if part],
@@ -304,6 +310,26 @@ class DocumentSourceService:
             return {}
         rows = self._db.scalars(select(Product).where(Product.id.in_(product_ids))).all()
         return {row.id: row.sku for row in rows}
+
+    @staticmethod
+    def _single(rates: set[Decimal]) -> Decimal | None:
+        """The one rate, where every line was withheld at it; otherwise none is printed."""
+        return next(iter(rates)) if len(rates) == 1 else None
+
+    def _withheld_rates(self, invoice: SalesInvoice) -> set[Decimal]:
+        from nickland.persistence.tax_models import TaxAssessment
+
+        return set(
+            self._db.scalars(
+                select(TaxAssessment.rate).where(
+                    TaxAssessment.business_id == invoice.business_id,
+                    TaxAssessment.source_type == "sales_invoice",
+                    TaxAssessment.source_id == invoice.id,
+                    TaxAssessment.is_withheld.is_(True),
+                    TaxAssessment.amount > 0,
+                )
+            )
+        )
 
     def _tax_components(self, invoice: SalesInvoice) -> tuple[TaxComponent, ...]:
         """The tax summary, assembled from what each line recorded.

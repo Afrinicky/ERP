@@ -92,6 +92,8 @@ class Settlement:
     """The order's total less what has been paid, never below nothing."""
     owed: Decimal
     """Outstanding on the order's invoices."""
+    withholding: Decimal = ZERO
+    """Of ``owed``, what the customer is expected to withhold rather than pay."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,6 +282,7 @@ class SalesOrderService:
             net_total=money(quotation.net_total),
             tax_total=money(quotation.tax_total),
             total_payable=money(quotation.total_payable),
+            tax_exclusions=quotation.tax_exclusions,
             expected_cost_total=money(quotation.landed_cost_total),
             notes=(notes or "").strip() or quotation.notes,
             converted_by_id=actor.user_id,
@@ -453,8 +456,19 @@ class SalesOrderService:
         else:
             paid = sum((item.amount - item.refunded for item in deposits), ZERO)
         owed = sum((max(item.outstanding, ZERO) for item in invoices), ZERO)
+        withholding = sum(
+            (
+                min(item.withholding_total, max(item.outstanding, ZERO))
+                for item in invoices
+                if item.amount_received == ZERO
+            ),
+            ZERO,
+        )
         return Settlement(
-            paid=money(paid), balance=money(max(order.total_payable - paid, ZERO)), owed=money(owed)
+            paid=money(paid),
+            balance=money(max(order.total_payable - paid, ZERO)),
+            owed=money(owed),
+            withholding=money(withholding),
         )
 
     def stage(self, order: SalesOrder) -> str:
@@ -702,6 +716,7 @@ class SalesOrderService:
                 on=self._today(actor),
                 currency_code=order.currency_code,
                 precision=order.precision,
+                excluded_rules=order.tax_exclusions,
             )
             for line in priced:
                 charged = taxes.get(str(line.id))

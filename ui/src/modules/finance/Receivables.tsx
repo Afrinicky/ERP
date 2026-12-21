@@ -506,12 +506,13 @@ type Payer = { id: string; name: string } | null;
 export interface ReceiptState {
   customer: Payer;
   amount: string;
+  withheld: string;
   account: string;
   reference: string;
 }
 
 export function blankReceipt(): ReceiptState {
-  return { customer: null, amount: "", account: "", reference: "" };
+  return { customer: null, amount: "", withheld: "", account: "", reference: "" };
 }
 
 /** A deposit as it is being written, kept while the payer is added. */
@@ -536,7 +537,7 @@ export function ReceiptDialog({
 }: {
   onClose: () => void;
   /** From a record that knows who is paying and how much is owed. */
-  preset?: { customer: { id: string; name: string }; amount?: string };
+  preset?: { customer: { id: string; name: string }; amount?: string; withheld?: string };
   /** As it was left, on coming back from adding the payer. */
   restored?: ReceiptState;
   /** Offer to add a payer not yet on file, putting this receipt aside meanwhile. */
@@ -548,6 +549,9 @@ export function ReceiptDialog({
   const accounts = useAccounts();
   const [customer, setCustomer] = useState<Payer>(restored?.customer ?? preset?.customer ?? null);
   const [amount, setAmount] = useState(restored?.amount ?? preset?.amount ?? "");
+  const [withheld, setWithheld] = useState(
+    restored?.withheld ?? (preset?.withheld && !isZero(preset.withheld) ? preset.withheld : ""),
+  );
   const [account, setAccount] = useState(restored?.account ?? "");
   const [reference, setReference] = useState(restored?.reference ?? "");
   const chosen = customer && customer.id ? customer : null;
@@ -557,6 +561,7 @@ export function ReceiptDialog({
       api.receivables.receive({
         customer_id: chosen!.id,
         amount,
+        withheld: withheld.trim() || "0",
         financial_account_id: account || null,
         reference: reference || null,
       }),
@@ -600,7 +605,8 @@ export function ReceiptDialog({
           onSelect={(party) => setCustomer(party ? { id: party.id, name: party.name } : null)}
           onCreate={
             onNewCustomer
-              ? (typed) => onNewCustomer(typed, { customer: null, amount, account, reference })
+              ? (typed) =>
+                  onNewCustomer(typed, { customer: null, amount, withheld, account, reference })
               : undefined
           }
         />
@@ -613,6 +619,18 @@ export function ReceiptDialog({
                 inputMode="decimal"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
+                placeholder="0.00"
+              />
+            )}
+          </Field>
+          <Field label="Withholding tax deducted" optional>
+            {(id) => (
+              <TextInput
+                id={id}
+                numeric
+                inputMode="decimal"
+                value={withheld}
+                onChange={(e) => setWithheld(e.target.value)}
                 placeholder="0.00"
               />
             )}
