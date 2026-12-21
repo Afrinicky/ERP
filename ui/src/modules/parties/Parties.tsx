@@ -5,7 +5,7 @@
  * record rather than three separate registers.
  */
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -35,6 +35,7 @@ import {
 import { RecordLinks, Related } from '@/components/links';
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { usePurge } from "@/components/purge";
+import { ResumeBar, useAutosave } from '@/lib/autosave';
 import { useDetourTarget } from '@/lib/detour';
 import { ServiceError } from '@/api/client';
 import { describe, fieldError } from '@/lib/errors';
@@ -384,6 +385,44 @@ function PartyDialog({
   const [notes, setNotes] = useState(party?.notes ?? '');
   const [error, setError] = useState<unknown>(null);
 
+  /* Everything typed, kept by auto-save and put back on continuing. */
+  const typed = {
+    name, code, partyType, isCustomer, isSupplier, isAffiliate, email, telephone, addressLine,
+    city, region, digitalAddress, taxIdentifier, taxTreatment, exemptionReference, termKind,
+    termDays, creditLimit, contactName, notes,
+  };
+  type Typed = typeof typed;
+  const baseline = useRef(JSON.stringify(typed));
+  const unchanged = useCallback((state: Typed) => JSON.stringify(state) === baseline.current, []);
+  const autosave = useAutosave<Typed>({
+    name: party ? `party:edit:${party.id}` : `party:new:${role}`,
+    value: typed,
+    blank: unchanged,
+    restore: (state) => {
+      setName(state.name);
+      setCode(state.code);
+      setPartyType(state.partyType);
+      setIsCustomer(state.isCustomer);
+      setIsSupplier(state.isSupplier);
+      setIsAffiliate(state.isAffiliate);
+      setEmail(state.email);
+      setTelephone(state.telephone);
+      setAddressLine(state.addressLine);
+      setCity(state.city);
+      setRegion(state.region);
+      setDigitalAddress(state.digitalAddress);
+      setTaxIdentifier(state.taxIdentifier);
+      setTaxTreatment(state.taxTreatment);
+      setExemptionReference(state.exemptionReference);
+      setTermKind(state.termKind);
+      setTermDays(state.termDays);
+      setCreditLimit(state.creditLimit);
+      setContactName(state.contactName);
+      setNotes(state.notes);
+    },
+    skip: Boolean(initialName),
+  });
+
   const fields = () => ({
     name,
     party_type: partyType,
@@ -428,6 +467,7 @@ function PartyDialog({
       void client.invalidateQueries({ queryKey: ['parties'] });
       void client.invalidateQueries({ queryKey: ['credit', saved.id] });
       toast.show('success', editing ? `${saved.name} updated.` : `${saved.name} added.`);
+      autosave.clear();
       if (onSaved) onSaved(saved);
       else onClose();
     },
@@ -462,6 +502,7 @@ function PartyDialog({
       }
     >
       <div className="stack gap-4">
+        <ResumeBar autosave={autosave} />
         {error ? <Alert tone="error">{describe(error).message}</Alert> : null}
 
         <Field label="Name" required error={fieldError(error, 'name')}>

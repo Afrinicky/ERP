@@ -21,7 +21,7 @@
  * everything as it was and the new record in place.
  */
 
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
@@ -55,6 +55,7 @@ import {
 } from '@/components/primitives';
 import { ContextBar, WorkSurface } from '@/components/shell';
 import { difference, fromPercent, isNegative, isZero, toPercent } from '@/lib/decimal';
+import { ResumeBar, useAutosave } from '@/lib/autosave';
 import { useDetour, useResume, useResuming } from '@/lib/detour';
 import { describe, fieldError } from '@/lib/errors';
 import { date as formatDate, editable, money, quantity as showQuantity } from '@/lib/format';
@@ -202,6 +203,16 @@ function blankState(): BuilderState {
   };
 }
 
+/** The form as it bears on what is kept: which line is open, and line keys, do not. */
+function comparable(state: BuilderState): string {
+  return JSON.stringify({
+    ...state,
+    open: null,
+    lines: state.lines.map((line) => ({ ...line, key: '' })),
+    charges: state.charges.map((charge) => ({ ...charge, key: '' })),
+  });
+}
+
 const FIGURE = /^\d*(\.\d*)?$/;
 
 /** A line the service can price: words, a quantity and a cost. */
@@ -302,6 +313,28 @@ export function QuotationBuilder({
   /* Coming back from adding a record: the form is restored, so nothing is loaded over it. */
   const resuming = useResuming();
   const loaded = useRef(resuming);
+  /* The form as it started, so only changes to it are kept by auto-save. */
+  const baseline = useRef(comparable(form));
+  const begin = (state: BuilderState) => {
+    baseline.current = comparable(state);
+    setForm(state);
+  };
+  const unchanged = useCallback((state: BuilderState) => comparable(state) === baseline.current, []);
+  const autosave = useAutosave<BuilderState>({
+    name:
+      mode.kind === 'new'
+        ? 'quotation:new'
+        : mode.kind === 'request'
+          ? `quotation:request:${mode.requestId}`
+          : `quotation:${mode.kind}:${mode.quotationId}`,
+    value: form,
+    blank: unchanged,
+    restore: (state) => {
+      loaded.current = true;
+      setForm(state);
+    },
+    skip: resuming,
+  });
 
   const editingId = mode.kind === 'edit' ? mode.quotationId : null;
   const requestId = mode.kind === 'request' ? mode.requestId : null;
@@ -334,7 +367,7 @@ export function QuotationBuilder({
   useEffect(() => {
     if (!source.data || loaded.current) return;
     loaded.current = true;
-    setForm(fromDraft(source.data, mode.kind === 'copy'));
+    begin(fromDraft(source.data, mode.kind === 'copy'));
   }, [source.data, mode.kind]);
 
   const presetCustomer = mode.kind === 'new' ? (mode.customerId ?? null) : null;
@@ -346,7 +379,7 @@ export function QuotationBuilder({
   useEffect(() => {
     if (!preset.data || loaded.current) return;
     loaded.current = true;
-    patch({ customer: { id: preset.data.id, name: preset.data.name } });
+    begin({ ...latest.current, customer: { id: preset.data.id, name: preset.data.name } });
   }, [preset.data]);
 
   const request = useQuery({
@@ -383,7 +416,7 @@ export function QuotationBuilder({
         return offer ? [[line.request_line_id, offer] as const] : [];
       }),
     );
-    setForm({
+    begin({
       ...blankState(),
       customer: { id: requestCustomer.data.id, name: requestCustomer.data.name },
       reference: request.data.customer_reference ?? '',
@@ -697,6 +730,7 @@ export function QuotationBuilder({
             ? `${quotation.number} sent for approval.`
             : `${quotation.number} saved.`,
       );
+      autosave.clear();
       onSaved(quotation);
     },
     onError: (failure) => {
@@ -753,6 +787,7 @@ export function QuotationBuilder({
       />
       <WorkSurface>
         <div className="quote">
+          <ResumeBar autosave={autosave} />
           <header className="quote__head">
             <h1 className="quote__title">
               {mode.kind === 'edit' && source.data ? source.data.number : title}
@@ -1177,7 +1212,7 @@ function LineRow({
             className="quote-input"
             numeric
             value={line.price}
-            placeholder={priced ? editable(priced.unit_net_price) : '0.00'}
+            placeholder={priced ? Number(priced.unit_net_price).toFixed(2) : '0.00'}
             onChange={(event) => onChange({ price: event.target.value })}
             onKeyDown={onEnter}
           />

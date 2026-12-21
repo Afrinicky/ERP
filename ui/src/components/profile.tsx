@@ -31,8 +31,12 @@ export function ProfileDialog({ onClose }: { onClose: () => void }) {
   const [designation, setDesignation] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
 
+  /* Filled once, when the profile arrives: a signature saved later leaves what is typed. */
+  const filled = useRef(false);
   useEffect(() => {
-    if (profile.data) setDesignation(profile.data.designation ?? '');
+    if (!profile.data || filled.current) return;
+    filled.current = true;
+    setDesignation(profile.data.designation ?? '');
   }, [profile.data]);
 
   const stored = (saved: Profile) => {

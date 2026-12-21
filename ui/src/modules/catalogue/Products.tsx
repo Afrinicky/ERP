@@ -5,7 +5,7 @@
  * and only a stocked item may be tracked by batch or serial, per PRD 6.1.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -33,6 +33,7 @@ import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { describe, fieldError } from '@/lib/errors';
 import { money } from '@/lib/format';
 import { useCurrency, useSession } from '@/lib/session';
+import { ResumeBar, useAutosave } from '@/lib/autosave';
 import { useDetourTarget, useResume } from '@/lib/detour';
 import { useInstruction } from '@/lib/view';
 
@@ -401,6 +402,36 @@ function ProductDialog({
   const [barcodeKind, setBarcodeKind] = useState('ean_13');
   const [error, setError] = useState<unknown>(null);
 
+  /* Everything typed, kept by auto-save and put back on continuing. */
+  const typed = {
+    name, categoryId, typedSku, itemClass, chosenUnit, manufacturer, modelCode, description,
+    listPrice, tracking, requiresExpiry, barcode, barcodeKind,
+  };
+  type Typed = typeof typed;
+  const baseline = useRef(JSON.stringify(typed));
+  const unchanged = useCallback((state: Typed) => JSON.stringify(state) === baseline.current, []);
+  const autosave = useAutosave<Typed>({
+    name: 'product:new',
+    value: typed,
+    blank: unchanged,
+    restore: (state) => {
+      setName(state.name);
+      setCategoryId(state.categoryId);
+      setTypedSku(state.typedSku);
+      setItemClass(state.itemClass);
+      setStockUnit(state.chosenUnit);
+      setManufacturer(state.manufacturer);
+      setModelCode(state.modelCode);
+      setDescription(state.description);
+      setListPrice(state.listPrice);
+      setTracking(state.tracking);
+      setRequiresExpiry(state.requiresExpiry);
+      setBarcode(state.barcode);
+      setBarcodeKind(state.barcodeKind);
+    },
+    skip: Boolean(initialName),
+  });
+
   const holdsStock = itemClass === 'stocked';
 
   const create = useMutation({
@@ -422,6 +453,7 @@ function ProductDialog({
     onSuccess: (product) => {
       void client.invalidateQueries({ queryKey: ['products'] });
       toast.show('success', `${product.name} added as ${product.sku}.`);
+      autosave.clear();
       if (onSaved) onSaved(product);
       else onClose();
     },
@@ -454,6 +486,7 @@ function ProductDialog({
       }
     >
       <div className="stack gap-4">
+        <ResumeBar autosave={autosave} />
         {error ? <Alert tone="error">{describe(error).message}</Alert> : null}
 
         <div className="form-grid form-grid--two">

@@ -333,12 +333,15 @@ body {{ margin: 0; }}
 
 .signature__meta span:nth-child(3) {{ margin-left: 3mm; }}
 
+.signature__meta span {{ white-space: nowrap; }}
+
 .signature__meta span:nth-child(4) {{ color: {INK}; }}
 
 .signature__box {{
   display: inline-flex;
   align-items: flex-end;
   justify-content: center;
+  flex: 0 0 auto;
   width: 35mm;
   height: 8mm;
   border-bottom: 0.5pt solid {INK};
