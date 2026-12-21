@@ -306,6 +306,37 @@ class OrganisationService:
         self._db.flush()
         return address
 
+    # -- preferences ------------------------------------------------------------------
+
+    PREFERENCES: Mapping[str, tuple[str, bool]] = {
+        "show_prepared_by": ("documents.show_prepared_by", False),
+        "autosave": ("work.autosave", True),
+    }
+    """The business's own choices, by name: the setting each is kept under, and its default."""
+
+    def preferences(self, actor: AnyActor) -> dict[str, bool]:
+        """Read by everyone signed in: the interface behaves by them."""
+        stored = {
+            row.key: row.value
+            for row in self._db.scalars(
+                select(Setting).where(
+                    Setting.business_id == actor.business_id,
+                    Setting.key.in_([key for key, _ in self.PREFERENCES.values()]),
+                )
+            )
+        }
+        return {
+            name: bool(stored.get(key, default))
+            for name, (key, default) in self.PREFERENCES.items()
+        }
+
+    def set_preferences(self, actor: AnyActor, changes: Mapping[str, bool]) -> dict[str, bool]:
+        for name, value in changes.items():
+            if name not in self.PREFERENCES:
+                raise ValidationError(f"There is no preference called {name!r}.", field=name)
+            self.set_setting(actor, self.PREFERENCES[name][0], bool(value))
+        return self.preferences(actor)
+
     # -- settings ---------------------------------------------------------------------
 
     def get_setting(self, actor: AnyActor, key: str, default: Any = None) -> Any:

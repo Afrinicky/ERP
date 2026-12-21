@@ -783,3 +783,98 @@ class TestScope:
         nobody = make_actor(admin.business_id, permissions=set())  # type: ignore[arg-type]
         with pytest.raises(PermissionDeniedError):
             taxation.rules(nobody)
+
+
+class TestReinstatement:
+    def test_a_withdrawn_rule_applies_again_at_its_last_rate(
+        self, db: Session, taxation: TaxService, admin: Actor
+    ) -> None:
+        vat = taxation.rule_by_code(admin.business_id, "vat")  # type: ignore[arg-type]
+        assert vat is not None
+        taxation.withdraw_rule(admin, vat.id, "Superseded")
+        taxation.reinstate_rule(admin, vat.id)
+        db.flush()
+
+        assert vat.is_active and vat.withdrawal_reason is None
+        assert taxation.current_rate(vat) == Decimal("0.15")
+        evaluation = taxation.evaluate(
+            admin, [TaxableLine(reference="L1", net=Decimal("1000"))], sale()
+        )
+        assert "vat" in {item.rule_code for item in evaluation.lines[0].assessments}
+
+    def test_reinstating_after_a_gap_starts_a_new_version_today(
+        self, db: Session, taxation: TaxService, admin: Actor, clock: FixedClock
+    ) -> None:
+        vat = taxation.rule_by_code(admin.business_id, "vat")  # type: ignore[arg-type]
+        assert vat is not None
+        taxation.withdraw_rule(admin, vat.id, "Superseded")
+        withdrawn_on = vat.versions[-1].effective_to
+        clock.advance(10 * 86400)
+        taxation.reinstate_rule(admin, vat.id)
+        db.flush()
+
+        latest = max(vat.versions, key=lambda version: version.effective_from)
+        assert withdrawn_on is not None and latest.effective_from > withdrawn_on
+        assert latest.rate == Decimal("0.15") and latest.effective_to is None
+
+    def test_a_rule_in_force_cannot_be_reinstated(self, taxation: TaxService, admin: Actor) -> None:
+        vat = taxation.rule_by_code(admin.business_id, "vat")  # type: ignore[arg-type]
+        assert vat is not None
+        with pytest.raises(ConflictError, match="already in force"):
+            taxation.reinstate_rule(admin, vat.id)
+
+
+class TestPermanentDeletion:
+    def test_a_rule_in_use_goes_with_what_it_worked_out(
+        self, db: Session, taxation: TaxService, admin: Actor, clock: FixedClock
+    ) -> None:
+        from nickland.application.services.integrity import IntegrityService
+        from nickland.application.services.purge import PurgeService
+        from nickland.persistence.tax_models import (
+            TaxObligation,
+            TaxPayment,
+            TaxRule,
+            TaxRuleVersion,
+        )
+
+        evaluation = taxation.evaluate(
+            admin, [TaxableLine(reference="L1", net=Decimal("1000"))], sale()
+        )
+        taxation.record(admin, evaluation, source_type="invoice", source_id=uuid.uuid4())
+        db.flush()
+        vat = next(item for item in taxation.obligations(admin) if item.rule.code == "vat")
+        payment = taxation.record_payment(
+            admin,
+            reference="GRA-2026-11",
+            paid_on=date(2026, 12, 15),
+            amount=Decimal("159"),
+            allocations=[(vat.id, Decimal("159"))],
+        )
+        db.commit()
+        rule_id, payment_id = vat.rule_fk, payment.id
+
+        service = PurgeService(db, clock=clock)
+        plan = service.plan(admin, "tax-rule", rule_id)
+        assert plan.sentence == "Delete Value Added Tax permanently"
+        assert {count.label for count in plan.counts} == {
+            "Tax worked out on transactions",
+            "Amounts owed and returns",
+            "Payments set against it, left unallocated",
+        }
+        service.purge(
+            admin,
+            "tax-rule",
+            rule_id,
+            confirmation=plan.sentence,
+            fingerprint=plan.fingerprint,
+        )
+        db.commit()
+
+        assert db.get(TaxRule, rule_id) is None
+        assert db.scalar(select(func.count()).where(TaxRuleVersion.rule_fk == rule_id)) == 0
+        assert db.scalar(select(func.count()).where(TaxAssessment.rule_fk == rule_id)) == 0
+        assert db.scalar(select(func.count()).where(TaxObligation.rule_fk == rule_id)) == 0
+        kept = db.get(TaxPayment, payment_id)
+        assert kept is not None and kept.allocated == Decimal("0")
+        report = IntegrityService(db, clock=clock).check(admin)
+        assert report.whole, report.problems

@@ -170,10 +170,12 @@ class TestInvoices:
         world: dict,
     ) -> None:
         invoice = bill_ordered(receivables, admin, world)
+        # Each line is billed at the currency's precision, and the lines are summed.
         expected_net = money(
-            world["gloves"].unit_price * D("10") + world["reagent"].unit_price * D("6")
+            (world["gloves"].unit_price * D("10")).quantize(D("0.01"))
+            + (world["reagent"].unit_price * D("6")).quantize(D("0.01"))
         )
-        assert invoice.net_total == money(expected_net.quantize(D("0.01")))
+        assert invoice.net_total == expected_net
         assert invoice.tax_total > D("0")
         assert invoice.due_on == invoice.issued_on + timedelta(days=30)
         assert balance(db, clock, admin, "11000") == invoice.total
@@ -603,3 +605,46 @@ class TestAnInvoiceOnPaper:
 
         with pytest.raises(PermissionDeniedError):
             DocumentRenderService(db, clock=clock).issue_from_invoice(seller, invoice.id)
+
+
+class TestWithholdingSuffered:
+    """An organisation pays the invoice less the tax it withholds, which becomes a credit
+    against our own tax rather than a debt it still owes."""
+
+    def test_the_invoice_shows_the_deduction_and_the_receipt_settles_it(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        from nickland.documents.render import render_html
+
+        invoice = bill_ordered(receivables, admin, world)
+        withheld = invoice.withholding_total
+        # Seeded at 7.5%, charged on each line's net and kept to the currency.
+        assert withheld > D("0")
+        assert abs(withheld - money(invoice.net_total * D("0.075"))) <= D("0.02")
+
+        context = DocumentSourceService(db, clock=clock).context_for_invoice(
+            admin, invoice.id, DocumentKind.INVOICE, number=invoice.number
+        )
+        markup = render_html(context)
+        assert "Less withholding tax 7.5%" in markup
+        assert "Net payable" in markup
+
+        cash = money(invoice.total - withheld)
+        receipt = receivables.receive(
+            admin,
+            ReceiptDraft(customer_id=world["customer"].id, amount=cash, withheld=withheld),
+        )
+        assert receipt.amount == invoice.total and receipt.withheld == withheld
+        assert invoice.state == InvoiceState.SETTLED
+        assert balance(db, clock, admin, "11000") == D("0")
+        assert balance(db, clock, admin, "10200") == cash
+        assert balance(db, clock, admin, "11300") == withheld
+        from nickland.application.services.integrity import IntegrityService
+
+        report = IntegrityService(db, clock=clock).check(admin)
+        assert report.whole, report.problems

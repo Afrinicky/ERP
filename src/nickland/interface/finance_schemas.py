@@ -180,6 +180,7 @@ class InvoiceReply(Reply):
     net_total: Decimal
     tax_total: Decimal
     total: Decimal
+    withholding_total: Decimal = Decimal("0")
     amount_received: Decimal
     amount_credited: Decimal
     amount_written_off: Decimal
@@ -234,6 +235,7 @@ class ReceiptContract(_Figures):
     reference: str | None = Field(default=None, max_length=120)
     allocations: list[AllocationContract] | None = None
     notes: str | None = None
+    withheld: Decimal = Field(default=Decimal("0"), ge=0)
 
 
 class ReceiptReply(Reply):
@@ -244,6 +246,7 @@ class ReceiptReply(Reply):
     account: str | None
     received_on: date
     amount: Decimal
+    withheld: Decimal = Decimal("0")
     allocated: Decimal
     refunded: Decimal
     unapplied: Decimal

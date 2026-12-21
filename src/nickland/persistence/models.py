@@ -253,6 +253,10 @@ class User(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin, BranchS
     full_name: Mapped[str] = mapped_column(String(160), nullable=False)
     email: Mapped[str | None] = mapped_column(String(200))
     telephone: Mapped[str | None] = mapped_column(String(60))
+    designation: Mapped[str | None] = mapped_column(String(120))
+    """The title printed under the user's name where they sign, such as "Director"."""
+    signature_attachment_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    """The image of the user's signature, drawn on what they issue."""
 
     password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
     password_changed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)

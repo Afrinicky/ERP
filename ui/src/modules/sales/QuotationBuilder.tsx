@@ -21,7 +21,7 @@
  * everything as it was and the new record in place.
  */
 
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
@@ -30,6 +30,7 @@ import type {
   Quotation,
   QuotationDraft,
   QuotationPreview,
+  QuotationTax,
   StockPosition,
   StockWarehouse,
   Unit,
@@ -47,12 +48,14 @@ import {
   Select,
   Skeleton,
   StatusChip,
+  Switch,
   TextArea,
   TextInput,
   useToast,
 } from '@/components/primitives';
 import { ContextBar, WorkSurface } from '@/components/shell';
 import { difference, fromPercent, isNegative, isZero, toPercent } from '@/lib/decimal';
+import { ResumeBar, useAutosave } from '@/lib/autosave';
 import { useDetour, useResume, useResuming } from '@/lib/detour';
 import { describe, fieldError } from '@/lib/errors';
 import { date as formatDate, editable, money, quantity as showQuantity } from '@/lib/format';
@@ -129,6 +132,8 @@ interface BuilderState {
   notes: string;
   lines: LineForm[];
   charges: ChargeForm[];
+  /** Codes of the taxes switched off for this quotation. */
+  taxesOff: string[];
   /** The number of the quotation this one was started from. */
   copiedFrom: string | null;
   /** Which line's details are open. */
@@ -192,9 +197,20 @@ function blankState(): BuilderState {
     notes: '',
     lines: [blankLine()],
     charges: [],
+    taxesOff: [],
     copiedFrom: null,
     open: null,
   };
+}
+
+/** The form as it bears on what is kept: which line is open, and line keys, do not. */
+function comparable(state: BuilderState): string {
+  return JSON.stringify({
+    ...state,
+    open: null,
+    lines: state.lines.map((line) => ({ ...line, key: '' })),
+    charges: state.charges.map((charge) => ({ ...charge, key: '' })),
+  });
 }
 
 const FIGURE = /^\d*(\.\d*)?$/;
@@ -225,6 +241,7 @@ function fromDraft(draft: QuotationDraft, copying: boolean): BuilderState {
     discount: isZero(draft.document_discount_value) ? '' : toPercent(draft.document_discount_value),
     terms: draft.terms ?? '',
     notes: draft.notes ?? '',
+    taxesOff: draft.tax_exclusions ?? [],
     copiedFrom: copying ? draft.number : null,
     open: null,
     charges: draft.expenses.map((expense) => ({
@@ -296,6 +313,28 @@ export function QuotationBuilder({
   /* Coming back from adding a record: the form is restored, so nothing is loaded over it. */
   const resuming = useResuming();
   const loaded = useRef(resuming);
+  /* The form as it started, so only changes to it are kept by auto-save. */
+  const baseline = useRef(comparable(form));
+  const begin = (state: BuilderState) => {
+    baseline.current = comparable(state);
+    setForm(state);
+  };
+  const unchanged = useCallback((state: BuilderState) => comparable(state) === baseline.current, []);
+  const autosave = useAutosave<BuilderState>({
+    name:
+      mode.kind === 'new'
+        ? 'quotation:new'
+        : mode.kind === 'request'
+          ? `quotation:request:${mode.requestId}`
+          : `quotation:${mode.kind}:${mode.quotationId}`,
+    value: form,
+    blank: unchanged,
+    restore: (state) => {
+      loaded.current = true;
+      setForm(state);
+    },
+    skip: resuming,
+  });
 
   const editingId = mode.kind === 'edit' ? mode.quotationId : null;
   const requestId = mode.kind === 'request' ? mode.requestId : null;
@@ -328,7 +367,7 @@ export function QuotationBuilder({
   useEffect(() => {
     if (!source.data || loaded.current) return;
     loaded.current = true;
-    setForm(fromDraft(source.data, mode.kind === 'copy'));
+    begin(fromDraft(source.data, mode.kind === 'copy'));
   }, [source.data, mode.kind]);
 
   const presetCustomer = mode.kind === 'new' ? (mode.customerId ?? null) : null;
@@ -340,7 +379,7 @@ export function QuotationBuilder({
   useEffect(() => {
     if (!preset.data || loaded.current) return;
     loaded.current = true;
-    patch({ customer: { id: preset.data.id, name: preset.data.name } });
+    begin({ ...latest.current, customer: { id: preset.data.id, name: preset.data.name } });
   }, [preset.data]);
 
   const request = useQuery({
@@ -377,7 +416,7 @@ export function QuotationBuilder({
         return offer ? [[line.request_line_id, offer] as const] : [];
       }),
     );
-    setForm({
+    begin({
       ...blankState(),
       customer: { id: requestCustomer.data.id, name: requestCustomer.data.name },
       reference: request.data.customer_reference ?? '',
@@ -598,6 +637,7 @@ export function QuotationBuilder({
       document_discount_value: (form.discount.trim() && fromPercent(form.discount)) || '0',
       terms: form.terms || null,
       notes: form.notes || null,
+      tax_exclusions: form.taxesOff,
       lines: form.lines.filter(priceable).map((line) => {
         const own = line.markup.trim() ? fromPercent(line.markup) : null;
         const sources = sourcesOf(line);
@@ -690,6 +730,7 @@ export function QuotationBuilder({
             ? `${quotation.number} sent for approval.`
             : `${quotation.number} saved.`,
       );
+      autosave.clear();
       onSaved(quotation);
     },
     onError: (failure) => {
@@ -746,6 +787,7 @@ export function QuotationBuilder({
       />
       <WorkSurface>
         <div className="quote">
+          <ResumeBar autosave={autosave} />
           <header className="quote__head">
             <h1 className="quote__title">
               {mode.kind === 'edit' && source.data ? source.data.number : title}
@@ -912,6 +954,19 @@ export function QuotationBuilder({
                       </Field>
                     </div>
                   </Disclosure>
+                  <Disclosure
+                    summary={
+                      form.taxesOff.length > 0
+                        ? `Tax (${form.taxesOff.length} off)`
+                        : 'Tax'
+                    }
+                  >
+                    <Taxes
+                      taxes={preview.data?.taxes ?? []}
+                      off={form.taxesOff}
+                      onChange={(taxesOff) => patch({ taxesOff })}
+                    />
+                  </Disclosure>
                 </div>
 
                 <div className="quote__totals" aria-live="polite">
@@ -951,6 +1006,23 @@ export function QuotationBuilder({
                           <dt>Total</dt>
                           <dd>{money(priced.total_payable, currency)}</dd>
                         </div>
+                        {!isZero(priced.withholding_total) ? (
+                          <>
+                            <div>
+                              <dt>Less withholding tax</dt>
+                              <dd>{money(`-${priced.withholding_total}`, currency)}</dd>
+                            </div>
+                            <div className="summary-list__total">
+                              <dt>Net payable</dt>
+                              <dd>
+                                {money(
+                                  difference(priced.total_payable, priced.withholding_total),
+                                  currency,
+                                )}
+                              </dd>
+                            </div>
+                          </>
+                        ) : null}
                       </dl>
                       {preview.data?.costing ? (
                         <dl className="summary-list summary-list--internal">
@@ -1140,7 +1212,7 @@ function LineRow({
             className="quote-input"
             numeric
             value={line.price}
-            placeholder={priced ? editable(priced.unit_net_price) : '0.00'}
+            placeholder={priced ? Number(priced.unit_net_price).toFixed(2) : '0.00'}
             onChange={(event) => onChange({ price: event.target.value })}
             onKeyDown={onEnter}
           />
@@ -1306,6 +1378,45 @@ function LineRow({
 }
 
 /* =================================================================== charges */
+
+/** Every tax that applies to this quotation, each switched on or off for it alone. */
+function Taxes({
+  taxes,
+  off,
+  onChange,
+}: {
+  taxes: QuotationTax[];
+  off: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const currency = useCurrency();
+  if (taxes.length === 0) {
+    return <p className="muted">No taxes apply.</p>;
+  }
+  return (
+    <ul className="quote-taxes">
+      {taxes.map((tax) => {
+        const on = !off.includes(tax.code);
+        const rate = `${toPercent(tax.rate)}%`;
+        return (
+          <li key={tax.code} className="quote-taxes__row">
+            <Switch
+              label={`${tax.name} ${rate}`}
+              checked={on}
+              onChange={(next) =>
+                onChange(next ? off.filter((code) => code !== tax.code) : [...off, tax.code])
+              }
+            />
+            <span className="quote-taxes__amount">
+              {tax.withheld ? 'Withheld ' : ''}
+              {on ? money(tax.amount, currency) : '—'}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 function Charges({
   charges,

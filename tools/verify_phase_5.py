@@ -106,7 +106,10 @@ def build() -> tuple[object, Actor, dict[str, uuid.UUID]]:
 
     parties = PartyService(session)
     world: dict[str, uuid.UUID] = {
-        "customer": parties.create(actor, PartyDraft(name="Banhart Hospital", is_customer=True)).id,
+        "customer": parties.create(
+            actor,
+            PartyDraft(name="Banhart Hospital", is_customer=True, tax_treatment="not_withholding"),
+        ).id,
         "alpha": parties.create(actor, PartyDraft(name="Alpha Diagnostics", is_supplier=True)).id,
         "beta": parties.create(actor, PartyDraft(name="Beta Medical", is_supplier=True)).id,
         "gamma": parties.create(actor, PartyDraft(name="Gamma Labs", is_supplier=True)).id,

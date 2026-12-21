@@ -37,6 +37,7 @@ from nickland.domain.finance import (
     QUOTATION_REVENUE,
     SALES_RETURNS,
     TRADE_RECEIVABLES,
+    WITHHOLDING_RECEIVABLE,
     CollectionNoteKind,
     CreditPosition,
     DepositCondition,
@@ -122,6 +123,8 @@ class ReceiptDraft:
     allocations: list[tuple[uuid.UUID, Decimal]] | None = None
     """Which invoices it settles and by how much. None: the oldest first."""
     notes: str | None = None
+    withheld: Decimal = ZERO
+    """Withholding tax the customer deducted and remitted for us, on top of ``amount``."""
 
 
 @dataclass(slots=True)
@@ -283,6 +286,7 @@ class ReceivablesService:
             customer_reference=_clean(draft.customer_reference) or order.customer_reference,
             notes=_clean(draft.notes),
             issued_by_id=actor.user_id,
+            tax_exclusions=order.tax_exclusions,
         )
         for position, (line, quantity) in enumerate(wanted, start=1):
             net = present(multiply(line.unit_price, quantity), precision)
@@ -316,6 +320,7 @@ class ReceivablesService:
             on=issued_on,
             currency_code=invoice.currency_code,
             precision=precision,
+            excluded_rules=invoice.tax_exclusions,
         )
         for billed in invoice.lines:
             charged = taxes.get(str(billed.id))
@@ -325,6 +330,9 @@ class ReceivablesService:
         invoice.net_total = money(sum((item.net for item in invoice.lines), ZERO))
         invoice.tax_total = money(sum((item.tax for item in invoice.lines), ZERO))
         invoice.total = money(invoice.net_total + invoice.tax_total)
+        invoice.withholding_total = money(
+            sum((charged.withheld for charged in taxes.values()), ZERO)
+        )
 
         refusal = self.credit_position(customer).refuses(invoice.total)
         if refusal is not None:
@@ -354,6 +362,7 @@ class ReceivablesService:
             currency_code=invoice.currency_code,
             precision=precision,
             record_as=("sales_invoice", invoice.id),
+            excluded_rules=invoice.tax_exclusions,
         )
         lines = [
             EntryLine(
@@ -506,6 +515,7 @@ class ReceivablesService:
             on=issued_on,
             currency_code=invoice.currency_code,
             precision=precision,
+            excluded_rules=invoice.tax_exclusions,
         )
         for billed in invoice.lines:
             charged = taxes.get(str(billed.id))
@@ -515,6 +525,9 @@ class ReceivablesService:
         invoice.net_total = money(sum((item.net for item in invoice.lines), ZERO))
         invoice.tax_total = money(sum((item.tax for item in invoice.lines), ZERO))
         invoice.total = money(invoice.net_total + invoice.tax_total)
+        invoice.withholding_total = money(
+            sum((charged.withheld for charged in taxes.values()), ZERO)
+        )
         if invoice.total < invoice.amount_received:
             raise ConflictError(
                 f"{money(invoice.amount_received)} has been received against {invoice.number}, "
@@ -556,6 +569,7 @@ class ReceivablesService:
             currency_code=invoice.currency_code,
             precision=precision,
             record_as=("sales_invoice", invoice.id),
+            excluded_rules=invoice.tax_exclusions,
         )
         TaxService(self._db, clock=self._clock)._refresh_obligations(invoice.business_id, declared)
 
@@ -706,9 +720,13 @@ class ReceivablesService:
         actor.require("receipt.manage")
         business_id = _business_of(actor)
         customer = self._customer(actor, draft.customer_id)
-        amount = money(draft.amount)
-        if amount <= ZERO:
+        cash = money(draft.amount)
+        withheld = money(draft.withheld)
+        if cash <= ZERO:
             raise ValidationError("A receipt carries an amount above zero.", field="amount")
+        if withheld < ZERO:
+            raise ValidationError("Withholding cannot be negative.", field="withheld")
+        amount = money(cash + withheld)
         account = self._account(actor, draft.financial_account_id)
         received_on = draft.received_on or self._today(business_id)
         receipt = CustomerReceipt(
@@ -721,22 +739,37 @@ class ReceivablesService:
             financial_account_fk=account.id,
             received_on=received_on,
             amount=amount,
+            withheld=withheld,
             reference=_clean(draft.reference),
             notes=_clean(draft.notes),
             recorded_by_id=actor.user_id,
         )
         self._db.add(receipt)
         self._db.flush()
+        received = [
+            EntryLine(
+                self._treasury.ledger_code(account),
+                Side.DEBIT,
+                cash,
+                receipt.reference or f"Receipt {receipt.number}",
+            )
+        ]
+        if withheld > ZERO:
+            received.append(
+                EntryLine(
+                    WITHHOLDING_RECEIVABLE,
+                    Side.DEBIT,
+                    withheld,
+                    f"Withholding tax deducted by {customer.name}",
+                    party_id=self._withholding_authority(business_id),
+                    subledger=SubledgerKind.AUTHORITY,
+                )
+            )
         receipt.journal_entry_fk = self._post(
             actor,
             narration=f"Receipt {receipt.number} from {customer.name}",
             lines=[
-                EntryLine(
-                    self._treasury.ledger_code(account),
-                    Side.DEBIT,
-                    amount,
-                    receipt.reference or f"Receipt {receipt.number}",
-                ),
+                *received,
                 EntryLine(
                     TRADE_RECEIVABLES,
                     Side.CREDIT,
@@ -776,11 +809,37 @@ class ReceivablesService:
             after={
                 "customer": customer.name,
                 "amount": str(amount),
+                "withheld": str(withheld),
                 "allocated": str(receipt.allocated),
                 "account": account.name,
             },
         )
         return receipt
+
+    def _withholding_authority(self, business_id: uuid.UUID) -> uuid.UUID:
+        """The authority withholding is remitted to: the rule's, else the first on file."""
+        from nickland.persistence.tax_models import TaxAuthority, TaxRule
+
+        rule = self._db.scalar(
+            select(TaxRule).where(
+                TaxRule.business_id == business_id,
+                TaxRule.recoverable_account_code == WITHHOLDING_RECEIVABLE,
+                TaxRule.authority_fk.is_not(None),
+            )
+        )
+        if rule is not None and rule.authority_fk is not None:
+            return rule.authority_fk
+        authority = self._db.scalar(
+            select(TaxAuthority.id)
+            .where(TaxAuthority.business_id == business_id)
+            .order_by(TaxAuthority.code)
+        )
+        if authority is None:
+            raise ConflictError(
+                "No tax authority is set up to record the withholding against. Add one "
+                "under Taxation."
+            )
+        return authority
 
     def allocate(
         self, actor: AnyActor, receipt_id: uuid.UUID, invoice_id: uuid.UUID, amount: Decimal

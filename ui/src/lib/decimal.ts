@@ -98,3 +98,17 @@ export function toPercent(rate: string | null | undefined): string {
   const text = exponent >= 0 ? render(scaled, exponent) : render(scaled * 10n ** BigInt(-exponent), 0);
   return text.includes('.') ? text.replace(/0+$/, '').replace(/\.$/, '') : text;
 }
+
+/**
+ * The figure rounded to `places`, half away from zero, as the service rounds money
+ * (ROUND_HALF_UP). Unparseable figures come back as they were.
+ */
+export function rounded(figure: string, places: number): string {
+  const parsed = parse(figure);
+  if (!parsed || parsed.exponent <= places) return figure;
+  const drop = 10n ** BigInt(parsed.exponent - places);
+  const whole = BigInt(parsed.digits);
+  let kept = whole / drop;
+  if ((whole % drop) * 2n >= drop) kept += 1n;
+  return render(parsed.negative && kept !== 0n ? -kept : kept, places);
+}

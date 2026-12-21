@@ -9,11 +9,13 @@ from decimal import Decimal
 from fastapi import APIRouter, Query
 
 from nickland.application.services.taxation import TaxableLine, TaxContext
+from nickland.domain.errors import ValidationError
 from nickland.domain.taxation import Condition, ConditionField, ConditionOperator
 from nickland.interface.dependencies import ActorDependency, TaxDependency
 from nickland.interface.tax_schemas import (
     AssessmentReply,
     AuthorityReply,
+    ConditionContract,
     CreateRuleContract,
     EvaluateContract,
     EvaluationReply,
@@ -73,22 +75,24 @@ def list_rules(
 def create_rule(
     contract: CreateRuleContract, actor: ActorDependency, taxation: TaxDependency
 ) -> RuleReply:
-    payload = contract.model_dump()
-    return _rule(
-        taxation,
-        taxation.create_rule(
-            actor,
-            code=payload.pop("code"),
-            name=payload.pop("name"),
-            category=payload.pop("category"),
-            treatment=payload.pop("treatment"),
-            rate=payload.pop("rate"),
-            method=payload.pop("method"),
-            effective_from=payload.pop("effective_from"),
-            authority_id=payload.pop("authority_id"),
-            **payload,
-        ),
+    payload = contract.model_dump(exclude={"conditions"})
+    conditions = _conditions(contract.conditions)
+    rule = taxation.create_rule(
+        actor,
+        code=payload.pop("code"),
+        name=payload.pop("name"),
+        category=payload.pop("category"),
+        treatment=payload.pop("treatment"),
+        rate=payload.pop("rate"),
+        method=payload.pop("method"),
+        effective_from=payload.pop("effective_from"),
+        authority_id=payload.pop("authority_id"),
+        **payload,
     )
+    if conditions:
+        # The same request, so a refused condition leaves no rule behind it.
+        rule = taxation.set_conditions(actor, rule.id, conditions)
+    return _rule(taxation, rule)
 
 
 @router.get("/rules/{rule_id}", response_model=RuleReply, summary="Read a tax rule")
@@ -132,16 +136,29 @@ def set_conditions(
     actor: ActorDependency,
     taxation: TaxDependency,
 ) -> RuleReply:
-    conditions = [
-        Condition(
-            field=ConditionField(item.field),
-            operator=ConditionOperator(item.operator),
-            value=item.value,
-            values=tuple(item.values),
-        )
-        for item in contract.conditions
-    ]
+    conditions = _conditions(contract.conditions)
     return _rule(taxation, taxation.set_conditions(actor, rule_id, conditions))
+
+
+def _conditions(items: list[ConditionContract]) -> list[Condition]:
+    conditions: list[Condition] = []
+    for item in items:
+        try:
+            field = ConditionField(item.field)
+        except ValueError as error:
+            raise ValidationError(
+                f"There is no condition on {item.field!r}.", field="field"
+            ) from error
+        try:
+            operator = ConditionOperator(item.operator)
+        except ValueError as error:
+            raise ValidationError(
+                f"{item.operator!r} is not a condition operator.", field="operator"
+            ) from error
+        conditions.append(
+            Condition(field=field, operator=operator, value=item.value, values=tuple(item.values))
+        )
+    return conditions
 
 
 @router.post("/rules/{rule_id}/withdraw", response_model=RuleReply, summary="Withdraw a rule")
@@ -153,6 +170,13 @@ def withdraw_rule(
 ) -> RuleReply:
     """Withdrawal, not deletion: the charges it explains stay explained."""
     return _rule(taxation, taxation.withdraw_rule(actor, rule_id, contract.reason))
+
+
+@router.post("/rules/{rule_id}/reinstate", response_model=RuleReply, summary="Reinstate a rule")
+def reinstate_rule(
+    rule_id: uuid.UUID, actor: ActorDependency, taxation: TaxDependency
+) -> RuleReply:
+    return _rule(taxation, taxation.reinstate_rule(actor, rule_id))
 
 
 @router.delete("/rules/{rule_id}", status_code=204, summary="Delete an unused rule")

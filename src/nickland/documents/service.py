@@ -13,6 +13,7 @@ to record that a document exists.
 
 from __future__ import annotations
 
+import base64
 import uuid
 from dataclasses import replace
 
@@ -28,21 +29,25 @@ from nickland.documents.render import (
     render_pdf,
     render_thermal_text,
 )
-from nickland.domain.documents import DocumentContext, DocumentKind, PageFormat
-from nickland.domain.errors import NotFoundError, ValidationError
+from nickland.domain.documents import DocumentContext, DocumentKind, PageFormat, Signatory
+from nickland.domain.errors import DomainError, NotFoundError, ValidationError
 from nickland.domain.templates import Section, SectionKind, TemplateDefinition
 from nickland.persistence.document_models import IssuedDocument
 from nickland.platform.clock import Clock, SystemClock
+from nickland.platform.config import Settings
 
 
 class DocumentRenderService:
     """Previews a template, and issues a document from a transaction."""
 
-    __slots__ = ("_clock", "_db", "_records")
+    __slots__ = ("_clock", "_db", "_records", "_settings")
 
-    def __init__(self, session: DbSession, *, clock: Clock | None = None) -> None:
+    def __init__(
+        self, session: DbSession, *, clock: Clock | None = None, settings: Settings | None = None
+    ) -> None:
         self._db = session
         self._clock = clock or SystemClock()
+        self._settings = settings
         self._records = DocumentRecordService(session, clock=self._clock)
 
     @property
@@ -63,8 +68,11 @@ class DocumentRenderService:
         """
         document_type = self._records.require_type(actor, type_id)
         options = self._records.options_for(document_type)
-        context = self._records.sample_context(
-            _business_of(actor), DocumentKind(document_type.kind), watermark="Preview"
+        context = self._signed(
+            actor,
+            self._records.sample_context(
+                _business_of(actor), DocumentKind(document_type.kind), watermark="Preview"
+            ),
         )
         return render_pdf(context, page=page or options.page, options=options)
 
@@ -115,6 +123,7 @@ class DocumentRenderService:
             context = self._records.sample_context(
                 _business_of(actor), DocumentKind(document_type.kind), watermark="Preview"
             )
+        context = self._signed(actor, context)
         options = options_of(state.template.definition)
         stock = page or (state.definition.page.page if state.definition.sections else options.page)
         return render_html(context, page=stock, options=options, definition=state.definition)
@@ -339,6 +348,7 @@ class DocumentRenderService:
                 if block:
                     definition = _with_payment_section(definition)
         stock = page or (definition.page.page if definition.sections else options.page)
+        context = self._signed(actor, context)
         rendered = render_pdf(context, page=stock, options=options, definition=definition)
 
         return self._records.record_issued(
@@ -492,6 +502,37 @@ class DocumentRenderService:
         self._point_at(earlier, issued)
         return issued
 
+    def _signed(self, actor: AnyActor, context: DocumentContext) -> DocumentContext:
+        """The context signed by whoever is issuing it, as their profile describes them."""
+        from nickland.application.services.attachments import AttachmentService
+        from nickland.persistence.models import Setting, User
+
+        business_id = _business_of(actor)
+        shown = self._db.scalar(
+            select(Setting.value).where(
+                Setting.business_id == business_id, Setting.key == SHOW_PREPARED_BY
+            )
+        )
+        context.show_prepared_by = shown is True
+        user = self._db.get(User, actor.user_id) if actor.user_id else None
+        if user is None:
+            return context
+        image: str | None = None
+        if user.signature_attachment_id is not None:
+            try:
+                stored = AttachmentService(
+                    self._db, settings=self._settings, clock=self._clock
+                ).read(actor, user.signature_attachment_id)
+            except DomainError:
+                stored = None
+            if stored is not None:
+                encoded = base64.b64encode(stored.content).decode("ascii")
+                image = f"data:{stored.attachment.media_type};base64,{encoded}"
+        context.signatory = Signatory(
+            name=user.full_name, designation=user.designation, signature_data_uri=image
+        )
+        return context
+
     def _point_at(self, earlier: IssuedDocument, issued: IssuedDocument) -> None:
         """Records that point at the earlier copy point at the new one."""
         from sqlalchemy import update
@@ -533,6 +574,11 @@ PAYABLE_KINDS = frozenset(
 
 CARRIED_KINDS = frozenset({DocumentKind.WAYBILL, DocumentKind.DELIVERY_NOTE})
 """Documents that go with the goods, which print the default payment details too."""
+
+
+SHOW_PREPARED_BY = "documents.show_prepared_by"
+"""Setting: print "Prepared by" beside "Authorised by". Off unless the business turns it on,
+since one person running a business would otherwise both prepare and approve."""
 
 
 def _with_payment_section(definition: TemplateDefinition) -> TemplateDefinition:

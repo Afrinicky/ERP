@@ -124,6 +124,8 @@ class TaxContext:
     is_import: bool = False
     currency_code: str = "GHS"
     exemption_evidence: str | None = None
+    excluded_rules: frozenset[str] = frozenset()
+    """Codes of the taxes switched off for this one document."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -681,6 +683,57 @@ class TaxService:
         )
         return rule
 
+    def reinstate_rule(self, actor: AnyActor, rule_id: uuid.UUID) -> TaxRule:
+        """Apply a withdrawn rule again, from today, at the rate it last had.
+
+        The days it was withdrawn stay untaxed: a new version starts today rather
+        than reopening the old one, so nothing charged meanwhile is put in doubt.
+        """
+        actor.require("tax_rule.manage")
+        rule = self.require_rule(actor, rule_id)
+        if rule.is_active:
+            raise ConflictError(f"{rule.code} is already in force.", code=rule.code)
+
+        today = self._today(rule.business_id)
+        last = max(rule.versions, key=lambda version: version.effective_from, default=None)
+        if last is not None and (
+            last.effective_from >= today
+            or (last.effective_to is not None and last.effective_to >= today - _ONE_DAY)
+        ):
+            last.effective_to = None
+        else:
+            rule.versions.append(
+                TaxRuleVersion(
+                    business_id=rule.business_id,
+                    effective_from=today,
+                    method=last.method if last else CalculationMethod.PERCENTAGE.value,
+                    rate=last.rate if last else ZERO,
+                    fixed_amount=last.fixed_amount if last else ZERO,
+                    threshold=last.threshold if last else ZERO,
+                    threshold_applies_to_excess=(
+                        last.threshold_applies_to_excess if last else True
+                    ),
+                    bands=last.bands if last else None,
+                    note="Reinstated",
+                    created_by_id=actor.user_id,
+                )
+            )
+        rule.is_active = True
+        rule.withdrawn_at = None
+        rule.withdrawn_by_id = None
+        rule.withdrawal_reason = None
+        self._db.flush()
+
+        self._audit.record(
+            actor,
+            "tax_rule_reinstated",
+            entity_type="tax_rule",
+            entity_id=rule.id,
+            entity_label=f"{rule.code} — {rule.name}",
+            after={"is_active": True, "effective_from": today.isoformat()},
+        )
+        return rule
+
     def delete_rule(self, actor: AnyActor, rule_id: uuid.UUID) -> None:
         """Remove a rule that was never used.
 
@@ -756,6 +809,10 @@ class TaxService:
         preceding: list[Decimal],
     ) -> Assessment:
         """One rule against one line."""
+        if rule.code in context.excluded_rules:
+            return _conclude(
+                rule, Outcome.NOT_APPLICABLE, detail=f"{rule.name} is off for this document."
+            )
         version = self.version_on(rule, context.on)
         if version is None:
             return _conclude(

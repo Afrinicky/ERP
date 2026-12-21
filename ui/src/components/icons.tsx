@@ -194,6 +194,12 @@ export const Icons = {
       <path d="M12 11v5.5M12 7.6v.01" />
     </Glyph>
   ),
+  profile: () => (
+    <Glyph width="16" height="16">
+      <circle cx="12" cy="8" r="3.6" />
+      <path d="M5 20a7 7 0 0 1 14 0" />
+    </Glyph>
+  ),
   signOut: () => (
     <Glyph width="16" height="16">
       <path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10" />
