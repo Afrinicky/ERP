@@ -123,6 +123,9 @@ class SalesInvoice(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin,
     net_total: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     tax_total: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     total: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
+    withholding_total: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
+    """What the customer is expected to withhold from ``total``."""
+    tax_exclusions: Mapped[list[str] | None] = mapped_column(SA_JSON)
     amount_received: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     """Receipts and deposits allocated to it."""
     amount_credited: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
@@ -220,6 +223,8 @@ class CustomerReceipt(
     amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
     allocated: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     refunded: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
+    withheld: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
+    """Of ``amount``, what the customer withheld and remitted as tax for us."""
     reference: Mapped[str | None] = mapped_column(String(120))
     notes: Mapped[str | None] = mapped_column(Text)
     journal_entry_fk: Mapped[uuid.UUID | None] = mapped_column(Uuid)

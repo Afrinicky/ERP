@@ -280,6 +280,7 @@ class SalesOrderService:
             net_total=money(quotation.net_total),
             tax_total=money(quotation.tax_total),
             total_payable=money(quotation.total_payable),
+            tax_exclusions=quotation.tax_exclusions,
             expected_cost_total=money(quotation.landed_cost_total),
             notes=(notes or "").strip() or quotation.notes,
             converted_by_id=actor.user_id,
@@ -702,6 +703,7 @@ class SalesOrderService:
                 on=self._today(actor),
                 currency_code=order.currency_code,
                 precision=order.precision,
+                excluded_rules=order.tax_exclusions,
             )
             for line in priced:
                 charged = taxes.get(str(line.id))

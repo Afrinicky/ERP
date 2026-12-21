@@ -207,6 +207,8 @@ class QuotationDraft:
     terms: str | None = None
     notes: str | None = None
     internal_notes: str | None = None
+    tax_exclusions: list[str] | None = None
+    """Codes of the taxes switched off for this quotation."""
     lines: list[LineDraft] = field(default_factory=list)
     expenses: list[ExpenseDraft] = field(default_factory=list)
 
@@ -304,6 +306,7 @@ class QuotationService:
             terms=draft.terms or None,
             notes=draft.notes or None,
             internal_notes=draft.internal_notes or None,
+            tax_exclusions=_exclusions(draft.tax_exclusions),
             **plan_fields,
         )
         self._db.add(quotation)
@@ -412,6 +415,7 @@ class QuotationService:
             terms=original.terms,
             notes=original.notes,
             internal_notes=original.internal_notes,
+            tax_exclusions=original.tax_exclusions,
         )
         self._db.add(revision)
         self._db.flush()
@@ -609,6 +613,7 @@ class QuotationService:
             terms=quotation.terms,
             notes=quotation.notes,
             internal_notes=quotation.internal_notes,
+            tax_exclusions=list(quotation.tax_exclusions or []) or None,
             lines=lines,
             expenses=expenses,
         )
@@ -678,6 +683,7 @@ class QuotationService:
         quotation.terms = draft.terms or None
         quotation.notes = draft.notes or None
         quotation.internal_notes = draft.internal_notes or None
+        quotation.tax_exclusions = _exclusions(draft.tax_exclusions)
         for key, value in plan_fields.items():
             setattr(quotation, key, value)
         quotation.state = QuotationState.DRAFT.value
@@ -960,11 +966,15 @@ class QuotationService:
             line.payable_before_tax = present(built_line.payable_before_tax, precision)
             line.unit_list_price = built_line.unit_list_price
             line.unit_net_price = built_line.unit_net_price
+            line.withholding_gross_up = present(built_line.withholding_gross_up, precision)
         self._db.flush()
 
         tax_by_line, tax_review = self._tax(actor, quotation)
+        withheld = ZERO
         for line in quotation.lines:
-            line.tax_amount = present(tax_by_line.get(line.id, ZERO), precision)
+            charged, held = tax_by_line.get(line.id, (ZERO, ZERO))
+            line.tax_amount = present(charged, precision)
+            withheld = money(withheld + present(held, precision))
             line.total_payable = present(
                 money(line.payable_before_tax + line.tax_amount), precision
             )
@@ -979,6 +989,7 @@ class QuotationService:
         quotation.payable_before_tax = self._total(quotation, "payable_before_tax")
         quotation.tax_total = self._total(quotation, "tax_amount")
         quotation.total_payable = self._total(quotation, "total_payable")
+        quotation.withholding_total = withheld
 
         needs, reason = self._approval(actor, quotation)
         quotation.requires_approval = needs
@@ -1087,6 +1098,7 @@ class QuotationService:
             "payable_before_tax": shown(quotation.payable_before_tax),
             "tax_total": shown(quotation.tax_total),
             "total_payable": shown(quotation.total_payable),
+            "withholding_total": shown(quotation.withholding_total),
             "terms": quotation.terms,
             "notes": quotation.notes,
             "schedule": [
@@ -1131,6 +1143,7 @@ class QuotationService:
             payable_before_tax=line.payable_before_tax,
             unit_list_price=line.unit_list_price,
             unit_net_price=line.unit_net_price,
+            withholding_gross_up=line.withholding_gross_up,
         )
 
     # -- lifecycle --------------------------------------------------------------------
@@ -1486,6 +1499,7 @@ class QuotationService:
         """
         eligibility = self._commission_arrangement(actor, quotation)
         plan_uplift = self._uplift_for(actor, quotation)
+        withholding = self._withholding_rates(actor, quotation)
         margins: dict[int, tuple[MarginMethod, Decimal, str]] = {}
 
         lines: list[LineInputs] = []
@@ -1526,6 +1540,7 @@ class QuotationService:
                     uplift_rate=plan_uplift[1],
                     uplift_fixed_per_unit=plan_uplift[2],
                     payment_plan=PaymentPlan(quotation.payment_plan),
+                    withholding_rate=withholding.get(reference, ZERO),
                 )
             )
 
@@ -1714,48 +1729,28 @@ class QuotationService:
 
     def _tax(
         self, actor: AnyActor, quotation: Quotation
-    ) -> tuple[dict[uuid.UUID, Decimal], list[tuple[str, str]]]:
-        """Step 7, delegated to the tax engine.
+    ) -> tuple[dict[uuid.UUID, tuple[Decimal, Decimal]], list[tuple[str, str]]]:
+        """Step 7, delegated to the tax engine: each line's tax charged and withheld.
 
         Nothing is recorded: a quotation is an offer, not a transaction, and recording
         an assessment against one would put a liability on the register for money
         nobody has agreed to pay.
         """
-        from nickland.application.services.taxation import TaxableLine, TaxContext, TaxService
+        from nickland.application.services.taxation import TaxService
 
         if not actor.has("tax.view"):
             return {}, []
-        customer = self._db.get(Party, quotation.customer_fk)
-        lines = [
-            TaxableLine(
-                reference=str(line.position),
-                net=line.payable_before_tax,
-                quantity=line.quantity,
-                product_tax_code=self._tax_code_of(line.product_fk),
-                product_category=self._category_code_of(line.product_fk),
-                item_class=self._item_class_of(line.product_fk),
-                product_id=line.product_fk,
-            )
-            for line in quotation.lines
-        ]
-        context = TaxContext(
-            transaction_kind="quotation",
-            on=quotation.quoted_on,
-            direction="sales",
-            party_id=quotation.customer_fk,
-            party_tax_treatment=customer.tax_treatment if customer is not None else None,
-            party_tax_identifier=customer.tax_identifier if customer is not None else None,
-            currency_code=quotation.currency_code,
+        evaluation = TaxService(self._db, clock=self._clock).evaluate(
+            actor, self._taxable_lines(quotation), self._tax_context(quotation)
         )
-        evaluation = TaxService(self._db, clock=self._clock).evaluate(actor, lines, context)
         by_line = {
             line.id: next(
                 (
-                    item.charged
+                    (item.charged, item.withheld)
                     for item in evaluation.lines
                     if item.line_reference == str(line.position)
                 ),
-                ZERO,
+                (ZERO, ZERO),
             )
             for line in quotation.lines
         }
@@ -1764,31 +1759,124 @@ class QuotationService:
         ]
         return by_line, review
 
-    def _tax_by_rule(self, actor: AnyActor, quotation: Quotation) -> dict[str, Decimal]:
-        from nickland.application.services.taxation import TaxableLine, TaxContext, TaxService
+    def _tax_context(self, quotation: Quotation, *, kept: bool = True) -> Any:
+        """The customer's standing for tax, with the taxes switched off on this quotation
+        (``kept`` False: every tax, so the list of what could apply is complete)."""
+        from nickland.application.services.taxation import TaxContext
+        from nickland.domain.parties import withholds
 
-        if not actor.has("tax.view"):
-            return {}
-        lines = [
+        customer = self._db.get(Party, quotation.customer_fk)
+        return TaxContext(
+            transaction_kind="quotation",
+            on=quotation.quoted_on,
+            direction="sales",
+            party_id=quotation.customer_fk,
+            party_tax_treatment=customer.tax_treatment if customer is not None else None,
+            party_tax_identifier=customer.tax_identifier if customer is not None else None,
+            party_is_withholding_agent=(
+                withholds(customer.party_type, customer.tax_treatment)
+                if customer is not None
+                else False
+            ),
+            currency_code=quotation.currency_code,
+            excluded_rules=frozenset(quotation.tax_exclusions or ()) if kept else frozenset(),
+        )
+
+    def _taxable_lines(self, quotation: Quotation, *, probe: bool = False) -> list[Any]:
+        from nickland.application.services.taxation import TaxableLine
+
+        return [
             TaxableLine(
                 reference=str(line.position),
-                net=line.payable_before_tax,
+                net=Decimal("1000") if probe else line.payable_before_tax,
                 quantity=line.quantity,
+                product_tax_code=self._tax_code_of(line.product_fk),
+                product_category=self._category_code_of(line.product_fk),
                 item_class=self._item_class_of(line.product_fk),
                 product_id=line.product_fk,
             )
             for line in quotation.lines
         ]
+
+    def _withholding_rates(self, actor: AnyActor, quotation: Quotation) -> dict[str, Decimal]:
+        """Each line's withholding, as a fraction of its price, so the price can be
+        raised by it. Asked of the engine with a stand-in amount: a rate does not
+        depend on the amount it is taken from."""
+        from nickland.application.services.taxation import TaxService
+        from nickland.domain.taxation import CalculationMethod, TaxTreatment
+
+        if not actor.has("tax.view") or not quotation.lines:
+            return {}
         evaluation = TaxService(self._db, clock=self._clock).evaluate(
+            actor, self._taxable_lines(quotation, probe=True), self._tax_context(quotation)
+        )
+        rates: dict[str, Decimal] = {}
+        for assessed in evaluation.lines:
+            rate = sum(
+                (
+                    item.rate
+                    for item in assessed.assessments
+                    if item.is_charged
+                    and item.treatment is TaxTreatment.WITHHELD
+                    and item.method is CalculationMethod.PERCENTAGE
+                ),
+                ZERO,
+            )
+            if rate > ZERO:
+                rates[assessed.line_reference] = rate
+        return rates
+
+    def taxes(self, actor: AnyActor, quotation_id: uuid.UUID) -> list[dict[str, Any]]:
+        """Every tax that would apply to this quotation, and whether it is on."""
+        from nickland.application.services.taxation import TaxService
+        from nickland.domain.taxation import Outcome, TaxTreatment
+
+        actor.require("quotation.view")
+        quotation = self.require(actor, quotation_id)
+        if not actor.has("tax.view") or not quotation.lines:
+            return []
+        service = TaxService(self._db, clock=self._clock)
+        evaluation = service.evaluate(
             actor,
-            lines,
-            TaxContext(
-                transaction_kind="quotation",
-                on=quotation.quoted_on,
-                direction="sales",
-                party_id=quotation.customer_fk,
-                currency_code=quotation.currency_code,
-            ),
+            self._taxable_lines(quotation),
+            self._tax_context(quotation, kept=False),
+        )
+        off = set(quotation.tax_exclusions or ())
+        found: dict[str, dict[str, Any]] = {}
+        for assessed in evaluation.lines:
+            for item in assessed.assessments:
+                if item.outcome not in (Outcome.APPLIED, Outcome.OVERRIDDEN):
+                    continue
+                entry = found.setdefault(
+                    item.rule_code,
+                    {
+                        "code": item.rule_code,
+                        "name": item.rule_name,
+                        "rate": item.rate,
+                        "withheld": item.treatment is TaxTreatment.WITHHELD,
+                        "amount": ZERO,
+                        "on": item.rule_code not in off,
+                    },
+                )
+                entry["amount"] = money(entry["amount"] + item.amount)
+        order = {rule.code: rule.cascade_order for rule in service.rules(actor)}
+        return sorted(found.values(), key=lambda entry: order.get(entry["code"], 0))
+
+    def set_taxes(self, actor: AnyActor, quotation_id: uuid.UUID, off: list[str]) -> Quotation:
+        """Switch taxes off (and the rest on) for this quotation, and price it again."""
+        actor.require("quotation.manage")
+        quotation = self.require(actor, quotation_id)
+        quotation.tax_exclusions = _exclusions(off)
+        self.recost(actor, quotation.id)
+        return quotation
+
+    def _tax_by_rule(self, actor: AnyActor, quotation: Quotation) -> dict[str, Decimal]:
+        from nickland.application.services.taxation import TaxService
+
+        if not actor.has("tax.view"):
+            return {}
+        evaluation = TaxService(self._db, clock=self._clock).evaluate(
+            actor, self._taxable_lines(quotation), self._tax_context(quotation)
         )
         return evaluation.by_rule()
 
@@ -2305,3 +2393,8 @@ def uplift_preview(
         quantity=quantity,
         plan=PaymentPlan.INSTALMENT,
     )
+
+
+def _exclusions(codes: list[str] | None) -> list[str] | None:
+    """The taxes switched off, in a stable order; ``None`` where every tax is on."""
+    return sorted({code.strip() for code in codes or () if code.strip()}) or None

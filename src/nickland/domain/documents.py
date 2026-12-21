@@ -303,6 +303,10 @@ class Totals:
     balance_due: Decimal | None = None
     amount_in_words: str | None = None
     components: tuple[TaxComponent, ...] = ()
+    withholding: Decimal = ZERO
+    """What the customer withholds from the total and remits as tax for us."""
+    withholding_rate: Decimal | None = None
+    """The rate withheld, where one rate covers every line."""
 
 
 @dataclass(frozen=True, slots=True)

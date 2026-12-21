@@ -441,6 +441,7 @@ class CreateQuotationContract(Contract):
     terms: str | None = None
     notes: str | None = None
     internal_notes: str | None = None
+    tax_exclusions: list[str] | None = None
     lines: list[QuotationLineContract] = Field(default_factory=list)
     expenses: list[ExpenseContract] = Field(default_factory=list)
 
@@ -499,6 +500,7 @@ class QuotationDraftReply(Reply):
     document_discount_value: Decimal
     terms: str | None
     notes: str | None
+    tax_exclusions: list[str] = Field(default_factory=list)
     lines: list[DraftLineReply]
     expenses: list[DraftExpenseReply]
 
@@ -552,6 +554,8 @@ class QuotationReply(Reply):
     payable_before_tax: Decimal
     tax_total: Decimal
     total_payable: Decimal
+    withholding_total: Decimal = Decimal("0")
+    tax_exclusions: list[str] | None = None
     terms: str | None
     notes: str | None
     lines: list[QuotationLineReply] = Field(default_factory=list)
@@ -653,6 +657,17 @@ class CostingReply(Reply):
     allocations: list[AllocationReply] = Field(default_factory=list)
 
 
+class QuotationTaxReply(Reply):
+    """A tax that would apply to the quotation, and whether it is switched on."""
+
+    code: str
+    name: str
+    rate: Decimal
+    withheld: bool
+    amount: Decimal
+    on: bool
+
+
 class QuotationPreviewReply(Reply):
     """A costed draft that was never kept.
 
@@ -662,6 +677,7 @@ class QuotationPreviewReply(Reply):
 
     quotation: QuotationReply
     costing: CostingReply | None = None
+    taxes: list[QuotationTaxReply] = Field(default_factory=list)
 
 
 class InstalmentReply(Reply):

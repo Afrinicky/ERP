@@ -311,6 +311,13 @@ def _totals(context: DocumentContext, options: TemplateOptions) -> str:
     rows.append(
         f'<tr class="grand"><td>Total</td><td>{_money(totals.grand_total, context)}</td></tr>'
     )
+    if totals.withholding:
+        rate = f" {_quantity(totals.withholding_rate * 100)}%" if totals.withholding_rate else ""
+        row(f"Less withholding tax{rate}", -abs(totals.withholding), css="rule")
+        rows.append(
+            f'<tr class="grand"><td>Net payable</td>'
+            f"<td>{_money(totals.grand_total - totals.withholding, context)}</td></tr>"
+        )
     if totals.paid is not None:
         row("Paid", totals.paid, css="rule")
     if totals.balance_due is not None:

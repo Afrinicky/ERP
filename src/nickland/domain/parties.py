@@ -61,6 +61,22 @@ class TaxTreatment(StrEnum):
     ZERO_RATED = "zero_rated"
     WITHHOLDING_AGENT = "withholding_agent"
     """A customer who withholds tax from payments to this business."""
+    NOT_WITHHOLDING = "not_withholding"
+    """An organisation that pays in full, withholding nothing."""
+
+
+def withholds(party_type: str | None, tax_treatment: str | None) -> bool:
+    """Whether a customer withholds tax from what it pays us.
+
+    In Ghana an organisation buying from another withholds as a rule, so every
+    organisation does unless marked otherwise; a person does only when marked a
+    withholding agent.
+    """
+    if tax_treatment == TaxTreatment.WITHHOLDING_AGENT:
+        return True
+    if tax_treatment in (TaxTreatment.NOT_WITHHOLDING, TaxTreatment.EXEMPT):
+        return False
+    return party_type == "organisation"
 
 
 class CreditStanding(StrEnum):

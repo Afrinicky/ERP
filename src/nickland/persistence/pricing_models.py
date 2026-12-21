@@ -494,6 +494,10 @@ class Quotation(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin, Br
     payable_before_tax: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     tax_total: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     total_payable: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
+    withholding_total: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
+    """What the customer will withhold from ``total_payable`` and remit for us."""
+    tax_exclusions: Mapped[list[str] | None] = mapped_column(SA_JSON)
+    """The codes of the taxes switched off for this quotation."""
 
     # Approval and issue.
     requires_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -613,6 +617,9 @@ class QuotationLine(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin
         UnitPrice, nullable=False, default=Decimal("0")
     )
     unit_net_price: Mapped[Decimal] = mapped_column(UnitPrice, nullable=False, default=Decimal("0"))
+    withholding_gross_up: Mapped[Decimal] = mapped_column(
+        Money, nullable=False, default=Decimal("0")
+    )
 
     # Cost preservation, per PRD §6.3 step 3.
     actual_unit_cost: Mapped[Decimal | None] = mapped_column(UnitPrice)

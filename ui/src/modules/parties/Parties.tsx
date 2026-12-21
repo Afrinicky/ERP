@@ -70,6 +70,7 @@ const TAX_TREATMENTS: [string, string][] = [
   ['exempt', 'Exempt — requires a certificate'],
   ['zero_rated', 'Zero rated'],
   ['withholding_agent', 'Withholding agent'],
+  ['not_withholding', 'Does not withhold'],
 ];
 
 const STANDING_LABEL: Record<string, string> = {

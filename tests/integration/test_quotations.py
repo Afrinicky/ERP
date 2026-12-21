@@ -59,7 +59,11 @@ D = Decimal
 def world(db: Session, clock: FixedClock, admin: Actor) -> dict[str, uuid.UUID]:
     """Everything a quotation needs behind it."""
     parties = PartyService(db, clock=clock)
-    customer = parties.create(admin, PartyDraft(name="Banhart Hospital", is_customer=True))
+    # Pays in full, so a price is the price the margin set: withholding is tested apart.
+    customer = parties.create(
+        admin,
+        PartyDraft(name="Banhart Hospital", is_customer=True, tax_treatment="not_withholding"),
+    )
     alpha = parties.create(admin, PartyDraft(name="Alpha Diagnostics", is_supplier=True))
     beta = parties.create(admin, PartyDraft(name="Beta Medical", is_supplier=True))
     gamma = parties.create(admin, PartyDraft(name="Gamma Labs", is_supplier=True))
@@ -1212,3 +1216,82 @@ class TestPolicy:
                 method=MarginMethod.TARGET_GROSS_MARGIN,
                 rate=D("1"),
             )
+
+
+class TestWithholding:
+    """An organisation withholds tax from what it pays, so the price is raised to cover
+    it, and the quotation shows the deduction and what is left to pay."""
+
+    def _quote(
+        self,
+        db: Session,
+        clock: FixedClock,
+        quotations: QuotationService,
+        admin: Actor,
+        **party: str,
+    ):  # type: ignore[no-untyped-def]
+        customer = PartyService(db, clock=clock).create(
+            admin, PartyDraft(name="Banhart Specialist Hospital", is_customer=True, **party)
+        )
+        quotation = quotations.create(
+            admin,
+            QuotationDraft(
+                customer_id=customer.id,
+                lines=[
+                    LineDraft(
+                        description="Reagent",
+                        quantity=D("1"),
+                        unit_cost=D("1000"),
+                        margin_method="markup_on_cost",
+                        margin_rate=ZERO,
+                    )
+                ],
+            ),
+        )
+        db.flush()
+        return quotation
+
+    def test_an_organisation_is_priced_so_its_deduction_leaves_the_intended_price(
+        self, db: Session, clock: FixedClock, quotations: QuotationService, admin: Actor
+    ) -> None:
+        quotation = self._quote(db, clock, quotations, admin)
+        line = quotation.lines[0]
+        # Withholding Tax suffered on our sales is seeded at 7.5%.
+        assert line.list_price == D("1081.0811")
+        assert line.withholding_gross_up == D("81.0811")
+        assert quotation.withholding_total == D("81.0811")
+        assert quotation.payable_before_tax - quotation.withholding_total == D("1000.0000")
+        offer = quotations.offer(admin, quotation.id)
+        assert offer["withholding_total"] == D("81.0811")
+        assert "withholding_gross_up" not in offer["lines"][0]
+
+    def test_a_person_pays_in_full(
+        self, db: Session, clock: FixedClock, quotations: QuotationService, admin: Actor
+    ) -> None:
+        quotation = self._quote(db, clock, quotations, admin, party_type="individual")
+        assert quotation.lines[0].list_price == D("1000.0000")
+        assert quotation.withholding_total == ZERO
+
+    def test_an_organisation_marked_as_paying_in_full_is_not_grossed_up(
+        self, db: Session, clock: FixedClock, quotations: QuotationService, admin: Actor
+    ) -> None:
+        quotation = self._quote(db, clock, quotations, admin, tax_treatment="not_withholding")
+        assert quotation.withholding_total == ZERO
+
+    def test_a_tax_switched_off_for_one_quotation_stops_applying_to_it(
+        self, db: Session, clock: FixedClock, quotations: QuotationService, admin: Actor
+    ) -> None:
+        quotation = self._quote(db, clock, quotations, admin)
+        listed = {item["code"]: item for item in quotations.taxes(admin, quotation.id)}
+        assert {"vat", "wht_suffered"} <= set(listed)
+        assert listed["wht_suffered"]["withheld"] and listed["wht_suffered"]["on"]
+
+        quotations.set_taxes(admin, quotation.id, ["wht_suffered", "vat"])
+        db.flush()
+        assert quotation.lines[0].list_price == D("1000.0000")
+        assert quotation.withholding_total == ZERO
+        listed = {item["code"]: item for item in quotations.taxes(admin, quotation.id)}
+        assert not listed["wht_suffered"]["on"] and not listed["vat"]["on"]
+        assert listed["nhil"]["on"]
+        # The levies are still charged; VAT, switched off, is not.
+        assert quotation.tax_total == D("60.0000")

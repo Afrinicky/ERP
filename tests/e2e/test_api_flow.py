@@ -1557,7 +1557,13 @@ class TestQuotationPreview:
 
     def _world(self, admin_client: TestClient) -> dict[str, str]:
         customer = admin_client.post(
-            f"{API}/parties", json={"name": "Korle Bu Laboratory", "is_customer": True}
+            f"{API}/parties",
+            # Pays in full, so the asking price is the price: withholding is tested apart.
+            json={
+                "name": "Korle Bu Laboratory",
+                "is_customer": True,
+                "tax_treatment": "not_withholding",
+            },
         ).json()
         unit = admin_client.get(f"{API}/units").json()[0]
         product = admin_client.post(

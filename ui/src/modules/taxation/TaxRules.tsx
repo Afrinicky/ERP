@@ -15,17 +15,21 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   ConfirmDialog,
   Details,
   Dialog,
   EmptyState,
   Field,
+  RowMenu,
+  Select,
   Skeleton,
   StatusChip,
   TextInput,
   useToast,
   type Tone,
 } from '@/components/primitives';
+import { usePurge } from '@/components/purge';
 import { describe, fieldError } from '@/lib/errors';
 import { date as formatDate, humanise } from '@/lib/format';
 
@@ -52,6 +56,18 @@ export function TaxRules({ canManage }: { canManage: boolean }) {
   const [withdrawn, setWithdrawn] = useState(false);
   const [raising, setRaising] = useState<TaxRule | null>(null);
   const [withdrawing, setWithdrawing] = useState<TaxRule | null>(null);
+  const [adding, setAdding] = useState(false);
+  const client = useQueryClient();
+  const toast = useToast();
+  const purge = usePurge();
+  const reinstate = useMutation({
+    mutationFn: (rule: TaxRule) => api.taxation.reinstateRule(rule.id),
+    onSuccess: (rule) => {
+      void client.invalidateQueries({ queryKey: ['taxation'] });
+      toast.show('success', `${rule.name} reinstated.`);
+    },
+    onError: (error) => toast.show('error', describe(error).message),
+  });
 
   const rules = useQuery({
     queryKey: ['taxation', 'rules', withdrawn],
@@ -63,9 +79,16 @@ export function TaxRules({ canManage }: { canManage: boolean }) {
       <Card
         title={`${(rules.data ?? []).length} rules`}
         actions={
-          <Button tone="plain" size="compact" onClick={() => setWithdrawn(!withdrawn)}>
-            {withdrawn ? 'Hide withdrawn' : 'Include withdrawn'}
-          </Button>
+          <>
+            <Button tone="plain" size="compact" onClick={() => setWithdrawn(!withdrawn)}>
+              {withdrawn ? 'Hide withdrawn' : 'Include withdrawn'}
+            </Button>
+            {canManage ? (
+              <Button tone="primary" size="compact" onClick={() => setAdding(true)}>
+                Add tax
+              </Button>
+            ) : null}
+          </>
         }
         flush
       >
@@ -150,6 +173,22 @@ export function TaxRules({ canManage }: { canManage: boolean }) {
                           </Button>
                         </>
                       ) : null}
+                      {canManage && !rule.is_active ? (
+                        <Button
+                          tone="plain"
+                          size="compact"
+                          busy={reinstate.isPending && reinstate.variables?.id === rule.id}
+                          onClick={() => reinstate.mutate(rule)}
+                        >
+                          Reinstate
+                        </Button>
+                      ) : null}
+                      {canManage ? (
+                        <RowMenu
+                          label={`More for ${rule.name}`}
+                          items={[purge.item('tax-rule', rule.id)]}
+                        />
+                      ) : null}
                     </td>
                   </tr>
                 ))}
@@ -169,6 +208,8 @@ export function TaxRules({ canManage }: { canManage: boolean }) {
       {withdrawing ? (
         <WithdrawDialog rule={withdrawing} onClose={() => setWithdrawing(null)} />
       ) : null}
+      {adding ? <AddRuleDialog onClose={() => setAdding(false)} /> : null}
+      {purge.dialog}
     </div>
   );
 }
@@ -266,10 +307,6 @@ function RateDialog({ rule, onClose }: { rule: TaxRule; onClose: () => void }) {
       }
     >
       <div className="stack gap-4">
-        <p className="muted">
-          A rate changes from a date. Transactions already posted keep the rate they
-          were charged, and the version they were charged under stays readable.
-        </p>
         {save.error ? <Alert tone="error">{describe(save.error).message}</Alert> : null}
         <div className="form-grid">
           <Field label="Rate" hint="As a percentage." error={fieldError(save.error, 'rate')}>
@@ -337,5 +374,224 @@ function WithdrawDialog({ rule, onClose }: { rule: TaxRule; onClose: () => void 
       onClose={onClose}
       onConfirm={(reason) => withdraw.mutate(reason)}
     />
+  );
+}
+
+/** How a new charge behaves, with the accounts it posts to by default. */
+const KINDS = {
+  added: {
+    label: 'Added to sales prices',
+    treatment: 'exclusive',
+    sales: true,
+    purchases: false,
+    liability: '21000',
+    recoverable: null,
+  },
+  included: {
+    label: 'Included in sales prices',
+    treatment: 'inclusive',
+    sales: true,
+    purchases: false,
+    liability: '21000',
+    recoverable: null,
+  },
+  withheld_from_us: {
+    label: 'Withheld by customers from what they pay us',
+    treatment: 'withheld',
+    sales: true,
+    purchases: false,
+    liability: null,
+    recoverable: '11300',
+  },
+  withheld_by_us: {
+    label: 'Withheld by us from what we pay suppliers',
+    treatment: 'withheld',
+    sales: false,
+    purchases: true,
+    liability: '21100',
+    recoverable: null,
+  },
+} as const;
+type KindCode = keyof typeof KINDS;
+
+const CATEGORIES = [
+  'value_added',
+  'levy',
+  'withholding',
+  'excise',
+  'import_duty',
+  'statutory_fee',
+  'other',
+];
+
+/** A code the engine accepts, made from the name and kept apart from those in use. */
+function codeFor(name: string, taken: Set<string>): string {
+  let base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 32);
+  if (!/^[a-z]/.test(base)) base = `tax_${base}`;
+  if (base.length < 3) base = `${base}_tax`;
+  let code = base;
+  for (let n = 2; taken.has(code); n += 1) code = `${base.slice(0, 36)}_${n}`;
+  return code;
+}
+
+function AddRuleDialog({ onClose }: { onClose: () => void }) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const all = useQuery({
+    queryKey: ['taxation', 'rules', true],
+    queryFn: () => api.taxation.rules(true),
+  });
+  const [name, setName] = useState('');
+  const [percentage, setPercentage] = useState('');
+  const [kind, setKind] = useState<KindCode>('added');
+  const [category, setCategory] = useState('levy');
+  const [from, setFrom] = useState(() => new Date().toISOString().slice(0, 10));
+  const [order, setOrder] = useState('');
+  const [compounds, setCompounds] = useState(false);
+
+  const nextOrder =
+    Math.max(0, ...(all.data ?? []).map((rule) => rule.cascade_order)) + 10;
+
+  const save = useMutation({
+    mutationFn: async () => {
+      const chosen = KINDS[kind];
+      const taken = new Set((all.data ?? []).map((rule) => rule.code));
+      const rule = await api.taxation.createRule({
+        code: codeFor(name, taken),
+        name: name.trim(),
+        category: chosen.treatment === 'withheld' ? 'withholding' : category,
+        treatment: chosen.treatment,
+        rate: String(Number(percentage) / 100),
+        effective_from: from,
+        applies_to_sales: chosen.sales,
+        applies_to_purchases: chosen.purchases,
+        cascade_order: order === '' ? nextOrder : Number(order),
+        compounds_on_preceding: compounds,
+        liability_account_code: chosen.liability,
+        recoverable_account_code: chosen.recoverable,
+      });
+      if (kind === 'withheld_from_us') {
+        return api.taxation.setConditions(rule.id, [
+          { field: 'party_is_withholding_agent', operator: 'equals', value: 'true', values: [] },
+        ]);
+      }
+      return rule;
+    },
+    onSuccess: (rule) => {
+      void client.invalidateQueries({ queryKey: ['taxation'] });
+      toast.show('success', `${rule.name} added.`);
+      onClose();
+    },
+  });
+
+  return (
+    <Dialog
+      title="Add tax"
+      onClose={onClose}
+      footer={
+        <>
+          <Button tone="plain" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            tone="primary"
+            busy={save.isPending}
+            disabled={name.trim() === '' || percentage === '' || all.isPending}
+            onClick={() => save.mutate()}
+          >
+            Add tax
+          </Button>
+        </>
+      }
+    >
+      <div className="stack gap-4">
+        {save.error ? <Alert tone="error">{describe(save.error).message}</Alert> : null}
+        <div className="form-grid">
+          <div className="form-grid__full">
+            <Field label="Name" required error={fieldError(save.error, 'name')}>
+              {(id) => (
+                <TextInput id={id} value={name} onChange={(event) => setName(event.target.value)} />
+              )}
+            </Field>
+          </div>
+          <Field label="Rate" hint="%" required error={fieldError(save.error, 'rate')}>
+            {(id) => (
+              <TextInput
+                id={id}
+                value={percentage}
+                numeric
+                inputMode="decimal"
+                onChange={(event) => setPercentage(event.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="Effective from" error={fieldError(save.error, 'effective_from')}>
+            {(id) => (
+              <TextInput
+                id={id}
+                type="date"
+                value={from}
+                onChange={(event) => setFrom(event.target.value)}
+              />
+            )}
+          </Field>
+          <div className="form-grid__full">
+            <Field label="How it applies">
+              {(id) => (
+                <Select
+                  id={id}
+                  value={kind}
+                  onChange={(event) => setKind(event.target.value as KindCode)}
+                >
+                  {(Object.keys(KINDS) as KindCode[]).map((code) => (
+                    <option key={code} value={code}>
+                      {KINDS[code].label}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+          </div>
+          {KINDS[kind].treatment !== 'withheld' ? (
+            <Field label="Category">
+              {(id) => (
+                <Select id={id} value={category} onChange={(event) => setCategory(event.target.value)}>
+                  {CATEGORIES.filter((code) => code !== 'withholding').map((code) => (
+                    <option key={code} value={code}>
+                      {humanise(code)}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+          ) : null}
+          <Field label="Order" hint={`Default ${nextOrder}`} error={fieldError(save.error, 'cascade_order')}>
+            {(id) => (
+              <TextInput
+                id={id}
+                value={order}
+                numeric
+                inputMode="numeric"
+                placeholder={String(nextOrder)}
+                onChange={(event) => setOrder(event.target.value)}
+              />
+            )}
+          </Field>
+          {KINDS[kind].treatment !== 'withheld' ? (
+            <div className="form-grid__full">
+              <Checkbox
+                label="Charged on the taxes before it"
+                checked={compounds}
+                onChange={setCompounds}
+              />
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </Dialog>
   );
 }

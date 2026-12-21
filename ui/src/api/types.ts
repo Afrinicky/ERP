@@ -4096,6 +4096,7 @@ export type PurgeKind =
   | 'loan'
   | 'debt'
   | 'tax-payment'
+  | 'tax-rule'
   | 'account-transfer'
   | 'budget'
   | 'stock-operation';

@@ -155,6 +155,13 @@ def withdraw_rule(
     return _rule(taxation, taxation.withdraw_rule(actor, rule_id, contract.reason))
 
 
+@router.post("/rules/{rule_id}/reinstate", response_model=RuleReply, summary="Reinstate a rule")
+def reinstate_rule(
+    rule_id: uuid.UUID, actor: ActorDependency, taxation: TaxDependency
+) -> RuleReply:
+    return _rule(taxation, taxation.reinstate_rule(actor, rule_id))
+
+
 @router.delete("/rules/{rule_id}", status_code=204, summary="Delete an unused rule")
 def delete_rule(rule_id: uuid.UUID, actor: ActorDependency, taxation: TaxDependency) -> None:
     taxation.delete_rule(actor, rule_id)

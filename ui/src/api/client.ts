@@ -2048,6 +2048,8 @@ export const api = {
       request<TaxRule>('PUT', `/taxation/rules/${ruleId}/conditions`, { conditions }),
     withdrawRule: (ruleId: string, reason: string) =>
       request<TaxRule>('POST', `/taxation/rules/${ruleId}/withdraw`, { reason }),
+    reinstateRule: (ruleId: string) =>
+      request<TaxRule>('POST', `/taxation/rules/${ruleId}/reinstate`),
     deleteRule: (ruleId: string) => request<void>('DELETE', `/taxation/rules/${ruleId}`),
 
     evaluate: (payload: {
