@@ -102,6 +102,11 @@ class SalesOrder(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin, B
     net_total: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     tax_total: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     total_payable: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
+    withholding_expected: Mapped[Decimal] = mapped_column(
+        Money, nullable=False, default=Decimal("0")
+    )
+    """What the customer will deduct as withholding when paying, whether or not the
+    document priced it in."""
     tax_exclusions: Mapped[list[str] | None] = mapped_column(SA_JSON)
     """The taxes switched off on the quotation it came from."""
     expected_cost_total: Mapped[Decimal] = mapped_column(

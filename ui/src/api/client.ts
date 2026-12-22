@@ -1244,7 +1244,7 @@ export const api = {
       reference?: string | null;
       allocations?: { invoice_id: string; amount: string }[] | null;
       notes?: string | null;
-      withheld?: string;
+      withheld?: string | null;
     }) => request<CustomerReceipt>('POST', '/receivables/receipts', payload),
     receipts: (customer_id?: string) =>
       request<CustomerReceipt[]>('GET', '/receivables/receipts', undefined, { customer_id }),

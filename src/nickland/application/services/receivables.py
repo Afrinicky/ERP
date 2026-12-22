@@ -113,6 +113,37 @@ class InvoiceAmendment:
     notes: str | None = None
 
 
+def withheld_on(db: DbSession, invoice: SalesInvoice) -> Decimal:
+    """The withholding already recognised against an invoice."""
+    return money(
+        db.scalar(
+            select(func.coalesce(func.sum(ReceiptAllocation.withheld), 0)).where(
+                ReceiptAllocation.invoice_fk == invoice.id
+            )
+        )
+        or ZERO
+    )
+
+
+def withholding_due(db: DbSession, invoice: SalesInvoice) -> Decimal:
+    """What the customer may still deduct from an invoice as withholding: what it was
+    expected to deduct, less what has been recognised, never beyond what is outstanding."""
+    left = money(invoice.withholding_expected - withheld_on(db, invoice))
+    return max(min(left, money(invoice.outstanding)), ZERO)
+
+
+_ONE_CENT = Decimal("0.01")
+"""Rounding a customer's own arithmetic may leave between their payment and ours."""
+
+
+@dataclass(slots=True)
+class _ReceiptPlan:
+    parts: list[tuple[SalesInvoice, Decimal, Decimal]] = field(default_factory=list)
+    """Each invoice settled, what it is credited with, and how much of that is withheld."""
+    withheld_over: Decimal = ZERO
+    """Withholding stated on the receipt beyond what any invoice expected."""
+
+
 @dataclass(slots=True)
 class ReceiptDraft:
     customer_id: uuid.UUID
@@ -123,8 +154,11 @@ class ReceiptDraft:
     allocations: list[tuple[uuid.UUID, Decimal]] | None = None
     """Which invoices it settles and by how much. None: the oldest first."""
     notes: str | None = None
-    withheld: Decimal = ZERO
-    """Withholding tax the customer deducted and remitted for us, on top of ``amount``."""
+    withheld: Decimal | None = None
+    """Withholding tax the customer deducted and remitted for us, on top of ``amount``.
+
+    ``None`` works it out: a payment that comes short of an invoice by the withholding
+    the customer was expected to deduct is that withholding, not a debt still owed."""
 
 
 @dataclass(slots=True)
@@ -333,6 +367,9 @@ class ReceivablesService:
         invoice.withholding_total = money(
             sum((charged.withheld for charged in taxes.values()), ZERO)
         )
+        invoice.withholding_unbilled = money(
+            sum((charged.unbilled for charged in taxes.values()), ZERO)
+        )
 
         refusal = self.credit_position(customer).refuses(invoice.total)
         if refusal is not None:
@@ -528,6 +565,9 @@ class ReceivablesService:
         invoice.withholding_total = money(
             sum((charged.withheld for charged in taxes.values()), ZERO)
         )
+        invoice.withholding_unbilled = money(
+            sum((charged.unbilled for charged in taxes.values()), ZERO)
+        )
         if invoice.total < invoice.amount_received:
             raise ConflictError(
                 f"{money(invoice.amount_received)} has been received against {invoice.number}, "
@@ -721,11 +761,20 @@ class ReceivablesService:
         business_id = _business_of(actor)
         customer = self._customer(actor, draft.customer_id)
         cash = money(draft.amount)
-        withheld = money(draft.withheld)
-        if cash <= ZERO:
+        if cash < ZERO:
             raise ValidationError("A receipt carries an amount above zero.", field="amount")
-        if withheld < ZERO:
+        if draft.withheld is not None and money(draft.withheld) < ZERO:
             raise ValidationError("Withholding cannot be negative.", field="withheld")
+        plan = self._plan_receipt(
+            actor,
+            customer.id,
+            cash,
+            None if draft.withheld is None else money(draft.withheld),
+            draft.allocations,
+        )
+        withheld = money(sum((part for _, _, part in plan.parts), ZERO) + plan.withheld_over)
+        if cash <= ZERO and withheld <= ZERO:
+            raise ValidationError("A receipt carries an amount above zero.", field="amount")
         amount = money(cash + withheld)
         account = self._account(actor, draft.financial_account_id)
         received_on = draft.received_on or self._today(business_id)
@@ -746,59 +795,11 @@ class ReceivablesService:
         )
         self._db.add(receipt)
         self._db.flush()
-        received = [
-            EntryLine(
-                self._treasury.ledger_code(account),
-                Side.DEBIT,
-                cash,
-                receipt.reference or f"Receipt {receipt.number}",
-            )
-        ]
-        if withheld > ZERO:
-            received.append(
-                EntryLine(
-                    WITHHOLDING_RECEIVABLE,
-                    Side.DEBIT,
-                    withheld,
-                    f"Withholding tax deducted by {customer.name}",
-                    party_id=self._withholding_authority(business_id),
-                    subledger=SubledgerKind.AUTHORITY,
-                )
-            )
-        receipt.journal_entry_fk = self._post(
-            actor,
-            narration=f"Receipt {receipt.number} from {customer.name}",
-            lines=[
-                *received,
-                EntryLine(
-                    TRADE_RECEIVABLES,
-                    Side.CREDIT,
-                    amount,
-                    f"Receipt {receipt.number}",
-                    party_id=customer.id,
-                    subledger=SubledgerKind.CUSTOMER,
-                ),
-            ],
-            on=received_on,
-            source=JournalSource.RECEIPT,
-            reference=receipt.number,
-            source_id=receipt.id,
-            key=f"customer_receipt:{receipt.id}",
+        receipt.journal_entry_fk = self._post_receipt(
+            actor, receipt, customer, account, cash, withheld
         )
-        if draft.allocations is None:
-            open_invoices = self._open_invoices(customer.id)
-            spread = amount
-            for invoice in open_invoices:
-                if spread <= ZERO:
-                    break
-                portion = min(spread, money(invoice.outstanding))
-                if portion > ZERO:
-                    self._allocate(actor, receipt, invoice, portion, received_on)
-                    spread = money(spread - portion)
-        else:
-            for invoice_id, portion in draft.allocations:
-                invoice = self.require_invoice(actor, invoice_id)
-                self._allocate(actor, receipt, invoice, money(portion), received_on)
+        for invoice, portion, part in plan.parts:
+            self._allocate(actor, receipt, invoice, portion, received_on, withheld=part)
         self._db.flush()
         self._audit.record(
             actor,
@@ -815,6 +816,133 @@ class ReceivablesService:
             },
         )
         return receipt
+
+    def _post_receipt(
+        self,
+        actor: AnyActor,
+        receipt: CustomerReceipt,
+        customer: Party,
+        account: FinancialAccount,
+        cash: Decimal,
+        withheld: Decimal,
+    ) -> uuid.UUID:
+        """Dr the account for the cash, Dr withholding receivable for what the customer
+        withheld, Cr trade receivables for both."""
+        received: list[EntryLine] = []
+        if cash > ZERO:
+            received.append(
+                EntryLine(
+                    self._treasury.ledger_code(account),
+                    Side.DEBIT,
+                    cash,
+                    receipt.reference or f"Receipt {receipt.number}",
+                )
+            )
+        if withheld > ZERO:
+            received.append(
+                EntryLine(
+                    WITHHOLDING_RECEIVABLE,
+                    Side.DEBIT,
+                    withheld,
+                    f"Withholding tax deducted by {customer.name}",
+                    party_id=self._withholding_authority(receipt.business_id),
+                    subledger=SubledgerKind.AUTHORITY,
+                )
+            )
+        return self._post(
+            actor,
+            narration=f"Receipt {receipt.number} from {customer.name}",
+            lines=[
+                *received,
+                EntryLine(
+                    TRADE_RECEIVABLES,
+                    Side.CREDIT,
+                    receipt.amount,
+                    f"Receipt {receipt.number}",
+                    party_id=customer.id,
+                    subledger=SubledgerKind.CUSTOMER,
+                ),
+            ],
+            on=receipt.received_on,
+            source=JournalSource.RECEIPT,
+            reference=receipt.number,
+            source_id=receipt.id,
+            key=f"customer_receipt:{receipt.id}",
+        )
+
+    def withheld_on(self, invoice: SalesInvoice) -> Decimal:
+        return withheld_on(self._db, invoice)
+
+    def withholding_due(self, invoice: SalesInvoice) -> Decimal:
+        return withholding_due(self._db, invoice)
+
+    def _plan_receipt(
+        self,
+        actor: AnyActor,
+        customer_id: uuid.UUID,
+        cash: Decimal,
+        withheld: Decimal | None,
+        allocations: list[tuple[uuid.UUID, Decimal]] | None,
+    ) -> _ReceiptPlan:
+        """Which invoices a receipt settles, with how much of each part withheld.
+
+        With the withholding left to be worked out, cash that leaves an invoice short by
+        no more than the withholding still due on it settles it, the shortfall withheld.
+        A part payment is taken as cash alone: whatever the customer deducted from each
+        part is the shortfall left when the last part settles the invoice.
+        """
+        plan = _ReceiptPlan()
+        if allocations is not None:
+            # The amounts given are what each invoice is to be credited with, withholding
+            # included; any withholding stated is set against them in turn.
+            left = withheld or ZERO
+            targets = [
+                (self.require_invoice(actor, invoice_id), money(portion))
+                for invoice_id, portion in allocations
+            ]
+            if withheld is None:
+                credited = sum((portion for _, portion in targets), ZERO)
+                left = max(money(credited - cash), ZERO)
+            for invoice, portion in targets:
+                part = min(left, portion, self.withholding_due(invoice)) if left > ZERO else ZERO
+                plan.parts.append((invoice, portion, money(part)))
+                left = money(left - part)
+            plan.withheld_over = left if withheld is not None else ZERO
+            return plan
+
+        open_invoices = self._open_invoices(customer_id)
+        if withheld is not None:
+            spread = money(cash + withheld)
+            left = withheld
+            for invoice in open_invoices:
+                if spread <= ZERO:
+                    break
+                portion = min(spread, money(invoice.outstanding))
+                if portion <= ZERO:
+                    continue
+                part = min(left, portion, self.withholding_due(invoice))
+                plan.parts.append((invoice, portion, money(part)))
+                spread = money(spread - portion)
+                left = money(left - part)
+            plan.withheld_over = left
+            return plan
+
+        spread = cash
+        for invoice in open_invoices:
+            if spread <= ZERO:
+                break
+            outstanding = money(invoice.outstanding)
+            if outstanding <= ZERO:
+                continue
+            short = money(outstanding - spread)
+            if ZERO < short <= self.withholding_due(invoice):
+                plan.parts.append((invoice, outstanding, short))
+                spread = ZERO
+                break
+            paid = min(spread, outstanding)
+            plan.parts.append((invoice, paid, ZERO))
+            spread = money(spread - paid)
+        return plan
 
     def _withholding_authority(self, business_id: uuid.UUID) -> uuid.UUID:
         """The authority withholding is remitted to: the rule's, else the first on file."""
@@ -995,7 +1123,9 @@ class ReceivablesService:
         actor.require("receipt.manage")
         deposit = self._deposit(actor, deposit_id)
         invoice = self.require_invoice(actor, invoice_id)
-        return self._apply(actor, deposit, invoice, amount)
+        application = self._apply(actor, deposit, invoice, amount)
+        self._withholding_after_deposits(actor, invoice, deposit)
+        return application
 
     def refund_deposit(
         self,
@@ -1525,6 +1655,7 @@ class ReceivablesService:
         """Deposits held against the invoice's order, whose condition the invoice meets."""
         if invoice.sales_order_fk is None:
             return
+        applied: CustomerDeposit | None = None
         for deposit in self._db.scalars(
             select(CustomerDeposit)
             .where(
@@ -1539,6 +1670,59 @@ class ReceivablesService:
                 break
             if self.condition_met(deposit, invoice):
                 self._apply(actor, deposit, invoice, None)
+                applied = deposit
+        if applied is not None:
+            self._withholding_after_deposits(actor, invoice, applied)
+
+    def _withholding_after_deposits(
+        self, actor: AnyActor, invoice: SalesInvoice, deposit: CustomerDeposit
+    ) -> None:
+        """A customer that paid in advance less its withholding leaves the invoice short
+        by just that: recognised as withheld, so the invoice is settled rather than left
+        owing tax the customer has already deducted."""
+        outstanding = money(invoice.outstanding)
+        left = money(invoice.withholding_expected - self.withheld_on(invoice))
+        if outstanding <= ZERO or left <= ZERO or outstanding > left + _ONE_CENT:
+            return
+        withheld = min(outstanding, left)
+        customer = self._customer(actor, invoice.customer_fk)
+        account = self._account(actor, deposit.financial_account_fk)
+        on = self._today(invoice.business_id)
+        receipt = CustomerReceipt(
+            business_id=invoice.business_id,
+            branch_id=actor.branch_id,
+            number=OrganisationService(self._db, clock=self._clock)
+            .allocate_number(actor, "receipt", branch_id=actor.branch_id, on=on)
+            .number,
+            customer_fk=customer.id,
+            financial_account_fk=account.id,
+            received_on=on,
+            amount=withheld,
+            withheld=withheld,
+            notes=f"Withholding tax deducted from deposit {deposit.number}",
+            recorded_by_id=actor.user_id,
+        )
+        self._db.add(receipt)
+        self._db.flush()
+        receipt.journal_entry_fk = self._post_receipt(
+            actor, receipt, customer, account, ZERO, withheld
+        )
+        self._allocate(actor, receipt, invoice, withheld, on, withheld=withheld)
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "customer_receipt_recorded",
+            entity_type="customer_receipt",
+            entity_id=receipt.id,
+            entity_label=receipt.number,
+            after={
+                "customer": customer.name,
+                "amount": str(withheld),
+                "withheld": str(withheld),
+                "allocated": str(receipt.allocated),
+                "account": account.name,
+            },
+        )
 
     def _apply(
         self,
@@ -1617,6 +1801,8 @@ class ReceivablesService:
         invoice: SalesInvoice,
         amount: Decimal,
         on: date,
+        *,
+        withheld: Decimal = ZERO,
     ) -> None:
         if invoice.customer_fk != receipt.customer_fk:
             raise ConflictError(f"{invoice.number} belongs to another customer.")
@@ -1635,6 +1821,7 @@ class ReceivablesService:
                 business_id=receipt.business_id,
                 invoice_fk=invoice.id,
                 amount=amount,
+                withheld=withheld,
                 allocated_on=on,
                 allocated_by_id=actor.user_id,
             )

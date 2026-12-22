@@ -150,7 +150,8 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
 
   const invoiced = (invoices.data ?? []).length > 0;
   const paid = Number(order.amount_paid);
-  const settled = Number(order.balance_due) <= 0;
+  /* What the customer withholds is not owed by them: paid less it, the order is paid. */
+  const settled = Number(difference(order.balance_due, order.invoice_withholding)) <= 0;
   const owed = Number(order.invoice_outstanding) > 0;
 
   /* Services and goods bought to be used up never pass through the store or onto a waybill. */
@@ -319,7 +320,11 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
       {open?.kind === "deposit" ? (
         <DepositDialog
           title={`Payment for ${order.number}`}
-          preset={{ customer, orderId: order.id, amount: order.balance_due }}
+          preset={{
+            customer,
+            orderId: order.id,
+            amount: difference(order.balance_due, order.invoice_withholding),
+          }}
           onClose={() => setOpen(null)}
         />
       ) : null}

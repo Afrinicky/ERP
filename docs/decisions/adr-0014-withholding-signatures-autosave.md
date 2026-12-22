@@ -120,6 +120,40 @@ The gross-up:
   - customers and suppliers;
   - a new product.
 
+### Withholding not applied on the document
+
+A quotation or pro forma can go out with the withholding switched off. The customer still
+deducts it when paying, so the payment comes short of the document by that amount. The
+shortfall is withholding tax suffered, not a debt the customer still owes.
+
+- `tax_sale` evaluates the document again with its switched-off withholding rules back
+  on. What they would withhold is returned per line as `unbilled`.
+- An invoice keeps that as `withholding_unbilled` beside `withholding_total` (the
+  withholding priced in). Their sum is `withholding_expected`. Only `withholding_total`
+  is printed.
+- An order keeps `withholding_expected`, worked out when it is converted or amended, kept
+  to the currency line by line as the invoice will be.
+- Each receipt allocation records `withheld`, the part of it that is withholding. What is
+  still due on an invoice is what was expected less what has been recognised, never more
+  than is outstanding.
+- A receipt with no withholding stated (`withheld` left out) works it out. When cash
+  leaves an invoice short by no more than the withholding still due, the invoice is
+  settled and the shortfall is posted as withheld. Paying in full infers nothing. A part
+  payment is taken as cash alone, and the last payment's shortfall carries everything
+  that was deducted. Stating `withheld`, zero included, turns the inference off.
+- Deposits are cash alone. When an invoice is issued and the deposits applied to it
+  leave it short by no more than the withholding still due (within one cent), a receipt
+  with no cash and only the withholding is recorded and allocated to it.
+- A receipt with no cash and only withholding posts no cash line.
+- The order screen prefills both a deposit and a receipt with the balance less the
+  expected withholding. An order paid except for its withholding counts as paid.
+
+| Customer pays the document total less withholding not applied | Entry |
+|---|---|
+| Debit: the cash received | Bank or cash |
+| Debit: the shortfall | 11300 Withholding tax receivable, on the authority's subledger |
+| Credit: the invoice total | Receivables |
+
 ## Consequences
 
 - An organisation customer now pays a grossed-up price unless it is marked "Does not
@@ -128,3 +162,7 @@ The gross-up:
   short. Grossed-up prices have more than two decimal places, and the screen must agree
   with the printed copy.
 - Point of sale still treats no customer as withholding.
+- A receipt short of an invoice by the withholding it expected settles the invoice. To
+  keep the shortfall owed, state the withholding as 0.
+- Orders converted before this change expect no withholding until they are amended. Their
+  invoices work it out when issued.

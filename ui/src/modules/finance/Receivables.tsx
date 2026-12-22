@@ -561,7 +561,7 @@ export function ReceiptDialog({
       api.receivables.receive({
         customer_id: chosen!.id,
         amount,
-        withheld: withheld.trim() || "0",
+        withheld: withheld.trim() || null,
         financial_account_id: account || null,
         reference: reference || null,
       }),
@@ -631,7 +631,7 @@ export function ReceiptDialog({
                 inputMode="decimal"
                 value={withheld}
                 onChange={(e) => setWithheld(e.target.value)}
-                placeholder="0.00"
+                placeholder="Automatic"
               />
             )}
           </Field>

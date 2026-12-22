@@ -9,7 +9,7 @@ liability account on its authority's subledger.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 
@@ -42,6 +42,14 @@ class LineTax:
     breakdown: dict[str, str]
     withheld: Decimal = ZERO
     """What the customer will withhold from this line and remit for us."""
+    unbilled: Decimal = ZERO
+    """What the customer will withhold all the same under a rule switched off for the
+    document: not priced in, but deducted at payment, so the payment comes short by it."""
+
+    @property
+    def deducted(self) -> Decimal:
+        """Everything the customer takes off this line when paying."""
+        return money(self.withheld + self.unbilled)
 
 
 def tax_sale(
@@ -95,6 +103,27 @@ def tax_sale(
     evaluation = service.evaluate(actor, taxable, context)
     if record_as is not None:
         service.record(actor, evaluation, source_type=record_as[0], source_id=record_as[1])
+    # A withholding rule switched off for the document still binds the customer, who
+    # deducts it when paying: asked of the engine again with it back on.
+    unbilled: dict[str, Decimal] = {}
+    waived = _withholding_rules(db, business_id, context.excluded_rules)
+    if waived:
+        again = service.evaluate(
+            actor, taxable, replace(context, excluded_rules=context.excluded_rules - waived)
+        )
+        for assessed in again.lines:
+            unbilled[assessed.line_reference] = money(
+                sum(
+                    (
+                        present(item.amount, precision)
+                        for item in assessed.assessments
+                        if item.is_charged
+                        and item.treatment is TaxTreatment.WITHHELD
+                        and item.rule_code in waived
+                    ),
+                    ZERO,
+                )
+            )
     result: dict[str, LineTax] = {}
     for assessed in evaluation.lines:
         breakdown: dict[str, str] = {}
@@ -108,9 +137,29 @@ def tax_sale(
                 breakdown[item.rule_code] = str(amount)
                 total = money(total + amount)
         result[assessed.line_reference] = LineTax(
-            total=total, breakdown=breakdown, withheld=withheld
+            total=total,
+            breakdown=breakdown,
+            withheld=withheld,
+            unbilled=unbilled.get(assessed.line_reference, ZERO),
         )
     return result
+
+
+def _withholding_rules(
+    db: DbSession, business_id: uuid.UUID, codes: frozenset[str]
+) -> frozenset[str]:
+    """Of the codes given, those of rules the customer withholds."""
+    if not codes:
+        return frozenset()
+    return frozenset(
+        db.scalars(
+            select(TaxRule.code).where(
+                TaxRule.business_id == business_id,
+                TaxRule.code.in_(sorted(codes)),
+                TaxRule.treatment == TaxTreatment.WITHHELD.value,
+            )
+        ).all()
+    )
 
 
 def tax_entry_lines(
