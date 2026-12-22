@@ -729,6 +729,27 @@ class TestReceiptDocument:
             ("Paid on account", D("250"))
         ]
 
+    def test_withholding_left_on_account_is_not_counted_as_cash(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        receipt = receivables.receive(
+            admin,
+            ReceiptDraft(customer_id=world["customer"].id, amount=D("250"), withheld=D("10")),
+        )
+        db.flush()
+        context = DocumentSourceService(db, clock=clock).context_for_customer_receipt(
+            admin, receipt.id
+        )
+        assert [(line.name, line.line_total) for line in context.lines] == [
+            ("Paid on account", D("250"))
+        ]
+        assert context.totals.grand_total == D("250")
+
 
 class TestWithholdingNotApplied:
     """A quotation sent with the withholding switched off: the customer deducts it all the

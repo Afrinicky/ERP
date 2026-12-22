@@ -253,7 +253,12 @@ class DocumentSourceService:
                     line_total=paid,
                 )
             )
-        on_account = money(receipt.unapplied)
+        # What is unapplied holds any withholding not yet set against an invoice as well
+        # as cash; only the cash was paid on account.
+        withheld_unapplied = receipt.withheld - sum(
+            (allocation.withheld for allocation in receipt.allocations), ZERO
+        )
+        on_account = money(receipt.unapplied - max(withheld_unapplied, ZERO))
         if on_account > ZERO:
             lines.append(
                 Line(
