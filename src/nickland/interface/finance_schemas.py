@@ -181,6 +181,7 @@ class InvoiceReply(Reply):
     tax_total: Decimal
     total: Decimal
     withholding_total: Decimal = Decimal("0")
+    withholding_expected: Decimal = Decimal("0")
     amount_received: Decimal
     amount_credited: Decimal
     amount_written_off: Decimal
@@ -229,13 +230,14 @@ class AllocationContract(_Figures):
 
 class ReceiptContract(_Figures):
     customer_id: uuid.UUID
-    amount: Decimal = Field(gt=0)
+    amount: Decimal = Field(ge=0)
     financial_account_id: uuid.UUID | None = None
     received_on: date | None = None
     reference: str | None = Field(default=None, max_length=120)
     allocations: list[AllocationContract] | None = None
     notes: str | None = None
-    withheld: Decimal = Field(default=Decimal("0"), ge=0)
+    withheld: Decimal | None = Field(default=None, ge=0)
+    """Left out, it is worked out from what the customer was expected to withhold."""
 
 
 class ReceiptReply(Reply):

@@ -21,6 +21,7 @@ from nickland.application.context import AnyActor
 from nickland.application.services.inventory import InventoryService
 from nickland.application.services.organisation import OrganisationService
 from nickland.application.services.quotations import QuotationService
+from nickland.application.services.receivables import withholding_due
 from nickland.application.services.stock import holds_stock
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
 from nickland.domain.finance import InvoiceState
@@ -93,7 +94,7 @@ class Settlement:
     owed: Decimal
     """Outstanding on the order's invoices."""
     withholding: Decimal = ZERO
-    """Of ``owed``, what the customer is expected to withhold rather than pay."""
+    """Of what remains, what the customer is expected to withhold rather than pay."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +292,7 @@ class SalesOrderService:
             order.lines.append(self._line_from(line))
         self._db.add(order)
         self._db.flush()
+        order.withholding_expected = self._expected_withholding(actor, order)
         self._reserve_stock_part(actor, quotation, order)
         self._refresh_position(order)
         self._audit.record(
@@ -456,14 +458,15 @@ class SalesOrderService:
         else:
             paid = sum((item.amount - item.refunded for item in deposits), ZERO)
         owed = sum((max(item.outstanding, ZERO) for item in invoices), ZERO)
-        withholding = sum(
-            (
-                min(item.withholding_total, max(item.outstanding, ZERO))
-                for item in invoices
-                if item.amount_received == ZERO
-            ),
-            ZERO,
-        )
+        if invoices:
+            withholding = sum(
+                (withholding_due(self._db, item) for item in invoices),
+                ZERO,
+            )
+        else:
+            # Before an invoice, deposits are cash alone: the customer will still deduct
+            # its withholding, recognised once the invoice is issued.
+            withholding = min(order.withholding_expected, max(order.total_payable - paid, ZERO))
         return Settlement(
             paid=money(paid),
             balance=money(max(order.total_payable - paid, ZERO)),
@@ -725,6 +728,7 @@ class SalesOrderService:
         order.net_total = money(order.net_total + net_change)
         order.tax_total = money(order.tax_total + tax_change)
         order.total_payable = money(order.total_payable + net_change + tax_change)
+        order.withholding_expected = self._expected_withholding(actor, order)
         order.expected_cost_total = money(order.expected_cost_total + cost_change)
         self._refresh_position(order)
         self._audit.record(
@@ -737,6 +741,34 @@ class SalesOrderService:
             after=self._amendable(order),
         )
         return order
+
+    def _expected_withholding(self, actor: AnyActor, order: SalesOrder) -> Decimal:
+        """What the customer will deduct when paying the order, whether its quotation
+        priced the withholding in or had it switched off."""
+        from nickland.application.services.tax_postings import SaleLine, tax_sale
+
+        lines = [
+            SaleLine(str(line.id), line.line_total, line.quantity_ordered, line.product_fk)
+            for line in order.lines
+            if line.line_total > ZERO
+        ]
+        if not lines:
+            return ZERO
+        business = self._db.get(Business, order.business_id)
+        # Kept to the currency line by line, as the invoice will keep it.
+        taxes = tax_sale(
+            self._db,
+            self._clock,
+            order.business_id,
+            lines,
+            customer_id=order.customer_fk,
+            transaction_kind="sales_invoice",
+            on=self._today(actor),
+            currency_code=order.currency_code,
+            precision=business.currency_precision if business else 2,
+            excluded_rules=order.tax_exclusions,
+        )
+        return money(sum((item.deducted for item in taxes.values()), ZERO))
 
     def _amendable(self, order: SalesOrder) -> dict[str, Any]:
         return {

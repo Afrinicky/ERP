@@ -125,6 +125,11 @@ class SalesInvoice(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin,
     total: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     withholding_total: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     """What the customer is expected to withhold from ``total``."""
+    withholding_unbilled: Mapped[Decimal] = mapped_column(
+        Money, nullable=False, default=Decimal("0")
+    )
+    """Withholding under a rule switched off for this invoice: not shown on it, but
+    deducted by the customer all the same when paying."""
     tax_exclusions: Mapped[list[str] | None] = mapped_column(SA_JSON)
     amount_received: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     """Receipts and deposits allocated to it."""
@@ -155,6 +160,11 @@ class SalesInvoice(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin,
     @property
     def outstanding(self) -> Decimal:
         return self.total - self.amount_received - self.amount_credited - self.amount_written_off
+
+    @property
+    def withholding_expected(self) -> Decimal:
+        """Everything the customer is expected to deduct from the total when paying."""
+        return self.withholding_total + self.withholding_unbilled
 
 
 class SalesInvoiceLine(Base, IdentifiedMixin, BusinessScopedMixin):
@@ -255,6 +265,8 @@ class ReceiptAllocation(Base, IdentifiedMixin, BusinessScopedMixin):
         Uuid, ForeignKey("sales_invoices.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
+    withheld: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
+    """Of ``amount``, the part the customer withheld as tax rather than paid."""
     allocated_on: Mapped[date] = mapped_column(Date, nullable=False)
     allocated_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 

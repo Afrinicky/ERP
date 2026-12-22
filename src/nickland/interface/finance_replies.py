@@ -135,6 +135,7 @@ def invoice(names: Names, item: SalesInvoice, today: date) -> InvoiceReply:
         net_total=item.net_total,
         tax_total=item.tax_total,
         withholding_total=item.withholding_total,
+        withholding_expected=item.withholding_expected,
         total=item.total,
         amount_received=item.amount_received,
         amount_credited=item.amount_credited,

@@ -64,6 +64,23 @@ LATER = date(2027, 12, 31)
 @pytest.fixture
 def world(db: Session, clock: FixedClock, admin: Actor, provisioned: dict[str, uuid.UUID]) -> dict:
     """A converted order for gloves and reagent, to a customer on 30-day terms."""
+    return build_world(db, clock, admin, provisioned)
+
+
+@pytest.fixture
+def waived(db: Session, clock: FixedClock, admin: Actor, provisioned: dict[str, uuid.UUID]) -> dict:
+    """The same order, quoted with the withholding switched off."""
+    return build_world(db, clock, admin, provisioned, exclusions=["wht_suffered"])
+
+
+def build_world(
+    db: Session,
+    clock: FixedClock,
+    admin: Actor,
+    provisioned: dict[str, uuid.UUID],
+    *,
+    exclusions: list[str] | None = None,
+) -> dict:
     warehouse = provisioned["warehouse_id"]
     customer = PartyService(db, clock=clock).create(
         admin,
@@ -112,6 +129,7 @@ def world(db: Session, clock: FixedClock, admin: Actor, provisioned: dict[str, u
         QuotationDraft(
             customer_id=customer.id,
             lines=[stock_line(gloves, "10", "20"), stock_line(reagent, "6", "300")],
+            tax_exclusions=exclusions,
         ),
     )
     db.flush()
@@ -648,3 +666,212 @@ class TestWithholdingSuffered:
 
         report = IntegrityService(db, clock=clock).check(admin)
         assert report.whole, report.problems
+
+
+class TestWithholdingNotApplied:
+    """A quotation sent with the withholding switched off: the customer deducts it all the
+    same, so the payment comes short by it, and the shortfall is the tax withheld rather
+    than a debt still owed."""
+
+    def test_the_invoice_expects_the_deduction_without_showing_it(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        waived: dict,
+    ) -> None:
+        from nickland.documents.render import render_html
+
+        invoice = bill_ordered(receivables, admin, waived)
+        assert invoice.withholding_total == D("0")
+        assert abs(invoice.withholding_unbilled - money(invoice.net_total * D("0.075"))) <= D(
+            "0.02"
+        )
+        assert invoice.withholding_expected == invoice.withholding_unbilled
+        context = DocumentSourceService(db, clock=clock).context_for_invoice(
+            admin, invoice.id, DocumentKind.INVOICE, number=invoice.number
+        )
+        markup = render_html(context)
+        assert "Less withholding tax" not in markup
+        assert "Net payable" not in markup
+
+    def test_a_payment_short_by_the_withholding_settles_the_invoice(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        waived: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, waived)
+        withheld = invoice.withholding_unbilled
+        cash = money(invoice.total - withheld)
+        receipt = receivables.receive(
+            admin, ReceiptDraft(customer_id=waived["customer"].id, amount=cash)
+        )
+        assert receipt.withheld == withheld and receipt.amount == invoice.total
+        assert receipt.allocations[0].withheld == withheld
+        assert invoice.state == InvoiceState.SETTLED
+        assert balance(db, clock, admin, "11000") == D("0")
+        assert balance(db, clock, admin, "10200") == cash
+        assert balance(db, clock, admin, "11300") == withheld
+        assert receivables.withholding_due(invoice) == D("0")
+
+    def test_a_payment_in_full_is_not_taken_for_withholding(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        waived: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, waived)
+        receipt = receivables.receive(
+            admin, ReceiptDraft(customer_id=waived["customer"].id, amount=invoice.total)
+        )
+        assert receipt.withheld == D("0") and receipt.unapplied == D("0")
+        assert invoice.state == InvoiceState.SETTLED
+        assert balance(db, clock, admin, "11300") == D("0")
+
+    def test_a_shortfall_beyond_the_withholding_stays_owed(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        waived: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, waived)
+        cash = money(invoice.total - invoice.withholding_unbilled - D("10"))
+        receipt = receivables.receive(
+            admin, ReceiptDraft(customer_id=waived["customer"].id, amount=cash)
+        )
+        assert receipt.withheld == D("0")
+        assert invoice.outstanding == money(invoice.withholding_unbilled + D("10"))
+        assert balance(db, clock, admin, "11300") == D("0")
+
+    def test_part_payments_leave_the_withholding_to_the_last(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        waived: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, waived)
+        withheld = invoice.withholding_unbilled
+        first = money((invoice.total - withheld) / 2)
+        receivables.receive(admin, ReceiptDraft(customer_id=waived["customer"].id, amount=first))
+        assert invoice.state == InvoiceState.PART_SETTLED
+        assert balance(db, clock, admin, "11300") == D("0")
+        last = money(invoice.total - withheld - first)
+        receipt = receivables.receive(
+            admin, ReceiptDraft(customer_id=waived["customer"].id, amount=last)
+        )
+        assert receipt.withheld == withheld
+        assert invoice.state == InvoiceState.SETTLED
+        assert balance(db, clock, admin, "11300") == withheld
+
+    def test_stating_no_withholding_keeps_the_shortfall_owed(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        waived: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, waived)
+        cash = money(invoice.total - invoice.withholding_unbilled)
+        receivables.receive(
+            admin, ReceiptDraft(customer_id=waived["customer"].id, amount=cash, withheld=D("0"))
+        )
+        assert invoice.outstanding == invoice.withholding_unbilled
+        assert balance(db, clock, admin, "11300") == D("0")
+
+    def test_a_pro_forma_paid_less_its_withholding_settles_on_invoicing(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        waived: dict,
+    ) -> None:
+        order = waived["order"]
+        orders = SalesOrderService(db, clock=clock)
+        expected = order.withholding_expected
+        assert expected > D("0")
+        before = orders.settlement(order)
+        assert before.withholding == expected
+        cash = money(order.total_payable - expected)
+        receivables.take_deposit(
+            admin,
+            DepositDraft(customer_id=waived["customer"].id, amount=cash, sales_order_id=order.id),
+        )
+        assert orders.settlement(order).withholding == expected
+
+        invoice = bill_ordered(receivables, admin, waived)
+        assert invoice.withholding_expected == expected
+        assert invoice.state == InvoiceState.SETTLED
+        assert balance(db, clock, admin, "11000") == D("0")
+        assert balance(db, clock, admin, "11300") == expected
+        assert orders.settlement(order).withholding == D("0")
+        from nickland.application.services.integrity import IntegrityService
+
+        report = IntegrityService(db, clock=clock).check(admin)
+        assert report.whole, report.problems
+
+    def test_an_applied_withholding_is_expected_on_the_order_too(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        order = world["order"]
+        invoice = bill_ordered(receivables, admin, world)
+        assert invoice.withholding_unbilled == D("0")
+        assert order.withholding_expected == invoice.withholding_total
+
+    def test_an_allocated_part_payment_is_cash_alone(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        waived: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, waived)
+        with pytest.raises(ConflictError):
+            receivables.receive(
+                admin,
+                ReceiptDraft(
+                    customer_id=waived["customer"].id,
+                    amount=D("45"),
+                    allocations=[(invoice.id, D("50"))],
+                ),
+            )
+        db.rollback()
+
+    def test_an_allocation_that_settles_takes_the_shortfall_as_withheld(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        waived: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, waived)
+        withheld = invoice.withholding_unbilled
+        receipt = receivables.receive(
+            admin,
+            ReceiptDraft(
+                customer_id=waived["customer"].id,
+                amount=money(invoice.total - withheld),
+                allocations=[(invoice.id, invoice.total)],
+            ),
+        )
+        assert receipt.withheld == withheld
+        assert invoice.state == InvoiceState.SETTLED
+        assert balance(db, clock, admin, "11300") == withheld
