@@ -14,7 +14,7 @@ import { describe } from '@/lib/errors';
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 const MAXIMUM_BYTES = 1024 * 1024;
 
-async function base64Of(file: File): Promise<string> {
+export async function base64Of(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let binary = '';
   for (let start = 0; start < bytes.length; start += 0x8000) {
@@ -26,7 +26,6 @@ async function base64Of(file: File): Promise<string> {
 export function ProfileDialog({ onClose }: { onClose: () => void }) {
   const client = useQueryClient();
   const toast = useToast();
-  const picker = useRef<HTMLInputElement>(null);
   const profile = useQuery({ queryKey: ['profile'], queryFn: api.session.profile });
   const [designation, setDesignation] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
@@ -65,19 +64,6 @@ export function ProfileDialog({ onClose }: { onClose: () => void }) {
     onError: failed,
   });
 
-  const choose = (file: File | undefined) => {
-    if (!file) return;
-    if (!IMAGE_TYPES.includes(file.type)) {
-      setProblem('Choose a PNG, JPEG or WebP image.');
-      return;
-    }
-    if (file.size > MAXIMUM_BYTES) {
-      setProblem('The image must be 1 MB or smaller.');
-      return;
-    }
-    upload.mutate(file);
-  };
-
   const signature = profile.data?.signature ?? null;
 
   return (
@@ -111,35 +97,136 @@ export function ProfileDialog({ onClose }: { onClose: () => void }) {
               />
             )}
           </Field>
-          <div className="stack gap-2">
-            <span className="field__label">Signature</span>
-            <div className="profile-signature">
-              {signature ? <img src={signature} alt="Your signature" /> : <span>None</span>}
-            </div>
-            <div className="row gap-2">
-              <Button size="compact" busy={upload.isPending} onClick={() => picker.current?.click()}>
-                {signature ? 'Replace' : 'Upload'}
-              </Button>
-              {signature ? (
-                <Button size="compact" busy={remove.isPending} onClick={() => remove.mutate()}>
-                  Remove
-                </Button>
-              ) : null}
-            </div>
-            <input
-              ref={picker}
-              type="file"
-              accept={IMAGE_TYPES.join(',')}
-              hidden
-              onChange={(event) => {
-                choose(event.target.files?.[0]);
-                event.target.value = '';
-              }}
-            />
-          </div>
+          <SignatureEditor
+            signature={signature}
+            uploading={upload.isPending}
+            removing={remove.isPending}
+            onChoose={(file) => upload.mutate(file)}
+            onRemove={() => remove.mutate()}
+            onProblem={setProblem}
+          />
         </div>
       ) : (
         <Skeleton rows={3} />
+      )}
+    </Dialog>
+  );
+}
+
+/**
+ * The signature image a person authorises documents with: shown, uploaded, replaced or
+ * removed. Used for one's own profile and, by whoever manages users, for someone else.
+ */
+export function SignatureEditor({
+  signature,
+  uploading,
+  removing,
+  onChoose,
+  onRemove,
+  onProblem,
+}: {
+  signature: string | null;
+  uploading: boolean;
+  removing: boolean;
+  onChoose: (file: File) => void;
+  onRemove: () => void;
+  onProblem: (message: string) => void;
+}) {
+  const picker = useRef<HTMLInputElement>(null);
+  const choose = (file: File | undefined) => {
+    if (!file) return;
+    if (!IMAGE_TYPES.includes(file.type)) {
+      onProblem('Choose a PNG, JPEG or WebP image.');
+      return;
+    }
+    if (file.size > MAXIMUM_BYTES) {
+      onProblem('The image must be 1 MB or smaller.');
+      return;
+    }
+    onChoose(file);
+  };
+  return (
+    <div className="stack gap-2">
+      <span className="field__label">Signature</span>
+      <div className="profile-signature">
+        {signature ? <img src={signature} alt="Signature" /> : <span>None</span>}
+      </div>
+      <div className="row gap-2">
+        <Button size="compact" busy={uploading} onClick={() => picker.current?.click()}>
+          {signature ? 'Replace' : 'Upload'}
+        </Button>
+        {signature ? (
+          <Button size="compact" busy={removing} onClick={onRemove}>
+            Remove
+          </Button>
+        ) : null}
+      </div>
+      <input
+        ref={picker}
+        type="file"
+        accept={IMAGE_TYPES.join(',')}
+        hidden
+        onChange={(event) => {
+          choose(event.target.files?.[0]);
+          event.target.value = '';
+        }}
+      />
+    </div>
+  );
+}
+
+/** Someone else's signature, added on their behalf by whoever manages users. */
+export function UserSignatureDialog({
+  userId,
+  name,
+  onClose,
+}: {
+  userId: string;
+  name: string;
+  onClose: () => void;
+}) {
+  const client = useQueryClient();
+  const key = ['users', userId, 'signature'];
+  const current = useQuery({ queryKey: key, queryFn: () => api.users.signature(userId) });
+  const [problem, setProblem] = useState<string | null>(null);
+  const stored = (saved: Profile) => {
+    client.setQueryData(key, saved);
+    void client.invalidateQueries({ queryKey: ['users'] });
+    setProblem(null);
+  };
+  const failed = (error: unknown) => setProblem(describe(error).message);
+  const upload = useMutation({
+    mutationFn: async (file: File) =>
+      api.users.setSignature(userId, file.type, await base64Of(file)),
+    onSuccess: stored,
+    onError: failed,
+  });
+  const remove = useMutation({
+    mutationFn: () => api.users.removeSignature(userId),
+    onSuccess: stored,
+    onError: failed,
+  });
+  return (
+    <Dialog
+      title={`Signature for ${name}`}
+      size="sm"
+      onClose={onClose}
+      footer={<Button onClick={onClose}>Done</Button>}
+    >
+      {current.data ? (
+        <div className="stack gap-4">
+          {problem ? <Alert tone="error">{problem}</Alert> : null}
+          <SignatureEditor
+            signature={current.data.signature ?? null}
+            uploading={upload.isPending}
+            removing={remove.isPending}
+            onChoose={(file) => upload.mutate(file)}
+            onRemove={() => remove.mutate()}
+            onProblem={setProblem}
+          />
+        </div>
+      ) : (
+        <Skeleton rows={2} />
       )}
     </Dialog>
   );

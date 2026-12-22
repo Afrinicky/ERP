@@ -81,6 +81,15 @@ GOODS_DOCUMENTS = frozenset(
 """Paperwork that travels with goods or is read in the store: unpriced by default, and
 printed with a delivery block and dispatch signatures."""
 
+
+def heading_of(context: DocumentContext, chosen: str | None = None) -> str:
+    """The heading printed: one the designer chose, else the context's own, else the
+    kind's. A title left at the kind's default name counts as not chosen."""
+    if chosen and chosen != context.kind.heading:
+        return chosen
+    return context.heading or context.kind.heading
+
+
 _HEADINGS: dict[DocumentKind, str] = {
     DocumentKind.PRO_FORMA: "Pro Forma Invoice",
     DocumentKind.QUOTATION: "Quotation",
@@ -331,6 +340,8 @@ class Delivery:
     package_count: int | None = None
     tracking_reference: str | None = None
     recipient: str | None = None
+    recipient_designation: str | None = None
+    """The receiver's position, from the proof of delivery, printed under "Received by"."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,6 +369,9 @@ class DocumentContext:
     number: str
     issued_on: date
     issuer: Issuer
+    heading: str | None = None
+    """What the document is called at its head, where the kind alone does not say: a
+    receipt is a payment receipt or a sales receipt. Left out, the kind's heading."""
     copy: int = 1
     """Which printing of the number this is: above 1 once the record was edited after issue."""
     currency_code: str = "GHS"

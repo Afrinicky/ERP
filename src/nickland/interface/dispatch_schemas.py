@@ -107,6 +107,8 @@ class ShippableLineReply(Reply):
     sku: str | None
     tracking: str
     holds_stock: bool
+    ships: bool = False
+    """Goods that travel to the customer, stocked or bought in for the order."""
     ordered: Decimal
     delivered: Decimal
     outstanding: Decimal

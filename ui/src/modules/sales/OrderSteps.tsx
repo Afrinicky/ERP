@@ -154,8 +154,8 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
   const settled = Number(difference(order.balance_due, order.invoice_withholding)) <= 0;
   const owed = Number(order.invoice_outstanding) > 0;
 
-  /* Services and goods bought to be used up never pass through the store or onto a waybill. */
-  const ships = !lines.data || lines.data.some((line) => line.holds_stock);
+  /* Services never go onto a waybill; goods do, stocked or bought in for the order. */
+  const ships = !lines.data || lines.data.some((line) => line.ships);
 
   const stages: { label: string; done: boolean }[] = [
     { label: "Accepted", done: true },
@@ -219,6 +219,7 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
     return null;
   })();
 
+  const waybill = consignments.map((item) => item.waybill).find((link) => link !== null) ?? null;
   const customer = { id: order.customer_fk, name: order.customer_name ?? "Customer" };
   const firstBill = (invoices.data ?? [])[0];
 
@@ -239,6 +240,20 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
                 }
               >
                 {sent[0].number}
+              </Button>
+            ) : null}
+            {waybill ? (
+              <Button
+                tone="plain"
+                size="compact"
+                onClick={() =>
+                  void api.documents
+                    .file(waybill.id)
+                    .then((url) => showDocument(url, waybill.number))
+                    .catch((error: unknown) => toast.show("error", describe(error).message))
+                }
+              >
+                Waybill PDF
               </Button>
             ) : null}
             {firstBill && can("document.issue") ? (

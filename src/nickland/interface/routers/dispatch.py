@@ -18,7 +18,6 @@ from nickland.application.services.dispatch import (
 from nickland.domain.dispatch import DispatchMode, ExceptionKind, ShipmentState
 from nickland.domain.documents import DocumentKind
 from nickland.domain.errors import ValidationError
-from nickland.domain.money import ZERO
 from nickland.interface.dependencies import (
     ActorDependency,
     AssemblyDependency,
@@ -170,7 +169,7 @@ def shippable(
     actor.require("dispatch.view")
     space = assembly.workspace(actor, order_id)
     lines = {line.id: line for line in space.order.lines}
-    # Not a stock item: it travels on the supplier's delivery, so there is nothing to ship.
+    # A service is not shipped; goods bought in for the order are, once received.
     return [
         ShippableLineReply(
             line_id=view.line_id,
@@ -179,11 +178,12 @@ def shippable(
             sku=view.sku,
             tracking=view.tracking,
             holds_stock=view.holds_stock,
+            ships=dispatch.line_ships(lines[view.line_id]),
             ordered=view.required,
             delivered=view.delivered,
             outstanding=view.owed,
             staged=view.staged,
-            shippable=dispatch.shippable(lines[view.line_id]) if view.holds_stock else ZERO,
+            shippable=dispatch.shippable(lines[view.line_id]),
         )
         for view in space.lines
     ]

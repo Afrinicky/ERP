@@ -668,6 +668,68 @@ class TestWithholdingSuffered:
         assert report.whole, report.problems
 
 
+class TestReceiptDocument:
+    """The customer is handed a receipt for what they paid."""
+
+    def test_a_payment_prints_as_a_receipt_under_its_own_number(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        waived: dict,
+    ) -> None:
+        from nickland.documents.render import render_html
+        from nickland.documents.service import DocumentRenderService
+
+        invoice = bill_ordered(receivables, admin, waived)
+        cash = money(invoice.total - invoice.withholding_unbilled)
+        receipt = receivables.receive(
+            admin,
+            ReceiptDraft(customer_id=waived["customer"].id, amount=cash, reference="CHQ 0042"),
+        )
+        db.flush()
+        context = DocumentSourceService(db, clock=clock).context_for_customer_receipt(
+            admin, receipt.id
+        )
+        assert context.kind is DocumentKind.RECEIPT
+        assert [line.name for line in context.lines] == [
+            f"Payment against invoice {invoice.number}"
+        ]
+        assert context.totals.grand_total == cash
+        assert ("Reference", "CHQ 0042") in context.terms
+        assert any(label == "Tax withheld by customer" for label, _ in context.terms)
+        markup = render_html(context)
+        assert "Payment against invoice" in markup
+        assert '<h2 class="title">Payment Receipt</h2>' in markup
+
+        documents = DocumentRenderService(db, clock=clock)
+        issued = documents.issue_for_customer_receipt(admin, receipt.id)
+        assert issued.number == receipt.number
+        assert issued.content[:4] == b"%PDF"
+        # Asked again, the copy the customer was handed.
+        assert documents.issue_for_customer_receipt(admin, receipt.id).id == issued.id
+
+    def test_money_left_on_account_is_receipted_too(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        world: dict,
+    ) -> None:
+        receipt = receivables.receive(
+            admin, ReceiptDraft(customer_id=world["customer"].id, amount=D("250"))
+        )
+        db.flush()
+        context = DocumentSourceService(db, clock=clock).context_for_customer_receipt(
+            admin, receipt.id
+        )
+        assert [(line.name, line.line_total) for line in context.lines] == [
+            ("Paid on account", D("250"))
+        ]
+
+
 class TestWithholdingNotApplied:
     """A quotation sent with the withholding switched off: the customer deducts it all the
     same, so the payment comes short by it, and the shortfall is the tax withheld rather

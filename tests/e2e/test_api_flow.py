@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from nickland.domain.money import ZERO
 from nickland.domain.organisation import DocumentKind
 from nickland.interface.dependencies import SESSION_HEADER
-from tests.e2e.conftest import API, sign_in
+from tests.e2e.conftest import API, SIGNATURE_PNG, sign_in
 
 STAFF_PASSWORD = "Tamale4Harbour"
 
@@ -954,7 +954,7 @@ class TestDocumentsOverHttp:
         types = admin_client.get(f"{API}/documents/types").json()
         pro_forma = next(item for item in types if item["code"] == "pro_forma")
 
-        admin_client.post(
+        seller = admin_client.post(
             f"{API}/users",
             json={
                 "username": "seller",
@@ -963,7 +963,13 @@ class TestDocumentsOverHttp:
                 "role_codes": ["sales_person"],
                 "must_change_password": False,
             },
+        ).json()
+        # The administrator puts the seller's signature on file for them.
+        signed = admin_client.put(
+            f"{API}/users/{seller['id']}/signature",
+            json={"media_type": "image/png", "content_base64": SIGNATURE_PNG},
         )
+        assert signed.status_code == 200, signed.text
         token = client.post(
             f"{API}/session", json={"username": "seller", "password": STAFF_PASSWORD}
         ).json()["token"]
@@ -1166,7 +1172,7 @@ class TestProcurementOverHttp:
         order = admin_client.post(
             f"{API}/orders/quotations/{world['quotation']}/convert", json={}
         ).json()
-        admin_client.post(
+        seller = admin_client.post(
             f"{API}/users",
             json={
                 "username": "seller",
@@ -1175,7 +1181,13 @@ class TestProcurementOverHttp:
                 "role_codes": ["sales_person"],
                 "must_change_password": False,
             },
+        ).json()
+        # The administrator puts the seller's signature on file for them.
+        signed = admin_client.put(
+            f"{API}/users/{seller['id']}/signature",
+            json={"media_type": "image/png", "content_base64": SIGNATURE_PNG},
         )
+        assert signed.status_code == 200, signed.text
         token = client.post(
             f"{API}/session", json={"username": "seller", "password": STAFF_PASSWORD}
         ).json()["token"]

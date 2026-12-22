@@ -65,7 +65,7 @@ export function PrepareDialog({
     setEntries(
       Object.fromEntries(
         lines.data
-          .filter((line) => line.holds_stock)
+          .filter((line) => line.ships)
           .map((line) => [line.line_id, { quantity: editable(line.shippable), serials: "" }]),
       ),
     );
@@ -96,7 +96,7 @@ export function PrepareDialog({
     },
   });
 
-  const stockLines = (lines.data ?? []).filter((line) => line.holds_stock);
+  const stockLines = (lines.data ?? []).filter((line) => line.ships);
   const anything = Object.values(entries).some((entry) => Number(entry.quantity) > 0);
 
   return (

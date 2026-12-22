@@ -12,6 +12,8 @@ SIGNATURE = b"\x89PNG\r\n\x1a\n-- strokes of a signature --"
 
 class TestProfile:
     def test_designation_and_signature_round_trip(self, admin_client: TestClient) -> None:
+        cleared = admin_client.delete(f"{API}/session/profile/signature")
+        assert cleared.json()["signature"] is None
         assert admin_client.get(f"{API}/session/profile").json()["signature"] is None
 
         saved = admin_client.put(
@@ -47,7 +49,12 @@ class TestPreferences:
         assert admin_client.get(f"{API}/business/preferences").json() == {
             "show_prepared_by": False,
             "autosave": True,
+            "require_signature": True,
         }
         changed = admin_client.put(f"{API}/business/preferences", json={"show_prepared_by": True})
         assert changed.status_code == 200, changed.text
-        assert changed.json() == {"show_prepared_by": True, "autosave": True}
+        assert changed.json() == {
+            "show_prepared_by": True,
+            "autosave": True,
+            "require_signature": True,
+        }

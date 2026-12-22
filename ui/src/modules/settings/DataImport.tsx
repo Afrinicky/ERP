@@ -167,7 +167,7 @@ export function DataImport() {
                   aria-describedby={describedBy}
                   ref={fileInput}
                   type="file"
-                  accept=".csv,text/csv"
+                  accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   className="file-input"
                   onChange={(event) => {
                     const file = event.target.files?.[0];

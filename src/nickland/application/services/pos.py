@@ -1283,6 +1283,7 @@ class PosService:
         cashier = self._db.get(User, sale.cashier_id) if sale.cashier_id else None
         return DocumentContext(
             kind=DocumentKind.RECEIPT,
+            heading="Sales Receipt",
             number=sale.number,
             issued_on=sale.completed_on,
             issuer=records.issuer_for(sale.business_id),

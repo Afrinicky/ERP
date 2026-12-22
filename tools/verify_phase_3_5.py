@@ -12,6 +12,7 @@ With ``--keep`` the rendered PDFs are left behind for inspection.
 from __future__ import annotations
 
 import argparse
+import base64
 import os
 import re
 import shutil
@@ -36,6 +37,7 @@ from nickland.application.services.documents import (  # noqa: E402
     DocumentRecordService,
 )
 from nickland.application.services.identity import IdentityService  # noqa: E402
+from nickland.application.services.profile import ProfileService  # noqa: E402
 from nickland.application.services.setup import SetupRequest, SetupService  # noqa: E402
 from nickland.documents.render import render_html, render_thermal_text  # noqa: E402
 from nickland.documents.service import DocumentRenderService  # noqa: E402
@@ -52,6 +54,13 @@ from nickland.platform.config import get_settings  # noqa: E402
 
 ADMIN = "Provision9Admin"
 Outcome = tuple[str, bool, str]
+
+
+SIGNATURE_PNG = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhf"
+    "DwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+"""A one-pixel signature image, enough to sign with."""
 
 
 def build_session() -> tuple[object, Actor, uuid.UUID]:
@@ -82,6 +91,9 @@ def build_session() -> tuple[object, Actor, uuid.UUID]:
     business_id = session.scalar(select(Business.id))
     assert business_id is not None
     actor = IdentityService(session).sign_in("proprietor", ADMIN, business_id=business_id).actor
+    # The proprietor signs what they issue: documents are refused without a signature.
+    ProfileService(session).set_signature(actor, base64.b64decode(SIGNATURE_PNG), "image/png")
+    session.commit()
     session.commit()
     return session, actor, business_id
 

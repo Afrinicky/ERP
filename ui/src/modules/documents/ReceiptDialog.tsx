@@ -170,7 +170,7 @@ export function ReceiptDialog({
                   />
                 )}
               </Field>
-              <Field label="Capacity" optional>
+              <Field label="Designation" optional>
                 {(id) => (
                   <TextInput
                     id={id}
