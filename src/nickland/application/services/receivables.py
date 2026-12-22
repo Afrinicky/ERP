@@ -904,7 +904,14 @@ class ReceivablesService:
                 credited = sum((portion for _, portion in targets), ZERO)
                 left = max(money(credited - cash), ZERO)
             for invoice, portion in targets:
-                part = min(left, portion, self.withholding_due(invoice)) if left > ZERO else ZERO
+                # Inferred, withholding is taken only by an allocation that settles the
+                # invoice; a part payment is cash alone.
+                settles = portion >= money(invoice.outstanding)
+                part = (
+                    min(left, portion, self.withholding_due(invoice))
+                    if left > ZERO and (withheld is not None or settles)
+                    else ZERO
+                )
                 plan.parts.append((invoice, portion, money(part)))
                 left = money(left - part)
             plan.withheld_over = left if withheld is not None else ZERO

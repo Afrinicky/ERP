@@ -833,3 +833,45 @@ class TestWithholdingNotApplied:
         invoice = bill_ordered(receivables, admin, world)
         assert invoice.withholding_unbilled == D("0")
         assert order.withholding_expected == invoice.withholding_total
+
+    def test_an_allocated_part_payment_is_cash_alone(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        waived: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, waived)
+        with pytest.raises(ConflictError):
+            receivables.receive(
+                admin,
+                ReceiptDraft(
+                    customer_id=waived["customer"].id,
+                    amount=D("45"),
+                    allocations=[(invoice.id, D("50"))],
+                ),
+            )
+        db.rollback()
+
+    def test_an_allocation_that_settles_takes_the_shortfall_as_withheld(
+        self,
+        db: Session,
+        clock: FixedClock,
+        receivables: ReceivablesService,
+        admin: Actor,
+        waived: dict,
+    ) -> None:
+        invoice = bill_ordered(receivables, admin, waived)
+        withheld = invoice.withholding_unbilled
+        receipt = receivables.receive(
+            admin,
+            ReceiptDraft(
+                customer_id=waived["customer"].id,
+                amount=money(invoice.total - withheld),
+                allocations=[(invoice.id, invoice.total)],
+            ),
+        )
+        assert receipt.withheld == withheld
+        assert invoice.state == InvoiceState.SETTLED
+        assert balance(db, clock, admin, "11300") == withheld
