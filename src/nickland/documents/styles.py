@@ -211,16 +211,20 @@ body {{ margin: 0; }}
 
 /* -------------------------------------------------------------------- totals */
 
-.closing {{
-  display: flex;
-  gap: 10mm;
-  margin-top: 5mm;
+/* The totals float right and the notes, terms and payment details flow down the left,
+   so a page that cannot take the whole closing still takes what fits: each block
+   moves on whole, the totals with it where they do not fit, and nothing is split. */
+.closing {{ margin-top: 5mm; }}
+.closing::after {{ content: ""; display: block; clear: both; }}
+.closing__left {{ margin-right: 82mm; }}
+.closing--single .closing__left, .closing--single {{ margin-right: 0; }}
+.closing__right {{
+  float: right;
+  width: 72mm;
+  break-inside: avoid;
   page-break-inside: avoid;
 }}
-
-.closing__left {{ flex: 1 1 auto; width: 100%; }}
-.closing--single {{ display: block; }}
-.closing__right {{ flex: 0 0 72mm; }}
+.closing__left > *:first-child {{ margin-top: 0; }}
 
 .totals {{ width: 100%; border-collapse: collapse; font-size: 8.5pt; }}
 .totals td {{ padding: 1.4mm 2mm; }}
@@ -294,63 +298,71 @@ body {{ margin: 0; }}
 /* ------------------------------------------------------------------ signature */
 
 .signatures {{
-  display: flex;
-  gap: 12mm;
-  margin-top: 10mm;
+  margin-top: 6mm;
+  break-inside: avoid;
   page-break-inside: avoid;
+  font-size: 0;
 }}
 
-.signature {{ flex: 1 1 0; max-width: 70mm; }}
-
-.signature__name {{
-  padding-top: 8mm;
-  border-bottom: 0.5pt solid {INK};
-  font-weight: 600;
-  font-size: 9pt;
-}}
-
-.signature__designation {{
-  margin-top: 1mm;
+/* Blocks sit side by side as inline boxes, not flex items: a line of inline boxes is
+   never split across a page, so the authorisation moves to the next page whole or not
+   at all. */
+.signature {{
+  display: inline-block;
+  vertical-align: top;
+  width: 31%;
+  margin-right: 3.5%;
   font-size: 8pt;
+  break-inside: avoid;
 }}
+
+.signature:last-child {{ margin-right: 0; }}
 
 .signature__role {{
-  margin-top: 0.8mm;
+  margin: 0 0 1mm;
   font-size: 7pt;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: {MUTED};
+  color: {BRAND_NAVY};
 }}
 
-.signature__meta {{
-  display: flex;
-  align-items: flex-end;
-  gap: 2mm;
-  margin-top: 2.5mm;
+.signature__lines {{
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}}
+
+.signature__lines th {{
+  width: 19mm;
+  padding: 0 2mm 0 0;
+  font-weight: 400;
   font-size: 7.5pt;
   color: {MUTED};
+  text-align: left;
+  vertical-align: bottom;
+  white-space: nowrap;
 }}
 
-.signature__meta span:nth-child(3) {{ margin-left: 3mm; }}
-
-.signature__meta span {{ white-space: nowrap; }}
-
-.signature__meta span:nth-child(4) {{ color: {INK}; }}
-
-.signature__box {{
-  display: inline-flex;
-  align-items: flex-end;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 35mm;
-  height: 8mm;
-  border-bottom: 0.5pt solid {INK};
+.signature__lines td {{
+  height: 6mm;
+  padding: 0 0 0.6mm;
+  border-bottom: 0.5pt solid {RULE_STRONG};
+  vertical-align: bottom;
+  color: {INK};
   overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }}
+
+.signature__name td {{ font-weight: 600; }}
+
+.signature__signature td {{ height: 9.5mm; }}
 
 .signature__image {{
+  display: block;
   max-width: 100%;
-  max-height: 7.6mm;
+  max-height: 8.8mm;
   object-fit: contain;
   mix-blend-mode: multiply;
 }}

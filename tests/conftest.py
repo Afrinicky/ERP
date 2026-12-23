@@ -22,6 +22,7 @@ from nickland.application.services.setup import SetupRequest, SetupService
 from nickland.domain.permissions import ALL_CODES
 from nickland.persistence.base import Base
 from nickland.persistence.engine import create_database_engine, create_session_factory
+from nickland.persistence.models import Setting
 from nickland.platform.clock import FixedClock
 from nickland.platform.config import Environment, Settings
 
@@ -144,6 +145,9 @@ def provisioned(db: Session, clock: FixedClock) -> dict[str, uuid.UUID]:
             email="accounts@example.test",
         )
     )
+    # Documents are issued throughout the suite by an administrator with no signature
+    # image on file; the rule that refuses that is exercised by its own tests.
+    db.add(Setting(business_id=result.business_id, key="documents.require_signature", value=False))
     db.flush()
     return {
         "business_id": result.business_id,

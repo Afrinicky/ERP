@@ -60,6 +60,13 @@ def provisioned_client(client: TestClient) -> TestClient:
     return client
 
 
+SIGNATURE_PNG = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhf"
+    "DwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+"""A one-pixel signature image, enough to sign with."""
+
+
 @pytest.fixture
 def admin_client(provisioned_client: TestClient) -> TestClient:
     """A client signed in as the administrator."""
@@ -69,6 +76,12 @@ def admin_client(provisioned_client: TestClient) -> TestClient:
     )
     assert response.status_code == 200, response.text
     provisioned_client.headers[SESSION_HEADER] = response.json()["token"]
+    # The administrator signs what they issue: documents are refused without a signature.
+    signed = provisioned_client.put(
+        f"{API}/session/profile/signature",
+        json={"media_type": "image/png", "content_base64": SIGNATURE_PNG},
+    )
+    assert signed.status_code == 200, signed.text
     return provisioned_client
 
 

@@ -310,6 +310,7 @@ class OrganisationService:
 
     PREFERENCES: Mapping[str, tuple[str, bool]] = {
         "show_prepared_by": ("documents.show_prepared_by", False),
+        "require_signature": ("documents.require_signature", True),
         "autosave": ("work.autosave", True),
     }
     """The business's own choices, by name: the setting each is kept under, and its default."""

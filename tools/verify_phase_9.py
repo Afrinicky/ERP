@@ -8,6 +8,7 @@ Runs against a throwaway database, so it may be run at any time:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import shutil
@@ -53,6 +54,7 @@ from nickland.application.services.inventory_reports import (  # noqa: E402
 from nickland.application.services.ledger_reports import LedgerReportService  # noqa: E402
 from nickland.application.services.orders import AcceptanceDraft, SalesOrderService  # noqa: E402
 from nickland.application.services.parties import PartyDraft, PartyService  # noqa: E402
+from nickland.application.services.profile import ProfileService  # noqa: E402
 from nickland.application.services.quotations import (  # noqa: E402
     LineDraft,
     QuotationDraft,
@@ -82,6 +84,13 @@ SIGNATURE = b"\x89PNG\r\n\x1a\n recipient signature"
 Report = tuple[str, bool, str]
 
 
+SIGNATURE_PNG = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhf"
+    "DwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+"""A one-pixel signature image, enough to sign with."""
+
+
 def build() -> tuple[Session, Actor, SalesOrder]:
     """A converted order of two stock lines, reserved from opening stock."""
     settings = get_settings()
@@ -109,6 +118,9 @@ def build() -> tuple[Session, Actor, SalesOrder]:
     business_id = session.scalar(select(Business.id))
     assert business_id is not None
     actor = IdentityService(session).sign_in("proprietor", ADMIN, business_id=business_id).actor
+    # The proprietor signs what they issue: documents are refused without a signature.
+    ProfileService(session).set_signature(actor, base64.b64decode(SIGNATURE_PNG), "image/png")
+    session.commit()
     warehouse = session.scalar(select(Warehouse.id))
     assert warehouse is not None
     customer = PartyService(session).create(

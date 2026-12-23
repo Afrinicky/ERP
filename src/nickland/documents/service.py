@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import base64
 import uuid
+from collections.abc import Mapping
 from dataclasses import replace
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DbSession
@@ -29,8 +31,14 @@ from nickland.documents.render import (
     render_pdf,
     render_thermal_text,
 )
-from nickland.domain.documents import DocumentContext, DocumentKind, PageFormat, Signatory
-from nickland.domain.errors import DomainError, NotFoundError, ValidationError
+from nickland.domain.documents import (
+    DocumentContext,
+    DocumentKind,
+    PageFormat,
+    Signatory,
+    TemplateOptions,
+)
+from nickland.domain.errors import ConflictError, DomainError, NotFoundError, ValidationError
 from nickland.domain.templates import Section, SectionKind, TemplateDefinition
 from nickland.persistence.document_models import IssuedDocument
 from nickland.platform.clock import Clock, SystemClock
@@ -319,8 +327,12 @@ class DocumentRenderService:
         party_id: uuid.UUID | None = None,
         payment: PaymentChoice | None = None,
         replacing: IssuedDocument | None = None,
+        shown: Mapping[str, Any] | None = None,
     ) -> IssuedDocument:
         """Render a document and keep what was produced.
+
+        ``shown`` sets blocks on or off for this document whatever its template says:
+        a payment receipt on A4 shares the counter receipt's type but not its layout.
 
         ``payment`` is what the operator chose to print in the payment details block.
         Left out, a document the customer pays against prints the business's defaults.
@@ -332,6 +344,8 @@ class DocumentRenderService:
 
         template = self._records.published_template(document_type)
         options = options_of(template.definition)
+        if shown:
+            options = replace(options, **shown)
         definition = TemplateDefinition.from_dict(template.definition)
 
         if payment is None and context.kind in CARRIED_KINDS:
@@ -349,6 +363,7 @@ class DocumentRenderService:
                     definition = _with_payment_section(definition)
         stock = page or (definition.page.page if definition.sections else options.page)
         context = self._signed(actor, context)
+        self._require_signature(actor, context, stock, options, definition)
         rendered = render_pdf(context, page=stock, options=options, definition=definition)
 
         return self._records.record_issued(
@@ -396,6 +411,55 @@ class DocumentRenderService:
         )
         dispatch.record_document(shipment, kind, issued)
         return issued
+
+    def issue_for_customer_receipt(
+        self,
+        actor: AnyActor,
+        receipt_id: uuid.UUID,
+        *,
+        type_code: str = DocumentKind.RECEIPT.value,
+        page: PageFormat | None = None,
+    ) -> IssuedDocument:
+        """The receipt for money a customer paid, under the receipt's own number.
+
+        Issued once: asking again returns the copy kept, so a reprint is the receipt the
+        customer was handed. Laid out on A4 unless another stock is asked for: the
+        counter's roll is for till sales.
+        """
+        from nickland.application.services.document_sources import DocumentSourceService
+
+        sources = DocumentSourceService(self._db, clock=self._clock)
+        receipt = sources.customer_receipt_of(actor, receipt_id)
+        existing = self._db.scalar(
+            select(IssuedDocument)
+            .where(
+                IssuedDocument.business_id == receipt.business_id,
+                IssuedDocument.source_type == "customer_receipt",
+                IssuedDocument.source_id == receipt.id,
+                IssuedDocument.replaced_at.is_(None),
+            )
+            .order_by(IssuedDocument.issued_at.desc())
+            .limit(1)
+        )
+        if existing is not None:
+            return existing
+        return self.issue(
+            actor,
+            type_code,
+            sources.context_for_customer_receipt(actor, receipt_id),
+            page=page or PageFormat.A4,
+            source_type="customer_receipt",
+            source_id=receipt.id,
+            party_id=receipt.customer_fk,
+            shown=None
+            if page is not None and page.is_roll
+            else {
+                "show_terms": True,
+                "show_signatures": True,
+                "show_unit_column": False,
+                "show_discount_column": False,
+            },
+        )
 
     def issue_for_pos_sale(self, actor: AnyActor, sale_id: uuid.UUID) -> IssuedDocument:
         """A register sale's receipt, issued once. PRD §6.10.
@@ -533,6 +597,37 @@ class DocumentRenderService:
         )
         return context
 
+    def _require_signature(
+        self,
+        actor: AnyActor,
+        context: DocumentContext,
+        page: PageFormat,
+        options: TemplateOptions,
+        definition: TemplateDefinition,
+    ) -> None:
+        """Nobody authorises a document with a typed name alone.
+
+        A document that prints "Authorised by" carries the issuer's signature, so the
+        issuer must have one on file. The check is made here, where every issued
+        document passes, rather than in each screen that issues one. A business may
+        switch the rule off."""
+        from nickland.persistence.models import Setting
+
+        signer = context.signatory
+        if signer is None or signer.signature_data_uri:
+            return
+        required = self._db.scalar(
+            select(Setting.value).where(
+                Setting.business_id == _business_of(actor), Setting.key == REQUIRE_SIGNATURE
+            )
+        )
+        if required is False:
+            return
+        markup = render_html(context, page=page, options=options, definition=definition)
+        if "Authorised by" not in markup:
+            return
+        raise SignatureRequiredError()
+
     def _point_at(self, earlier: IssuedDocument, issued: IssuedDocument) -> None:
         """Records that point at the earlier copy point at the new one."""
         from sqlalchemy import update
@@ -577,6 +672,24 @@ CARRIED_KINDS = frozenset({DocumentKind.WAYBILL, DocumentKind.DELIVERY_NOTE})
 
 
 SHOW_PREPARED_BY = "documents.show_prepared_by"
+REQUIRE_SIGNATURE = "documents.require_signature"
+
+NO_SIGNATURE_MESSAGE = (
+    "You have no signature on file, so you cannot authorise this document. Add it under "
+    "My profile and signature (an administrator can also add it for you under Users), "
+    "then issue it again."
+)
+
+
+class SignatureRequiredError(ConflictError):
+    """Refused for want of a signature: told apart so the screen can offer the remedy."""
+
+    code = "signature_required"
+
+    def __init__(self, message: str = NO_SIGNATURE_MESSAGE) -> None:
+        super().__init__(message)
+
+
 """Setting: print "Prepared by" beside "Authorised by". Off unless the business turns it on,
 since one person running a business would otherwise both prepare and approve."""
 

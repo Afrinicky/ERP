@@ -56,6 +56,9 @@ _SAFE_NAME = re.compile(r"[^A-Za-z0-9 ._-]+")
 #: What the window produces: documents, and the exports of reports and charts.
 _KINDS_OF_FILE = frozenset({".pdf", ".csv", ".xlsx", ".png", ".svg"})
 
+#: How many numbered copies of one name are tried while earlier ones are held open.
+_MOST_COPIES = 50
+
 #: A document larger than this is not something the window produced.
 _LARGEST_DOCUMENT = 64 * 1024 * 1024
 
@@ -97,11 +100,23 @@ class DocumentBridge:
         if not content or len(content) > _LARGEST_DOCUMENT:
             raise ValueError("The document could not be read.")
         self._folder.mkdir(parents=True, exist_ok=True)
-        path = self._folder / stem
-        path.write_bytes(content)
+        path = self._write(stem, content)
         self._open(path)
         logger.info("Wrote %s and handed it to the system viewer", path)
         return str(path)
+
+    def _write(self, name: str, content: bytes) -> Path:
+        """Write under the name asked for, or, where a viewer still holds a file of that
+        name open and locked, under the next free numbered name beside it."""
+        stem, suffix = Path(name).stem, Path(name).suffix
+        for attempt in range(1, _MOST_COPIES + 1):
+            path = self._folder / (name if attempt == 1 else f"{stem} ({attempt}){suffix}")
+            try:
+                path.write_bytes(content)
+            except PermissionError:
+                continue
+            return path
+        raise ValueError(f"{name} is open in another program. Close it and try again.")
 
 
 class WindowBridge(DocumentBridge):

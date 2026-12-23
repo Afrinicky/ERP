@@ -36,6 +36,7 @@ from nickland.domain.documents import (
     PageFormat,
     Party,
     TemplateOptions,
+    heading_of,
 )
 from nickland.domain.errors import ValidationError
 from nickland.domain.expressions import EvaluationContext, Value, evaluate, parse
@@ -195,7 +196,13 @@ def _references(context: DocumentContext, options: TemplateOptions) -> str:
 def _parties(context: DocumentContext, options: TemplateOptions) -> str:
     blocks: list[str] = []
     if context.bill_to and options.show_bill_to:
-        label = "Supplier" if not context.kind.is_outbound else "Bill to"
+        label = (
+            "Supplier"
+            if not context.kind.is_outbound
+            else "Received from"
+            if context.kind is DocumentKind.RECEIPT
+            else "Bill to"
+        )
         blocks.append(
             f'<div class="party"><p class="party__label">{label}</p><p>'
             f"{_lines(context.bill_to)}</p></div>"
@@ -395,20 +402,24 @@ def _signature(
     image: str | None,
     dated: date | None,
 ) -> str:
-    """One block: the name on the rule, the designation and role beneath, then the
-    signature drawn in a box of fixed size and the date. A signature image is scaled to
-    fit the box, so every signature sits the same however it was scanned; with none
-    the box is left as a line to sign on."""
+    """One block: the role at its head, then name, designation, signature and date, each
+    on a ruled line. What is known is printed on its line; what is not is left as a line
+    to write on, so a receiver's designation has a place as surely as the issuer's has.
+    A signature image is scaled to fit its line, so every signature sits the same."""
     drawn = f'<img class="signature__image" src="{_e(image)}" alt="" />' if image else ""
+    rows = (
+        ("Name", _e(name) if name else ""),
+        ("Designation", _e(designation) if designation else ""),
+        ("Signature", drawn),
+        ("Date", _e(_day(dated)) if dated else ""),
+    )
+    body = "".join(
+        f'<tr class="signature__{label.lower()}"><th>{label}</th><td>{value or "&nbsp;"}</td></tr>'
+        for label, value in rows
+    )
     return (
-        '<div class="signature">'
-        f'<div class="signature__name">{_e(name) if name else "&nbsp;"}</div>'
-        + (f'<div class="signature__designation">{_e(designation)}</div>' if designation else "")
-        + f'<div class="signature__role">{_e(role)}</div>'
-        '<div class="signature__meta">'
-        f'<span>Signature</span><span class="signature__box">{drawn}</span>'
-        f"<span>Date</span><span>{_e(_day(dated)) if dated else '&nbsp;' * 12}</span>"
-        "</div></div>"
+        f'<div class="signature"><p class="signature__role">{_e(role)}</p>'
+        f'<table class="signature__lines">{body}</table></div>'
     )
 
 
@@ -447,8 +458,18 @@ def _signatures(context: DocumentContext, options: TemplateOptions) -> str:
         DocumentKind.PRO_FORMA,
         DocumentKind.QUOTATION,
         DocumentKind.STATEMENT,
+        DocumentKind.RECEIPT,
     ):
-        blocks.append(_signature("Received by", None, None, None, None))
+        delivery = context.delivery
+        blocks.append(
+            _signature(
+                "Received by",
+                delivery.recipient if delivery else None,
+                delivery.recipient_designation if delivery else None,
+                None,
+                None,
+            )
+        )
     return f'<section class="signatures">{"".join(blocks)}</section>'
 
 
@@ -485,14 +506,14 @@ def render_html(
     )
     return f"""<!doctype html>
 <html lang="en-GB"><head><meta charset="utf-8" />
-<title>{_e(context.kind.heading)} {_e(context.number)}</title>
+<title>{_e(heading_of(context))} {_e(context.number)}</title>
 <style>{page_stylesheet(stock)}</style>
 </head><body>
 {watermark}
 {footer}
 {_masthead(context)}
 <div class="title-row">
-  <h2 class="title">{_e(context.kind.heading)}</h2>
+  <h2 class="title">{_e(heading_of(context))}</h2>
   {_references(context, chosen)}
 </div>
 {_parties(context, chosen)}
@@ -720,7 +741,7 @@ def _compose(
         elif kind is SectionKind.TITLE:
             parts.append(
                 f'<div class="title-row"><h2 class="title">'
-                f"{_e(section.title or context.kind.heading)}</h2>"
+                f"{_e(heading_of(context, section.title))}</h2>"
                 f"{_references(context, options)}</div>"
             )
         elif kind is SectionKind.PARTIES:
@@ -754,7 +775,7 @@ def _compose(
     footer = f'<div class="runningfoot">{_e(note)}</div>' if note else ""
     return f"""<!doctype html>
 <html lang="en-GB"><head><meta charset="utf-8" />
-<title>{_e(context.kind.heading)} {_e(context.number)}</title>
+<title>{_e(heading_of(context))} {_e(context.number)}</title>
 <style>{page_stylesheet(stock)}</style>
 </head><body>
 {watermark}
@@ -776,9 +797,10 @@ def _closing(left: list[str], right: list[str]) -> str:
         return ""
     if not any(right):
         return f'<div class="closing closing--single">{"".join(left)}</div>'
+    # The floated totals come first in the source, so they sit beside the first block.
     return (
-        f'<div class="closing"><div class="closing__left">{"".join(left)}</div>'
-        f'<div class="closing__right">{"".join(right)}</div></div>'
+        f'<div class="closing"><div class="closing__right">{"".join(right)}</div>'
+        f'<div class="closing__left">{"".join(left)}</div></div>'
     )
 
 
@@ -904,11 +926,11 @@ def _render_roll_html(context: DocumentContext, page: PageFormat, options: Templ
 
     return f"""<!doctype html>
 <html lang="en-GB"><head><meta charset="utf-8" />
-<title>{_e(context.kind.heading)} {_e(context.number)}</title>
+<title>{_e(heading_of(context))} {_e(context.number)}</title>
 <style>{roll_stylesheet(page)}</style>
 </head><body><div class="receipt">
 {"".join(header)}
-<p class="receipt__title">{_e(context.kind.heading)}</p>
+<p class="receipt__title">{_e(heading_of(context))}</p>
 {watermark}
 <hr class="rule" />
 {meta_rows}

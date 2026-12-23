@@ -207,11 +207,15 @@ def issue(
         issued = documents.issue_from_purchase_order(
             actor, payload.source_id, type_code=payload.type_code, page=page
         )
+    elif payload.source_type == "customer_receipt":
+        issued = documents.issue_for_customer_receipt(
+            actor, payload.source_id, type_code=payload.type_code, page=page
+        )
     else:
         raise ValidationError(
             f"A document cannot yet be issued against a {payload.source_type}. "
-            "A quotation, a sales invoice and a purchase order are the sources this "
-            "release issues from; "
+            "A quotation, a sales invoice, a purchase order and a customer receipt are "
+            "the sources this release issues from; "
             "a shipment's waybill is issued from the shipment itself, and a counter "
             "sale's receipt when the sale completes.",
             field="source_type",

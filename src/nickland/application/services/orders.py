@@ -22,7 +22,7 @@ from nickland.application.services.inventory import InventoryService
 from nickland.application.services.organisation import OrganisationService
 from nickland.application.services.quotations import QuotationService
 from nickland.application.services.receivables import withholding_due
-from nickland.application.services.stock import holds_stock
+from nickland.application.services.stock import holds_stock, ships
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
 from nickland.domain.finance import InvoiceState
 from nickland.domain.inventory import MovementType
@@ -478,8 +478,9 @@ class SalesOrderService:
         """Where the order stands, from sourcing through to its last payment.
 
         It is completed once every line is delivered, invoiced and paid; an order billed
-        in advance stays open until its goods arrive. Lines that are not stock items are
-        never shipped, so they count as delivered once received.
+        in advance stays open until its goods arrive. Goods are shipped, whether stocked
+        or bought in for the order; a service is not, so it counts as delivered once
+        received.
         """
         if order.state == SalesOrderState.CANCELLED.value:
             return "cancelled"
@@ -490,11 +491,11 @@ class SalesOrderService:
         def wanted(line: SalesOrderLine) -> Decimal:
             return line.quantity_ordered - line.quantity_cancelled
 
-        def ships(line: SalesOrderLine) -> bool:
+        def travels(line: SalesOrderLine) -> bool:
             product = self._db.get(Product, line.product_fk) if line.product_fk else None
-            return holds_stock(product)
+            return ships(product)
 
-        shipped = [line for line in live if ships(line)]
+        shipped = [line for line in live if travels(line)]
         delivered = all(line.quantity_delivered >= wanted(line) for line in shipped) and all(
             line.quantity_received >= wanted(line) for line in live if line not in shipped
         )

@@ -298,6 +298,12 @@ function Preferences({ editable }: { editable: boolean }) {
             onChange={(checked) => save.mutate({ show_prepared_by: checked })}
           />
           <Switch
+            label="Require a signature to issue documents"
+            checked={current.require_signature}
+            disabled={!editable || save.isPending}
+            onChange={(checked) => save.mutate({ require_signature: checked })}
+          />
+          <Switch
             label="Auto-save work in progress"
             checked={current.autosave}
             disabled={!editable || save.isPending}

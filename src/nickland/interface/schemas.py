@@ -201,6 +201,7 @@ class UserReply(Reply):
     locked_until: datetime | None
     last_signed_in_at: datetime | None
     role_codes: list[str] = Field(default_factory=list)
+    has_signature: bool = False
 
 
 class PermissionReply(Reply):
@@ -550,9 +551,11 @@ class SignatureContract(Contract):
 
 class BusinessPreferencesReply(Reply):
     show_prepared_by: bool
+    require_signature: bool
     autosave: bool
 
 
 class BusinessPreferencesContract(Contract):
     show_prepared_by: bool | None = None
+    require_signature: bool | None = None
     autosave: bool | None = None

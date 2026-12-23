@@ -2,27 +2,35 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import uuid
 
 from fastapi import APIRouter, Response, status
 from sqlalchemy import select
 
+from nickland.application.services.profile import ProfileService
+from nickland.domain.errors import ValidationError
 from nickland.domain.permissions import REGISTRY
 from nickland.interface.dependencies import (
     AccessDependency,
     ActorDependency,
     IdentityDependency,
+    RuntimeDependency,
     SessionDependency,
 )
+from nickland.interface.routers.session import profile_reply
 from nickland.interface.schemas import (
     AmendUserContract,
     AssignRoleContract,
     CreateUserContract,
     PermissionReply,
+    ProfileReply,
     ResetPasswordContract,
     RoleReply,
     SetActiveContract,
     SetRolePermissionsContract,
+    SignatureContract,
     UserReply,
 )
 from nickland.persistence.models import Role, User, UserRole
@@ -48,6 +56,7 @@ def _user_reply(db: SessionDependency, user: User) -> UserReply:
         locked_until=user.locked_until,
         last_signed_in_at=user.last_signed_in_at,
         role_codes=sorted(codes),
+        has_signature=user.signature_attachment_id is not None,
     )
 
 
@@ -220,3 +229,41 @@ def list_permissions(actor: ActorDependency) -> list[PermissionReply]:
         )
         for item in REGISTRY
     ]
+
+
+@router.get("/users/{user_id}/signature", response_model=ProfileReply, summary="A user's signature")
+def user_signature(
+    user_id: uuid.UUID, actor: ActorDependency, db: SessionDependency, runtime: RuntimeDependency
+) -> ProfileReply:
+    service = ProfileService(db, clock=runtime.clock, settings=runtime.settings)
+    return profile_reply(service.get(actor, user_id=user_id))
+
+
+@router.put(
+    "/users/{user_id}/signature", response_model=ProfileReply, summary="Add a user's signature"
+)
+def set_user_signature(
+    user_id: uuid.UUID,
+    contract: SignatureContract,
+    actor: ActorDependency,
+    db: SessionDependency,
+    runtime: RuntimeDependency,
+) -> ProfileReply:
+    try:
+        content = base64.b64decode(contract.content_base64, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise ValidationError("The file is not valid base64.", field="file") from error
+    service = ProfileService(db, clock=runtime.clock, settings=runtime.settings)
+    return profile_reply(
+        service.set_signature(actor, content, contract.media_type, user_id=user_id)
+    )
+
+
+@router.delete(
+    "/users/{user_id}/signature", response_model=ProfileReply, summary="Remove a user's signature"
+)
+def remove_user_signature(
+    user_id: uuid.UUID, actor: ActorDependency, db: SessionDependency, runtime: RuntimeDependency
+) -> ProfileReply:
+    service = ProfileService(db, clock=runtime.clock, settings=runtime.settings)
+    return profile_reply(service.remove_signature(actor, user_id=user_id))

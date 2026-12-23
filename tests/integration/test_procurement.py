@@ -57,6 +57,8 @@ from nickland.application.services.quotations import (
     QuotationService,
     SourceDraft,
 )
+from nickland.application.services.receivables import InvoiceDraft as SalesInvoiceDraft
+from nickland.application.services.receivables import ReceivablesService
 from nickland.application.services.sourcing import (
     RequestDraft,
     RequestLineDraft,
@@ -1331,6 +1333,111 @@ class TestAssembly:
         assert balance(db, clock, admin.business_id, "12200") == D("0")
         assert balance(db, clock, admin.business_id, "12000") == ON_THE_SHELF
         stock_agrees(db, clock, admin)
+
+
+class TestGoodsBoughtInForTheOrder:
+    """Goods procured for the order and never stocked still travel on a waybill."""
+
+    def _order(self, db, clock, orders, procurement, admin, world):
+        CatalogueService(db, clock=clock).amend_product(
+            admin, world["reagent"].id, {"item_class": "non_stock"}
+        )
+        db.flush()
+        order, _ = received_gamma(db, orders, procurement, admin, world)
+        line = next(item for item in order.lines if item.product_fk == world["reagent"].id)
+        return order, line
+
+    def test_what_was_received_ships_with_a_waybill_and_is_invoiced_on_delivery(
+        self, db: Session, clock: FixedClock, orders, procurement, admin: Actor, world: dict
+    ) -> None:
+        order, line = self._order(db, clock, orders, procurement, admin, world)
+        dispatch = DispatchService(db, clock=clock)
+        assert dispatch.line_ships(line)
+        assert dispatch.shippable(line) == D("40")
+        # Charged to cost of sales on receipt: nothing waits on the shelf.
+        assert balance(db, clock, admin.business_id, "50000") == D("6880")
+
+        shipment = dispatch.prepare(
+            admin,
+            PrepareDraft(
+                sales_order_id=order.id,
+                lines=[ShipmentLineDraft(sales_order_line_id=line.id, quantity=D("25"))],
+            ),
+        )
+        assert dispatch.shippable(line) == D("15")
+        dispatch.pack(admin, shipment.id, package_count=2)
+        dispatch.dispatch(
+            admin,
+            shipment.id,
+            DispatchDraft(
+                mode="own_vehicle",
+                package_count=2,
+                driver="K. Boateng",
+                vehicle="GR 2214-24",
+                destination="Banhart Hospital, Accra",
+            ),
+        )
+        waybill = DocumentRenderService(db, clock=clock).issue_for_shipment(
+            admin, shipment.id, DocumentKind.WAYBILL
+        )
+        assert waybill.number.startswith("WB")
+        assert line.quantity_dispatched == D("25")
+        dispatch.confirm_delivery(
+            admin,
+            shipment.id,
+            DeliveryDraft(
+                outcomes=[OutcomeDraft(shipment_line_id=shipment.lines[0].id, delivered=D("25"))],
+                recipient_name="A. Mensah",
+            ),
+        )
+        assert line.quantity_delivered == D("25")
+        # No stock moved and nothing posted twice.
+        assert balance(db, clock, admin.business_id, "50000") == D("6880")
+        assert balance(db, clock, admin.business_id, "12200") == D("0")
+        assert balance(db, clock, admin.business_id, "12000") == ON_THE_SHELF
+        stock_agrees(db, clock, admin)
+
+        invoice = ReceivablesService(db, clock=clock).issue_invoice(
+            admin, SalesInvoiceDraft(sales_order_id=order.id, basis="delivered")
+        )
+        billed = {item.sales_order_line_fk: item.quantity for item in invoice.lines}
+        assert billed[line.id] == D("25")
+
+    def test_nothing_ships_beyond_what_was_received(
+        self, db: Session, clock: FixedClock, orders, procurement, admin: Actor, world: dict
+    ) -> None:
+        CatalogueService(db, clock=clock).amend_product(
+            admin, world["reagent"].id, {"item_class": "non_stock"}
+        )
+        db.flush()
+        order, _ = received_gamma(db, orders, procurement, admin, world, quantity="10")
+        line = next(item for item in order.lines if item.product_fk == world["reagent"].id)
+        dispatch = DispatchService(db, clock=clock)
+        assert dispatch.shippable(line) == D("10")
+        with pytest.raises(ConflictError):
+            dispatch.prepare(
+                admin,
+                PrepareDraft(
+                    sales_order_id=order.id,
+                    lines=[ShipmentLineDraft(sales_order_line_id=line.id, quantity=D("11"))],
+                ),
+            )
+
+    def test_a_cancelled_shipment_frees_what_it_held(
+        self, db: Session, clock: FixedClock, orders, procurement, admin: Actor, world: dict
+    ) -> None:
+        order, line = self._order(db, clock, orders, procurement, admin, world)
+        dispatch = DispatchService(db, clock=clock)
+        shipment = dispatch.prepare(
+            admin,
+            PrepareDraft(
+                sales_order_id=order.id,
+                lines=[ShipmentLineDraft(sales_order_line_id=line.id, quantity=D("40"))],
+            ),
+        )
+        assert dispatch.shippable(line) == D("0")
+        dispatch.cancel(admin, shipment.id, reason="Wrong vehicle")
+        assert dispatch.shippable(line) == D("40")
 
 
 # --------------------------------------------------------------------------------------

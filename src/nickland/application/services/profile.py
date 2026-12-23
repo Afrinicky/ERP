@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import uuid
 from dataclasses import dataclass
 
 from sqlalchemy.orm import Session as DbSession
@@ -37,14 +38,22 @@ class ProfileService:
         self._settings = settings
         self._audit = AuditRecorder(session, self._clock)
 
-    def _user(self, actor: AnyActor) -> User:
+    def _user(self, actor: AnyActor, user_id: uuid.UUID | None = None) -> User:
+        """The acting user, or, for whoever manages users, another user of the business:
+        a signature can be added on somebody's behalf, as a personnel office would."""
+        if user_id is not None and user_id != actor.user_id:
+            actor.require("user.manage")
+            other = self._db.get(User, user_id)
+            if other is None or other.business_id != actor.business_id:
+                raise NotFoundError("User not found.")
+            return other
         user = self._db.get(User, actor.user_id) if actor.user_id else None
         if user is None or user.business_id != actor.business_id:
             raise NotFoundError("Only a signed-in user has a profile.")
         return user
 
-    def get(self, actor: AnyActor) -> Profile:
-        user = self._user(actor)
+    def get(self, actor: AnyActor, *, user_id: uuid.UUID | None = None) -> Profile:
+        user = self._user(actor, user_id)
         return Profile(
             full_name=user.full_name,
             designation=user.designation,
@@ -80,9 +89,16 @@ class ProfileService:
         )
         return self.get(actor)
 
-    def set_signature(self, actor: AnyActor, content: bytes, media_type: str) -> Profile:
+    def set_signature(
+        self,
+        actor: AnyActor,
+        content: bytes,
+        media_type: str,
+        *,
+        user_id: uuid.UUID | None = None,
+    ) -> Profile:
         """Keep the image the user signs with. One upload serves every document after."""
-        user = self._user(actor)
+        user = self._user(actor, user_id)
         media = media_type.split(";")[0].strip().lower()
         if media not in SIGNATURE_MEDIA:
             raise ValidationError(
@@ -111,10 +127,10 @@ class ProfileService:
             entity_label=user.username,
             after={"attachment_id": str(stored.id)},
         )
-        return self.get(actor)
+        return self.get(actor, user_id=user.id)
 
-    def remove_signature(self, actor: AnyActor) -> Profile:
-        user = self._user(actor)
+    def remove_signature(self, actor: AnyActor, *, user_id: uuid.UUID | None = None) -> Profile:
+        user = self._user(actor, user_id)
         user.signature_attachment_id = None
         self._db.flush()
         self._audit.record(
@@ -124,4 +140,4 @@ class ProfileService:
             entity_id=user.id,
             entity_label=user.username,
         )
-        return self.get(actor)
+        return self.get(actor, user_id=user.id)

@@ -184,7 +184,12 @@ function Templates() {
                       <Button
                         tone="plain"
                         size="compact"
-                        onClick={() => void openDocument(() => api.documents.preview(item.id))}
+                        onClick={() =>
+                          void openDocument(
+                            () => api.documents.preview(item.id),
+                            `${item.name} preview`,
+                          )
+                        }
                       >
                         Preview
                       </Button>
@@ -267,7 +272,9 @@ function LayoutPanel({ type, onClose }: { type: DocumentType; onClose: () => voi
           <Button
             tone="secondary"
             size="compact"
-            onClick={() => void openDocument(() => api.documents.preview(type.id))}
+            onClick={() =>
+              void openDocument(() => api.documents.preview(type.id), `${type.name} preview`)
+            }
           >
             Preview
           </Button>
@@ -436,7 +443,9 @@ function ThermalPreview({ type }: { type: DocumentType }) {
               key={roll}
               tone="plain"
               size="compact"
-              onClick={() => void openDocument(() => api.documents.preview(type.id, roll))}
+              onClick={() =>
+              void openDocument(() => api.documents.preview(type.id, roll), `${type.name} preview`)
+            }
             >
               {stockLabel(roll)} PDF
             </Button>

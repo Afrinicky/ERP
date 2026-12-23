@@ -130,7 +130,7 @@ function Lines({ space, canAssemble }: { space: AssemblyWorkspace; canAssemble: 
             <span className="cell-strong">{line.description}</span>
             <span className="cell-note">
               {line.sku ?? "Not a stock item"}
-              {line.holds_stock ? "" : " · procured and delivered direct"}
+              {line.holds_stock ? "" : " · not stocked"}
             </span>
           </div>
           <Figure label="Required" value={line.required} />

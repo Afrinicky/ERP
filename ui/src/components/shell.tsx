@@ -20,7 +20,7 @@ import {
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 
-import { api } from '@/api/client';
+import { api, SIGNATURE_REQUIRED } from '@/api/client';
 import type { HealthState } from '@/api/types';
 import { Mark as BrandMark } from '@/components/brand';
 import { ProfileDialog } from '@/components/profile';
@@ -410,6 +410,11 @@ function AccountMenu() {
   const several = businesses.length > 1;
   const menu = useMenu();
   const [profileOpen, setProfileOpen] = useState(false);
+  useEffect(() => {
+    const open = () => setProfileOpen(true);
+    window.addEventListener(SIGNATURE_REQUIRED, open);
+    return () => window.removeEventListener(SIGNATURE_REQUIRED, open);
+  }, []);
   const role = actor?.role_codes.map((code) => code.replace(/_/g, ' ')).join(', ') ?? '';
 
   return (
@@ -452,7 +457,7 @@ function AccountMenu() {
             <span className="menu__icon">
               <Icons.profile />
             </span>
-            My profile
+            My profile and signature
           </button>
           {can('business.view') ? (
             <Link to="/settings" role="menuitem" className="menu__item">

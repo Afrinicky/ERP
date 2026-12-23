@@ -38,7 +38,7 @@ from nickland.domain.errors import ConflictError, NotFoundError
 from nickland.domain.money import ZERO, money
 from nickland.domain.pricing import InstalmentFrequency, QuotationState
 from nickland.persistence.catalogue_models import Product
-from nickland.persistence.finance_models import SalesInvoice
+from nickland.persistence.finance_models import CustomerReceipt, FinancialAccount, SalesInvoice
 from nickland.persistence.models import Business, Contact
 from nickland.persistence.models import Party as PartyRow
 from nickland.persistence.order_models import PurchaseOrder
@@ -222,6 +222,99 @@ class DocumentSourceService:
             ),
             terms=[("Payment due", _on(invoice.due_on))],
             notes=[part for part in (invoice.notes,) if part],
+        )
+
+    def customer_receipt_of(self, actor: AnyActor, receipt_id: uuid.UUID) -> CustomerReceipt:
+        actor.require_any("receivable.view", "receipt.manage")
+        receipt = self._db.get(CustomerReceipt, receipt_id)
+        if receipt is None or receipt.business_id != actor.business_id:
+            raise NotFoundError("Receipt not found.")
+        return receipt
+
+    def context_for_customer_receipt(
+        self, actor: AnyActor, receipt_id: uuid.UUID
+    ) -> DocumentContext:
+        """Money received from a customer, as the receipt they are handed: one line for
+        each invoice it settled, and what is left on their account."""
+        receipt = self.customer_receipt_of(actor, receipt_id)
+        business = self._db.get(Business, receipt.business_id)
+        lines: list[Line] = []
+        for allocation in receipt.allocations:
+            invoice = self._db.get(SalesInvoice, allocation.invoice_fk)
+            paid = money(allocation.amount - allocation.withheld)
+            if paid <= ZERO:
+                continue
+            lines.append(
+                Line(
+                    sku="",
+                    name=f"Payment against invoice {invoice.number if invoice else ''}".strip(),
+                    quantity=Decimal("1"),
+                    unit_price=paid,
+                    line_total=paid,
+                )
+            )
+        # What is unapplied holds any withholding not yet set against an invoice as well
+        # as cash; only the cash was paid on account.
+        withheld_unapplied = receipt.withheld - sum(
+            (allocation.withheld for allocation in receipt.allocations), ZERO
+        )
+        on_account = money(receipt.unapplied - max(withheld_unapplied, ZERO))
+        if on_account > ZERO:
+            lines.append(
+                Line(
+                    sku="",
+                    name="Paid on account",
+                    quantity=Decimal("1"),
+                    unit_price=on_account,
+                    line_total=on_account,
+                )
+            )
+        received = money(receipt.amount - receipt.withheld)
+        if received <= ZERO:
+            # Nothing came in but the customer's withholding: the receipt records that.
+            received = money(receipt.amount)
+            for allocation in receipt.allocations:
+                invoice = self._db.get(SalesInvoice, allocation.invoice_fk)
+                lines.append(
+                    Line(
+                        sku="",
+                        name="Tax withheld against invoice " + (invoice.number if invoice else ""),
+                        quantity=Decimal("1"),
+                        unit_price=money(allocation.withheld),
+                        line_total=money(allocation.withheld),
+                    )
+                )
+        account = self._db.get(FinancialAccount, receipt.financial_account_fk)
+        terms = [("Received on", _on(receipt.received_on))]
+        if account is not None:
+            terms.append(("Paid into", account.name))
+        if receipt.reference:
+            terms.append(("Reference", receipt.reference))
+        if receipt.withheld > ZERO:
+            symbol = business.currency_symbol if business else "GH₵"
+            places = business.currency_precision if business else 2
+            terms.append(("Tax withheld by customer", f"{symbol}{receipt.withheld:,.{places}f}"))
+        return DocumentContext(
+            kind=DocumentKind.RECEIPT,
+            heading="Payment Receipt",
+            number=receipt.number,
+            issued_on=receipt.received_on,
+            issuer=self._records.issuer_for(receipt.business_id),
+            currency_code=business.base_currency if business else "GHS",
+            currency_symbol=business.currency_symbol if business else "GH₵",
+            currency_precision=business.currency_precision if business else 2,
+            bill_to=self._party(receipt.customer_fk, None),
+            customer_reference=receipt.reference,
+            prepared_by=actor.full_name,
+            lines=lines,
+            totals=Totals(
+                total_units=Decimal(len(lines)),
+                subtotal=received,
+                grand_total=received,
+                amount_in_words=amount_in_words(received),
+            ),
+            terms=terms,
+            notes=[part for part in (receipt.notes,) if part],
         )
 
     def purchase_order_of(self, actor: AnyActor, order_id: uuid.UUID) -> PurchaseOrder:
