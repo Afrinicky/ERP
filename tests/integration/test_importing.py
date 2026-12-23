@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import zipfile
 from decimal import Decimal
 from typing import ClassVar
 
@@ -356,16 +357,16 @@ class TestParties:
 
 
 class TestBounds:
-    def test_a_file_that_is_not_utf8_is_refused_with_a_remedy(
+    def test_a_file_saved_in_the_windows_code_page_is_read(
         self, importer: ImportService, admin: Actor
     ) -> None:
-        with pytest.raises(ValidationError, match="UTF-8"):
-            importer.preview(
-                admin,
-                kind=ImportKind.PRODUCTS,
-                filename="x.csv",
-                content=b"sku,name\n\xff\xfe binary",
-            )
+        """Excel saves "CSV (Comma delimited)" in the computer's code page, not UTF-8."""
+        content = "sku,name,stock_unit\nLUG-1,Lugol\u2019s iodine 5\u00b5l,ea\n".encode("cp1252")
+        report = importer.preview(
+            admin, kind=ImportKind.PRODUCTS, filename="x.csv", content=content
+        )
+        assert report.acceptable, report.errors
+        assert report.to_create == 1
 
     def test_a_file_with_no_header_is_refused(self, importer: ImportService, admin: Actor) -> None:
         with pytest.raises(ValidationError, match="header"):
@@ -380,6 +381,127 @@ class TestBounds:
                 kind=ImportKind.PRODUCTS,
                 filename="x.csv",
                 content=b"x" * (17 * 1024 * 1024),
+            )
+
+
+def workbook(rows: list[list[str]]) -> bytes:
+    """A minimal Excel workbook: shared strings in the first row, inline after."""
+    shared = rows[0]
+    sheet_rows = []
+    for number, row in enumerate(rows, start=1):
+        cells = []
+        for index, value in enumerate(row):
+            reference = f"{chr(65 + index)}{number}"
+            if number == 1:
+                cells.append(f'<c r="{reference}" t="s"><v>{index}</v></c>')
+            elif value.replace(".", "", 1).isdigit():
+                cells.append(f'<c r="{reference}"><v>{value}</v></c>')
+            elif value:
+                cells.append(f'<c r="{reference}" t="inlineStr"><is><t>{value}</t></is></c>')
+        sheet_rows.append(f'<row r="{number}">{"".join(cells)}</row>')
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    relation = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "xl/workbook.xml",
+            f'<workbook xmlns="{main}" xmlns:r="{relation}"><sheets>'
+            '<sheet name="Products" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Target="worksheets/sheet1.xml" Type="x"/></Relationships>',
+        )
+        archive.writestr(
+            "xl/sharedStrings.xml",
+            f'<sst xmlns="{main}">' + "".join(f"<si><t>{v}</t></si>" for v in shared) + "</sst>",
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            f'<worksheet xmlns="{main}"><sheetData>{"".join(sheet_rows)}</sheetData></worksheet>',
+        )
+    return buffer.getvalue()
+
+
+class TestSpreadsheets:
+    """Files as people actually prepare them: in Excel, from the template."""
+
+    @pytest.mark.parametrize("kind", [ImportKind.PRODUCTS, ImportKind.PARTIES])
+    def test_the_template_filled_in_imports_with_its_notes_row_left_in(
+        self, importer: ImportService, admin: Actor, kind: ImportKind
+    ) -> None:
+        template = importer.template(kind)
+        columns = next(csv.reader(io.StringIO(template)))
+        values = {
+            "name": "Giemsa stain 1L",
+            "stock_unit": "ea",
+            "roles": "supplier",
+            "list_price": "85",
+        }
+        row = [values.get(column, "") for column in columns]
+        buffer = io.StringIO()
+        csv.writer(buffer).writerow(row)
+        content = (template + buffer.getvalue()).encode("utf-8")
+        report = importer.commit(admin, kind=kind, filename="filled.csv", content=content)
+        assert report.committed, report.errors
+        assert report.total == 1
+
+    def test_semicolon_separated_columns_are_read(
+        self, importer: ImportService, admin: Actor
+    ) -> None:
+        content = b"sku;name;stock_unit;list_price\nKOV-1;Kovacs reagent;ea;12.50\n"
+        report = importer.preview(
+            admin, kind=ImportKind.PRODUCTS, filename="x.csv", content=content
+        )
+        assert report.acceptable, report.errors
+        assert report.to_create == 1
+
+    def test_an_excel_workbook_is_imported(
+        self, importer: ImportService, admin: Actor, db: Session
+    ) -> None:
+        content = workbook(
+            [
+                ["sku", "name", "stock_unit", "item_class", "list_price"],
+                ["PET-1", "Petri dish 90mm", "ea", "non_stock", "3.40"],
+                ["", "Grams stain kit", "ea", "", "120"],
+            ]
+        )
+        report = importer.commit(
+            admin, kind=ImportKind.PRODUCTS, filename="products.xlsx", content=content
+        )
+        assert report.committed, report.errors
+        assert report.to_create == 2
+        petri = db.scalar(select(Product).where(Product.sku == "PET-1"))
+        assert petri is not None
+        assert (petri.item_class, petri.list_price) == ("non_stock", Decimal("3.40"))
+
+    def test_suppliers_are_imported_from_a_workbook(
+        self, importer: ImportService, admin: Actor, db: Session
+    ) -> None:
+        content = workbook(
+            [
+                ["name", "roles", "telephone", "email"],
+                ["Gamma Laboratories", "supplier", "0302000000", "sales@gamma.test"],
+                ["Beta Medical", "supplier;customer", "", ""],
+            ]
+        )
+        report = importer.commit(
+            admin, kind=ImportKind.PARTIES, filename="suppliers.xlsx", content=content
+        )
+        assert report.committed, report.errors
+        names = set(db.scalars(select(Party.name).where(Party.is_supplier.is_(True))).all())
+        assert {"Gamma Laboratories", "Beta Medical"} <= names
+
+    def test_a_damaged_workbook_is_refused_with_a_remedy(
+        self, importer: ImportService, admin: Actor
+    ) -> None:
+        with pytest.raises(ValidationError, match="workbook"):
+            importer.preview(
+                admin,
+                kind=ImportKind.PRODUCTS,
+                filename="x.xlsx",
+                content=b"PK\x03\x04 not really a workbook",
             )
 
 

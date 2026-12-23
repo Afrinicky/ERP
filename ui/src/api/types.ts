@@ -132,6 +132,7 @@ export interface PaymentChoice {
 
 export interface BusinessPreferences {
   show_prepared_by: boolean;
+  require_signature: boolean;
   autosave: boolean;
 }
 
@@ -206,6 +207,7 @@ export interface User {
   locked_until: string | null;
   last_signed_in_at: string | null;
   role_codes: string[];
+  has_signature: boolean;
 }
 
 export interface Role {
@@ -2470,6 +2472,8 @@ export interface ShippableLine {
   sku: string | null;
   tracking: 'none' | 'batch' | 'serial';
   holds_stock: boolean;
+  /** Goods that travel to the customer, stocked or bought in for the order. */
+  ships: boolean;
   ordered: string;
   delivered: string;
   outstanding: string;

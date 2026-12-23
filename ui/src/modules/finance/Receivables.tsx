@@ -353,8 +353,20 @@ function Ageing({
   );
 }
 
+/** Issue (once) and open the receipt the customer is handed for a payment. */
+export async function openCustomerReceipt(receiptId: string): Promise<void> {
+  const issued = await api.documents.issue({
+    type_code: "receipt",
+    source_type: "customer_receipt",
+    source_id: receiptId,
+  });
+  await showDocument(await api.documents.file(issued.id), issued.number);
+}
+
 function ReceiptList() {
   const currency = useCurrency();
+  const toast = useToast();
+  const { can } = useSession();
   const receipts = useQuery({
     queryKey: ["receivables", "receipts"],
     queryFn: () => api.receivables.receipts(),
@@ -404,7 +416,16 @@ function ReceiptList() {
                 <td className="table__actions">
                   <RowMenu
                     label={`More for ${item.number}`}
-                    items={[purge.item("receipt", item.id)]}
+                    items={[
+                      can("document.issue") && {
+                        label: "Print receipt",
+                        onSelect: () =>
+                          void openCustomerReceipt(item.id).catch((error: unknown) =>
+                            toast.show("error", describe(error).message),
+                          ),
+                      },
+                      purge.item("receipt", item.id),
+                    ]}
                   />
                 </td>
               </tr>
@@ -561,7 +582,7 @@ export function ReceiptDialog({
       api.receivables.receive({
         customer_id: chosen!.id,
         amount,
-        withheld: withheld.trim() || "0",
+        withheld: withheld.trim() || null,
         financial_account_id: account || null,
         reference: reference || null,
       }),
@@ -631,7 +652,7 @@ export function ReceiptDialog({
                 inputMode="decimal"
                 value={withheld}
                 onChange={(e) => setWithheld(e.target.value)}
-                placeholder="0.00"
+                placeholder="Automatic"
               />
             )}
           </Field>

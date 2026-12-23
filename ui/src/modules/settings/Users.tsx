@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
 import type { Role, User } from '@/api/types';
+import { UserSignatureDialog } from '@/components/profile';
 import {
   Alert,
   Button,
@@ -35,6 +36,7 @@ export function Users() {
   const [creating, setCreating] = useState(false);
   const [deactivating, setDeactivating] = useState<User | null>(null);
   const [resetting, setResetting] = useState<User | null>(null);
+  const [signing, setSigning] = useState<User | null>(null);
 
   const invalidate = () => void client.invalidateQueries({ queryKey: ['users'] });
 
@@ -136,6 +138,9 @@ export function Users() {
                               Unlock
                             </Button>
                           ) : null}
+                          <Button tone="plain" size="compact" onClick={() => setSigning(user)}>
+                            {user.has_signature ? 'Signature' : 'Add signature'}
+                          </Button>
                           <Button
                             tone="plain"
                             size="compact"
@@ -165,6 +170,13 @@ export function Users() {
         )}
       </Card>
 
+      {signing ? (
+        <UserSignatureDialog
+          userId={signing.id}
+          name={signing.full_name}
+          onClose={() => setSigning(null)}
+        />
+      ) : null}
       {creating ? (
         <UserDialog
           roles={roles.data ?? []}

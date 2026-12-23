@@ -21,7 +21,8 @@ from nickland.application.context import AnyActor
 from nickland.application.services.inventory import InventoryService
 from nickland.application.services.organisation import OrganisationService
 from nickland.application.services.quotations import QuotationService
-from nickland.application.services.stock import holds_stock
+from nickland.application.services.receivables import withholding_due
+from nickland.application.services.stock import holds_stock, ships
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
 from nickland.domain.finance import InvoiceState
 from nickland.domain.inventory import MovementType
@@ -93,7 +94,7 @@ class Settlement:
     owed: Decimal
     """Outstanding on the order's invoices."""
     withholding: Decimal = ZERO
-    """Of ``owed``, what the customer is expected to withhold rather than pay."""
+    """Of what remains, what the customer is expected to withhold rather than pay."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +292,7 @@ class SalesOrderService:
             order.lines.append(self._line_from(line))
         self._db.add(order)
         self._db.flush()
+        order.withholding_expected = self._expected_withholding(actor, order)
         self._reserve_stock_part(actor, quotation, order)
         self._refresh_position(order)
         self._audit.record(
@@ -456,14 +458,15 @@ class SalesOrderService:
         else:
             paid = sum((item.amount - item.refunded for item in deposits), ZERO)
         owed = sum((max(item.outstanding, ZERO) for item in invoices), ZERO)
-        withholding = sum(
-            (
-                min(item.withholding_total, max(item.outstanding, ZERO))
-                for item in invoices
-                if item.amount_received == ZERO
-            ),
-            ZERO,
-        )
+        if invoices:
+            withholding = sum(
+                (withholding_due(self._db, item) for item in invoices),
+                ZERO,
+            )
+        else:
+            # Before an invoice, deposits are cash alone: the customer will still deduct
+            # its withholding, recognised once the invoice is issued.
+            withholding = min(order.withholding_expected, max(order.total_payable - paid, ZERO))
         return Settlement(
             paid=money(paid),
             balance=money(max(order.total_payable - paid, ZERO)),
@@ -475,8 +478,9 @@ class SalesOrderService:
         """Where the order stands, from sourcing through to its last payment.
 
         It is completed once every line is delivered, invoiced and paid; an order billed
-        in advance stays open until its goods arrive. Lines that are not stock items are
-        never shipped, so they count as delivered once received.
+        in advance stays open until its goods arrive. Goods are shipped, whether stocked
+        or bought in for the order; a service is not, so it counts as delivered once
+        received.
         """
         if order.state == SalesOrderState.CANCELLED.value:
             return "cancelled"
@@ -487,11 +491,11 @@ class SalesOrderService:
         def wanted(line: SalesOrderLine) -> Decimal:
             return line.quantity_ordered - line.quantity_cancelled
 
-        def ships(line: SalesOrderLine) -> bool:
+        def travels(line: SalesOrderLine) -> bool:
             product = self._db.get(Product, line.product_fk) if line.product_fk else None
-            return holds_stock(product)
+            return ships(product)
 
-        shipped = [line for line in live if ships(line)]
+        shipped = [line for line in live if travels(line)]
         delivered = all(line.quantity_delivered >= wanted(line) for line in shipped) and all(
             line.quantity_received >= wanted(line) for line in live if line not in shipped
         )
@@ -725,6 +729,7 @@ class SalesOrderService:
         order.net_total = money(order.net_total + net_change)
         order.tax_total = money(order.tax_total + tax_change)
         order.total_payable = money(order.total_payable + net_change + tax_change)
+        order.withholding_expected = self._expected_withholding(actor, order)
         order.expected_cost_total = money(order.expected_cost_total + cost_change)
         self._refresh_position(order)
         self._audit.record(
@@ -737,6 +742,34 @@ class SalesOrderService:
             after=self._amendable(order),
         )
         return order
+
+    def _expected_withholding(self, actor: AnyActor, order: SalesOrder) -> Decimal:
+        """What the customer will deduct when paying the order, whether its quotation
+        priced the withholding in or had it switched off."""
+        from nickland.application.services.tax_postings import SaleLine, tax_sale
+
+        lines = [
+            SaleLine(str(line.id), line.line_total, line.quantity_ordered, line.product_fk)
+            for line in order.lines
+            if line.line_total > ZERO
+        ]
+        if not lines:
+            return ZERO
+        business = self._db.get(Business, order.business_id)
+        # Kept to the currency line by line, as the invoice will keep it.
+        taxes = tax_sale(
+            self._db,
+            self._clock,
+            order.business_id,
+            lines,
+            customer_id=order.customer_fk,
+            transaction_kind="sales_invoice",
+            on=self._today(actor),
+            currency_code=order.currency_code,
+            precision=business.currency_precision if business else 2,
+            excluded_rules=order.tax_exclusions,
+        )
+        return money(sum((item.deducted for item in taxes.values()), ZERO))
 
     def _amendable(self, order: SalesOrder) -> dict[str, Any]:
         return {

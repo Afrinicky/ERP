@@ -197,6 +197,26 @@ class TestDocuments:
         assert bridge.open_document("Sales 2026-12.csv", content).endswith("Sales 2026-12.csv")
         assert bridge.open_document("run.exe", content).endswith("run.exe.pdf")
 
+    def test_a_name_held_open_by_a_viewer_is_written_beside_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Windows locks a PDF its viewer has open: the next preview gets a free name."""
+        bridge = host.DocumentBridge(tmp_path / "documents", lambda path: None)
+        content = base64.b64encode(b"%PDF-1.7").decode()
+        first = Path(bridge.open_document("document.pdf", content))
+        locked = {first}
+        real = Path.write_bytes
+
+        def write_bytes(path: Path, data: bytes) -> int:
+            if path in locked:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, data)
+
+        monkeypatch.setattr(Path, "write_bytes", write_bytes)
+        second = Path(bridge.open_document("document.pdf", content))
+        assert second.name == "document (2).pdf"
+        assert second.read_bytes() == b"%PDF-1.7"
+
     def test_what_is_not_a_document_is_refused(self, tmp_path: Path) -> None:
         opened: list[Path] = []
         bridge = host.DocumentBridge(tmp_path / "documents", opened.append)

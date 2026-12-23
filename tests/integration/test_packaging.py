@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 
 from nickland.application.services.documents import DocumentRecordService
 from nickland.application.services.identity import IdentityService
+from nickland.application.services.profile import ProfileService
 from nickland.application.services.setup import SetupRequest, SetupService
 from nickland.documents.service import DocumentRenderService
 from nickland.domain.documents import DocumentKind
@@ -32,6 +33,8 @@ from nickland.platform.clock import FixedClock
 from nickland.platform.config import Environment, Settings, reset_settings_cache
 from nickland.platform.frozen import bundle_root, prepare
 from tests.conftest import ADMIN_PASSWORD
+
+SIGNATURE = b"\x89PNG\r\n\x1a\n-- strokes of a signature --"
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -91,6 +94,8 @@ class TestFirstStart:
                     .sign_in("proprietor", ADMIN_PASSWORD, business_id=made.business_id)
                     .actor
                 )
+                # The proprietor signs what they issue.
+                ProfileService(db).set_signature(actor, SIGNATURE, "image/png")
                 records = DocumentRecordService(db, clock=clock)
                 context = records.sample_context(made.business_id, DocumentKind.DELIVERY_NOTE)
                 issued = DocumentRenderService(db, clock=clock).issue(

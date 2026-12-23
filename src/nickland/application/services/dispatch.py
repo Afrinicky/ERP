@@ -23,7 +23,7 @@ from nickland.application.services.documents import DocumentRecordService
 from nickland.application.services.inventory import InventoryService, open_quantity
 from nickland.application.services.orders import SalesOrderService
 from nickland.application.services.organisation import OrganisationService
-from nickland.application.services.stock import Operation, holds_stock
+from nickland.application.services.stock import Operation, holds_stock, ships
 from nickland.domain.catalogue import TrackingPolicy
 from nickland.domain.dispatch import (
     DispatchDetail,
@@ -214,10 +214,9 @@ class DispatchService:
         for position, item in enumerate(lines, start=1):
             line = self._order_line(order, item.sales_order_line_id)
             product = self._db.get(Product, line.product_fk) if line.product_fk else None
-            if not holds_stock(product):
+            if not ships(product):
                 raise ValidationError(
-                    f"Line {line.position} is not a stock item and is not shipped from the "
-                    "warehouse."
+                    f"Line {line.position} is a service and is not shipped.", field="lines"
                 )
             assert product is not None
             free = self.shippable(line)
@@ -258,8 +257,31 @@ class DispatchService:
         )
         return shipment
 
+    def line_ships(self, line: SalesOrderLine) -> bool:
+        return ships(self._db.get(Product, line.product_fk) if line.product_fk else None)
+
     def shippable(self, line: SalesOrderLine) -> Decimal:
-        """Reserved for the line and not already on a shipment that has yet to leave."""
+        """Reserved for the line and not already on a shipment that has yet to leave.
+
+        Goods bought in for the order without being stocked carry no reservation: what
+        has been received for the line and not yet sent out is what may go."""
+        product = self._db.get(Product, line.product_fk) if line.product_fk else None
+        if not ships(product):
+            return ZERO
+        if not holds_stock(product):
+            shipped, returned = self._db.execute(
+                select(
+                    func.coalesce(func.sum(ShipmentLine.quantity), 0),
+                    func.coalesce(func.sum(ShipmentLine.quantity_returned), 0),
+                )
+                .join(Shipment, Shipment.id == ShipmentLine.shipment_fk)
+                .where(
+                    ShipmentLine.sales_order_line_fk == line.id,
+                    Shipment.state != ShipmentState.CANCELLED.value,
+                )
+            ).one()
+            sent = money(Decimal(str(shipped)) - Decimal(str(returned)))
+            return money(max(ZERO, line.quantity_received - sent))
         held = self._inventory.reserved_for(line.id)
         pending = self._db.scalar(
             select(func.coalesce(func.sum(ShipmentLine.quantity), 0))
@@ -281,6 +303,8 @@ class DispatchService:
         space = self._assembly.workspace(actor, shipment.sales_order_fk)
         for line in shipment.lines:
             view = next(item for item in space.lines if item.line_id == line.sales_order_line_fk)
+            if not view.holds_stock:
+                continue
             serials = (line.serials or "").splitlines()
             if serials:
                 # Stage exactly the units named for the truck that are not at the bay yet.
@@ -415,6 +439,13 @@ class DispatchService:
             order_line = self._db.get(SalesOrderLine, line.sales_order_line_fk)
             product = self._db.get(Product, line.product_fk)
             assert order_line is not None and product is not None
+            if not holds_stock(product):
+                # Bought in for the order: its cost was charged on receipt, so only the
+                # quantity travels.
+                order_line.quantity_dispatched = money(
+                    order_line.quantity_dispatched + line.quantity
+                )
+                continue
             self._consume_reservation(operation, product, shipment.warehouse_fk, order_line, line)
             operation.move(
                 product,
@@ -558,6 +589,9 @@ class DispatchService:
             product = self._db.get(Product, line.product_fk)
             order_line = self._db.get(SalesOrderLine, line.sales_order_line_fk)
             assert product is not None and order_line is not None
+            if not holds_stock(product):
+                self._deliver_unstocked(shipment, line, order_line, item, outcome, operation)
+                continue
             delivered_serials, other_serials = self._split_serials(product, line, item, outcome)
             if outcome.delivered > ZERO:
                 operation.take(
@@ -702,6 +736,10 @@ class DispatchService:
         product = self._db.get(Product, line.product_fk)
         order_line = self._db.get(SalesOrderLine, line.sales_order_line_fk)
         assert product is not None and order_line is not None
+        if not holds_stock(product):
+            return self._return_unstocked(
+                actor, shipment, line, order_line, quantity, cleaned, replacement_owed
+            )
         value = self._delivered_value(shipment, line, quantity)
         delivered_batch = self._delivered_batch(shipment, line)
         engine = self._inventory.engine
@@ -852,6 +890,7 @@ class DispatchService:
                 package_count=shipment.package_count or None,
                 tracking_reference=shipment.tracking_reference,
                 recipient=acknowledgement.recipient_name if acknowledgement else None,
+                recipient_designation=acknowledgement.recipient_role if acknowledgement else None,
             ),
             notes=[part for part in (shipment.notes,) if part],
         )
@@ -1045,6 +1084,88 @@ class DispatchService:
         if set(delivered) - set(shipped):
             raise ValidationError(f"Line {line.position}: a serial named was not on the truck.")
         return delivered, [value for value in shipped if value not in delivered]
+
+    def _deliver_unstocked(
+        self,
+        shipment: Shipment,
+        line: ShipmentLine,
+        order_line: SalesOrderLine,
+        item: OutcomeDraft,
+        outcome: LineOutcome,
+        operation: Operation,
+    ) -> None:
+        """What became of goods bought in for the order. Their cost was charged when they
+        were received, so nothing is posted: only the quantities are kept."""
+        reason = _clean(item.reason) or "Not received"
+        if outcome.delivered > ZERO:
+            line.quantity_delivered = outcome.delivered
+            order_line.quantity_delivered = money(order_line.quantity_delivered + outcome.delivered)
+        if outcome.returned > ZERO:
+            line.quantity_returned = outcome.returned
+            order_line.quantity_dispatched = money(
+                order_line.quantity_dispatched - outcome.returned
+            )
+            self._exception(
+                shipment, line, ExceptionKind.RETURNED, outcome.returned, reason, operation
+            )
+        if outcome.damaged > ZERO:
+            line.quantity_damaged = outcome.damaged
+            self._leave_bay(order_line, outcome.damaged)
+            self._exception(
+                shipment, line, ExceptionKind.DAMAGED, outcome.damaged, reason, operation
+            )
+        if outcome.lost > ZERO:
+            line.quantity_lost = outcome.lost
+            self._leave_bay(order_line, outcome.lost)
+            self._exception(shipment, line, ExceptionKind.LOST, outcome.lost, reason, operation)
+
+    def _return_unstocked(
+        self,
+        actor: AnyActor,
+        shipment: Shipment,
+        line: ShipmentLine,
+        order_line: SalesOrderLine,
+        quantity: Decimal,
+        reason: str,
+        replacement_owed: bool,
+    ) -> Shipment:
+        """Goods bought in for the order that the customer sent back: nothing goes into
+        stock, since they were never stocked."""
+        operation = self._inventory.engine.begin(
+            actor,
+            MovementType.CUSTOMER_RETURN,
+            occurred_on=self._inventory.today(actor),
+            source_type="shipment",
+            source_id=shipment.id,
+            reference=shipment.number,
+            reason=reason,
+        )
+        operation.finish(f"Return against {shipment.number}: {reason}")
+        line.quantity_customer_returned = money(line.quantity_customer_returned + quantity)
+        order_line.quantity_delivered = money(order_line.quantity_delivered - quantity)
+        self._leave_bay(order_line, quantity)
+        if not replacement_owed:
+            order_line.quantity_cancelled = money(order_line.quantity_cancelled + quantity)
+        self._exception(
+            shipment,
+            line,
+            ExceptionKind.CUSTOMER_RETURN,
+            quantity,
+            reason,
+            operation,
+            replacement_owed=replacement_owed,
+        )
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "shipment_returned_by_customer",
+            entity_type="shipment",
+            entity_id=shipment.id,
+            entity_label=shipment.number,
+            reason=reason,
+            after={"quantity": str(quantity), "replacement_owed": replacement_owed},
+        )
+        return shipment
 
     def _leave_bay(self, order_line: SalesOrderLine, quantity: Decimal) -> None:
         """A unit that will not be staged again: neither dispatched nor assembled now."""

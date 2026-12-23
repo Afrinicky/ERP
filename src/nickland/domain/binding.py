@@ -18,7 +18,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Final
 
-from nickland.domain.documents import DocumentContext, Line, Party
+from nickland.domain.documents import DocumentContext, Line, Party, heading_of
 from nickland.domain.expressions import EvaluationContext, Value
 from nickland.domain.money import ZERO, money, present
 from nickland.domain.templates import (
@@ -98,7 +98,7 @@ def document_values(context: DocumentContext) -> dict[str, Value]:
         "supplier.payment_terms": _term(context, "Payment terms"),
         # Transaction
         "transaction.number": context.number,
-        "transaction.type": context.kind.heading,
+        "transaction.type": heading_of(context),
         "transaction.issue_date": context.issued_on,
         "transaction.valid_until": context.valid_until or context.due_on,
         "transaction.customer_reference": context.customer_reference or context.order_reference,

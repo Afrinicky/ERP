@@ -1574,4 +1574,13 @@ def holds_stock(product: Product | None) -> bool:
     return product is not None and ItemClass(product.item_class).holds_stock
 
 
-__all__ = ["REVERSIBLE", "Drawn", "Operation", "StockEngine", "holds_stock"]
+def ships(product: Product | None) -> bool:
+    """Whether the item is goods that travel to the customer: stocked, or bought in for
+    the order. A service and a bundle's own record do not."""
+    return product is not None and ItemClass(product.item_class) in (
+        ItemClass.STOCKED,
+        ItemClass.NON_STOCK,
+    )
+
+
+__all__ = ["REVERSIBLE", "Drawn", "Operation", "StockEngine", "holds_stock", "ships"]

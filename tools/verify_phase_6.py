@@ -8,6 +8,7 @@ Runs against a throwaway database, so it may be run at any time:
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -34,6 +35,7 @@ from nickland.application.services.designer import DesignerService  # noqa: E402
 from nickland.application.services.documents import DocumentRecordService  # noqa: E402
 from nickland.application.services.identity import IdentityService  # noqa: E402
 from nickland.application.services.organisation import OrganisationService  # noqa: E402
+from nickland.application.services.profile import ProfileService  # noqa: E402
 from nickland.application.services.setup import SetupRequest, SetupService  # noqa: E402
 from nickland.documents.service import DocumentRenderService  # noqa: E402
 from nickland.domain.documents import Classification, DocumentKind  # noqa: E402
@@ -87,6 +89,13 @@ ESCAPES = [
 """Every construct by which an expression language is ordinarily escaped."""
 
 
+SIGNATURE_PNG = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhf"
+    "DwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+"""A one-pixel signature image, enough to sign with."""
+
+
 def build() -> tuple[Session, sessionmaker[Session], Actor, uuid.UUID]:
     """A provisioned business, with the twelve document types seeded."""
     settings = get_settings()
@@ -114,6 +123,9 @@ def build() -> tuple[Session, sessionmaker[Session], Actor, uuid.UUID]:
     business_id = session.scalar(select(Business.id))
     assert business_id is not None
     actor = IdentityService(session).sign_in("proprietor", ADMIN, business_id=business_id).actor
+    # The proprietor signs what they issue: documents are refused without a signature.
+    ProfileService(session).set_signature(actor, base64.b64decode(SIGNATURE_PNG), "image/png")
+    session.commit()
     return session, factory, actor, business_id
 
 

@@ -102,7 +102,7 @@ def change_password(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-def _profile(profile: Profile) -> ProfileReply:
+def profile_reply(profile: Profile) -> ProfileReply:
     return ProfileReply(
         full_name=profile.full_name,
         designation=profile.designation,
@@ -114,17 +114,19 @@ def _profile(profile: Profile) -> ProfileReply:
 def profile(
     actor: ActorDependency, db: SessionDependency, runtime: RuntimeDependency
 ) -> ProfileReply:
-    return _profile(ProfileService(db, clock=runtime.clock, settings=runtime.settings).get(actor))
+    return profile_reply(
+        ProfileService(db, clock=runtime.clock, settings=runtime.settings).get(actor)
+    )
 
 
 @router.put("/profile", response_model=ProfileReply, summary="Change own designation")
-def set_profile(
+def setprofile_reply(
     contract: ProfileContract,
     actor: ActorDependency,
     db: SessionDependency,
     runtime: RuntimeDependency,
 ) -> ProfileReply:
-    return _profile(
+    return profile_reply(
         ProfileService(db, clock=runtime.clock, settings=runtime.settings).set_designation(
             actor, contract.designation
         )
@@ -142,7 +144,7 @@ def set_signature(
         content = base64.b64decode(contract.content_base64, validate=True)
     except (binascii.Error, ValueError) as error:
         raise ValidationError("The file is not valid base64.", field="file") from error
-    return _profile(
+    return profile_reply(
         ProfileService(db, clock=runtime.clock, settings=runtime.settings).set_signature(
             actor, content, contract.media_type
         )
@@ -153,6 +155,6 @@ def set_signature(
 def remove_signature(
     actor: ActorDependency, db: SessionDependency, runtime: RuntimeDependency
 ) -> ProfileReply:
-    return _profile(
+    return profile_reply(
         ProfileService(db, clock=runtime.clock, settings=runtime.settings).remove_signature(actor)
     )

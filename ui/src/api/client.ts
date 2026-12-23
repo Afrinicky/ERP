@@ -5,6 +5,7 @@
  * this module transports and types the result.
  */
 
+import { saveFile } from '@/lib/paper';
 import type {
   Acceptance,
   InvoiceAmendment,
@@ -249,6 +250,9 @@ const BUSINESS_STORAGE_KEY = 'nickland.business';
 const BUSINESS_KEY = /^[a-z0-9]{1,32}$/;
 
 /** A failure reported by the service, carrying its code and offending field. */
+/** Raised on the window when the service refuses to issue a document for want of a signature. */
+export const SIGNATURE_REQUIRED = 'nickland:signature-required';
+
 export class ServiceError extends Error {
   readonly code: string;
   readonly field: string | null;
@@ -590,14 +594,8 @@ async function requestDownload(path: string, filename: string): Promise<void> {
   }
   const disposition = response.headers.get('Content-Disposition') ?? '';
   const named = /filename="?([^";]+)"?/.exec(disposition)?.[1] ?? filename;
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = named;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // A download link does nothing in the application window: the file is handed to the host.
+  await saveFile(URL.createObjectURL(await response.blob()), named);
 }
 
 async function request<T>(
@@ -654,6 +652,10 @@ async function request<T>(
     );
     if (error.isUnauthenticated && onUnauthenticated) onUnauthenticated();
     if (error.code === 'business_unknown' && onBusinessGone) onBusinessGone();
+    // Refused for want of a signature: the profile opens so one can be added there and then.
+    if (error.code === 'signature_required') {
+      window.dispatchEvent(new CustomEvent(SIGNATURE_REQUIRED));
+    }
     throw error;
   }
 
@@ -759,6 +761,11 @@ export const api = {
   users: {
     list: (includeInactive = true) =>
       request<User[]>('GET', '/users', undefined, { include_inactive: includeInactive }),
+    signature: (userId: string) => request<Profile>('GET', `/users/${userId}/signature`),
+    setSignature: (userId: string, media_type: string, content_base64: string) =>
+      request<Profile>('PUT', `/users/${userId}/signature`, { media_type, content_base64 }),
+    removeSignature: (userId: string) =>
+      request<Profile>('DELETE', `/users/${userId}/signature`),
     create: (payload: {
       username: string;
       full_name: string;
@@ -1244,7 +1251,7 @@ export const api = {
       reference?: string | null;
       allocations?: { invoice_id: string; amount: string }[] | null;
       notes?: string | null;
-      withheld?: string;
+      withheld?: string | null;
     }) => request<CustomerReceipt>('POST', '/receivables/receipts', payload),
     receipts: (customer_id?: string) =>
       request<CustomerReceipt[]>('GET', '/receivables/receipts', undefined, { customer_id }),

@@ -511,7 +511,7 @@ export function DeliveryDialog({
                 />
               )}
             </Field>
-            <Field label="Position" optional>
+            <Field label="Designation" optional>
               {(id) => (
                 <TextInput
                   id={id}

@@ -11,10 +11,12 @@ import csv
 import hashlib
 import io
 import uuid
+import zipfile
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any
+from xml.etree import ElementTree  # expat refuses external entities and limits expansion
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DbSession
@@ -292,29 +294,29 @@ class ImportService:
         return report
 
     def _read(self, content: bytes) -> list[dict[str, str]]:
-        """Read a comma-separated file into rows keyed by column name."""
-        try:
-            text = content.decode("utf-8-sig")
-        except UnicodeDecodeError as error:
-            raise ValidationError(
-                "The file is not readable as UTF-8 text. Save it as CSV (UTF-8) and try again.",
-                field="file",
-            ) from error
-
-        reader = csv.DictReader(io.StringIO(text))
-        if reader.fieldnames is None:
+        """Read the file into rows keyed by column name: a CSV file, as Excel or any
+        other program saves one, or an Excel workbook's first sheet."""
+        table = _workbook_rows(content) if content[:4] == b"PK\x03\x04" else _csv_rows(content)
+        if not table or not any(cell.strip() for cell in table[0]):
             raise ValidationError("The file has no header row.", field="file")
-
-        headers = [(name or "").strip().lower() for name in reader.fieldnames]
+        headers = [cell.strip().lower() for cell in table[0]]
         rows: list[dict[str, str]] = []
-        for raw in reader:
+        for raw in table[1:]:
             row = {
                 header: (value or "").strip()
-                for header, value in zip(headers, raw.values(), strict=False)
+                for header, value in zip(headers, raw, strict=False)
+                if header
             }
             # A row of empty cells is a trailing artefact of the spreadsheet, not data.
-            if any(row.values()):
-                rows.append(row)
+            if not any(row.values()):
+                continue
+            # The template's second row describes the columns: left in, it is not data.
+            if all(
+                not value or value in (PRODUCT_COLUMNS.get(header), PARTY_COLUMNS.get(header))
+                for header, value in row.items()
+            ):
+                continue
+            rows.append(row)
         return rows
 
     def _context(self, actor: AnyActor, kind: ImportKind) -> dict[str, Any]:
@@ -789,3 +791,90 @@ def _named(context: dict[str, Any], name: str) -> Product | None:
             f"{len(matches)} products are named {name!r}. Give this row a SKU.", field="sku"
         )
     return matches[0] if matches else None
+
+
+def _csv_rows(content: bytes) -> list[list[str]]:
+    """A CSV file's rows. Excel saves in the computer's own code page unless told to
+    use UTF-8, and with a semicolon between columns where the comma is the decimal
+    mark: both are read."""
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = content.decode("cp1252", errors="replace")
+    first = text.split("\n", 1)[0]
+    delimiter = max((",", ";", "\t"), key=first.count) if first else ","
+    return list(csv.reader(io.StringIO(text), delimiter=delimiter))
+
+
+_SHEET = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_RELATION = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+
+def _column_index(reference: str) -> int:
+    index = 0
+    for letter in reference:
+        if not letter.isalpha():
+            break
+        index = index * 26 + (ord(letter.upper()) - 64)
+    return index - 1
+
+
+def _workbook_rows(content: bytes) -> list[list[str]]:
+    """The first sheet of an Excel workbook, as text, read without a spreadsheet
+    library: shared and inline strings, and numbers as Excel stored them."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(content))
+        names = set(archive.namelist())
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in names:
+            for item in ElementTree.fromstring(archive.read("xl/sharedStrings.xml")):
+                shared.append("".join(text.text or "" for text in item.iter(f"{_SHEET}t")))
+        sheet = _first_sheet(archive, names)
+        root = ElementTree.fromstring(archive.read(sheet))
+    except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as error:
+        raise ValidationError(
+            "The workbook could not be read. Save it again from Excel, or as CSV.",
+            field="file",
+        ) from error
+    rows: list[list[str]] = []
+    for row in root.iter(f"{_SHEET}row"):
+        cells: dict[int, str] = {}
+        for position, cell in enumerate(row.iter(f"{_SHEET}c")):
+            reference = cell.get("r")
+            column = _column_index(reference) if reference else position
+            kind = cell.get("t")
+            value = cell.find(f"{_SHEET}v")
+            if kind == "inlineStr":
+                text = "".join(part.text or "" for part in cell.iter(f"{_SHEET}t"))
+            elif value is None or value.text is None:
+                text = ""
+            elif kind == "s":
+                text = shared[int(value.text)] if int(value.text) < len(shared) else ""
+            elif kind == "b":
+                text = "yes" if value.text == "1" else "no"
+            else:
+                text = value.text
+                if kind is None and text.endswith(".0"):
+                    text = text[:-2]
+            cells[column] = text
+        width = max(cells, default=-1) + 1
+        rows.append([cells.get(index, "") for index in range(width)])
+    return rows
+
+
+def _first_sheet(archive: zipfile.ZipFile, names: set[str]) -> str:
+    """The path of the workbook's first sheet, by its relationship."""
+    if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
+        workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+        first = next(workbook.iter(f"{_SHEET}sheet"), None)
+        relations = ElementTree.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+        if first is not None:
+            wanted = first.get(f"{_RELATION}id")
+            for relation in relations:
+                if relation.get("Id") == wanted:
+                    target = (relation.get("Target") or "").lstrip("/")
+                    return target if target.startswith("xl/") else f"xl/{target}"
+    sheets = sorted(name for name in names if name.startswith("xl/worksheets/sheet"))
+    if not sheets:
+        raise KeyError("sheet")
+    return sheets[0]

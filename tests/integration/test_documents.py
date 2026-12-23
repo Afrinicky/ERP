@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from nickland.application.context import Actor
@@ -774,6 +775,153 @@ class TestAuthorisation:
         assert context.signatory.signature_data_uri.startswith("data:image/png;base64,")
 
 
+class TestTheSignatureBlocks:
+    """Owner's request (2026-12-22): the receiver's designation is printed, and the
+    authorisation never overflows in part: it moves to the next page whole, and only
+    when the page it would follow on has no room for it."""
+
+    def test_the_receiver_has_a_designation_line_filled_from_the_proof(
+        self, records: DocumentRecordService, admin: Actor
+    ) -> None:
+        from nickland.domain.documents import Delivery
+
+        context = records.sample_context(admin.business_id, DocumentKind.WAYBILL)
+        blank = render_html(context)
+        received = blank[blank.index("Received by") :]
+        assert "Designation" in received and "Name" in received
+        context.delivery = Delivery(recipient="A. Mensah", recipient_designation="Stores officer")
+        filled = render_html(context)
+        received = filled[filled.index("Received by") :]
+        assert "A. Mensah" in received and "Stores officer" in received
+
+    @pytest.mark.parametrize("kind", [DocumentKind.INVOICE, DocumentKind.WAYBILL])
+    def test_the_authorisation_is_never_split_or_moved_with_room_left(
+        self, records: DocumentRecordService, admin: Actor, kind: DocumentKind
+    ) -> None:
+        from weasyprint import HTML
+
+        context = records.sample_context(admin.business_id, kind)
+        template = list(context.lines)
+        for count in range(8, 30, 3):
+            context.lines = [template[index % len(template)] for index in range(count)]
+            document = HTML(string=render_html(context)).render()
+            placed: list[tuple[int, float, float]] = []
+            ends: dict[int, float] = {}
+            for number, page in enumerate(document.pages, start=1):
+                _boxes(page._page_box, number, placed, ends)
+            pages = {page for page, _, _ in placed}
+            assert len(pages) == 1, f"{count} lines: the authorisation is split"
+            (page,) = pages
+            body = document.pages[page - 1]._page_box
+            limit = body.margin_top + body.height
+            assert all(bottom <= limit + 1 for _, _, bottom in placed), f"{count} lines"
+            top = min(top for _, top, _ in placed)
+            if page > 1 and top < body.margin_top + 20:
+                height = max(bottom for _, _, bottom in placed) - top
+                assert ends[page - 1] + height > limit, f"{count} lines: moved with room left"
+
+
+def _boxes(box, page: int, placed: list[tuple[int, float, float]], ends: dict[int, float]) -> None:  # type: ignore[no-untyped-def]
+    """Where each signature block lies, and how far down each page the content reaches."""
+    element = getattr(box, "element", None)
+    names = (element.get("class") or "").split() if element is not None else []
+    if box.element_tag in ("div", "section", "table", "tr"):
+        bottom = box.position_y + box.margin_height()
+        ends[page] = max(ends.get(page, 0.0), bottom)
+        if "signature" in names:
+            placed.append((page, box.position_y, bottom))
+    for child in getattr(box, "children", None) or []:
+        _boxes(child, page, placed, ends)
+
+
+class TestSignatureRequired:
+    """As in the laboratory system: nobody authorises a document without a signature on
+    file. It is uploaded once and applied to everything they issue after."""
+
+    def _require(self, db: Session, clock: FixedClock, admin: Actor) -> None:
+        from nickland.application.services.organisation import OrganisationService
+
+        OrganisationService(db, clock=clock).set_preferences(admin, {"require_signature": True})
+
+    def _invoice(self, records: DocumentRecordService, admin: Actor, number: str):  # type: ignore[no-untyped-def]
+        context = records.sample_context(admin.business_id, DocumentKind.INVOICE)  # type: ignore[arg-type]
+        context.number = number
+        return context
+
+    def test_issuing_without_a_signature_is_refused_with_the_remedy(
+        self,
+        db: Session,
+        clock: FixedClock,
+        records: DocumentRecordService,
+        documents: DocumentRenderService,
+        admin: Actor,
+    ) -> None:
+        from nickland.documents.service import SignatureRequiredError
+
+        self._require(db, clock, admin)
+        with pytest.raises(SignatureRequiredError, match="My profile"):
+            documents.issue(admin, "invoice", self._invoice(records, admin, "INV-0101"))
+        # A preview is not an authorisation.
+        assert documents.preview(admin, records.type_by_code(admin.business_id, "invoice").id)  # type: ignore[arg-type,union-attr]
+
+    def test_with_a_signature_on_file_the_document_is_issued_signed(
+        self,
+        db: Session,
+        clock: FixedClock,
+        settings: object,
+        records: DocumentRecordService,
+        admin: Actor,
+    ) -> None:
+        from nickland.application.services.profile import ProfileService
+
+        self._require(db, clock, admin)
+        ProfileService(db, clock=clock, settings=settings).set_signature(  # type: ignore[arg-type]
+            admin, SIGNATURE_PNG, "image/png"
+        )
+        documents = DocumentRenderService(db, clock=clock, settings=settings)  # type: ignore[arg-type]
+        issued = documents.issue(admin, "invoice", self._invoice(records, admin, "INV-0102"))
+        assert issued.content.startswith(b"%PDF")
+
+    def test_a_business_may_switch_the_rule_off(
+        self,
+        db: Session,
+        clock: FixedClock,
+        records: DocumentRecordService,
+        documents: DocumentRenderService,
+        admin: Actor,
+    ) -> None:
+        from nickland.application.services.organisation import OrganisationService
+
+        self._require(db, clock, admin)
+        OrganisationService(db, clock=clock).set_preferences(admin, {"require_signature": False})
+        issued = documents.issue(admin, "invoice", self._invoice(records, admin, "INV-0103"))
+        assert issued.number == "INV-0103"
+
+    def test_an_administrator_adds_a_signature_for_someone_else(
+        self, db: Session, clock: FixedClock, settings: object, admin: Actor
+    ) -> None:
+        from nickland.application.services.identity import IdentityService
+        from nickland.application.services.profile import ProfileService
+
+        clerk = IdentityService(db, clock=clock).create_user(
+            admin,
+            username="ama.clerk",
+            full_name="Ama Clerk",
+            password="Ledger-Harbour-4471",
+            role_codes=["sales_person"],
+        )
+        db.flush()
+        profiles = ProfileService(db, clock=clock, settings=settings)  # type: ignore[arg-type]
+        saved = profiles.set_signature(admin, SIGNATURE_PNG, "image/png", user_id=clerk.id)
+        assert saved.full_name == "Ama Clerk"
+        assert clerk.signature_attachment_id is not None
+        assert profiles.get(admin).signature_data_uri is None
+
+        stranger = make_actor(admin.business_id, permissions={"business.view"})  # type: ignore[arg-type]
+        with pytest.raises(PermissionDeniedError):
+            profiles.set_signature(stranger, SIGNATURE_PNG, "image/png", user_id=clerk.id)
+
+
 class TestProfile:
     def test_designation_and_signature_are_kept(
         self, db: Session, clock: FixedClock, settings: object, admin: Actor
@@ -803,9 +951,18 @@ class TestProfile:
 class TestPreferences:
     def test_the_defaults(self, db: Session, clock: FixedClock, admin: Actor) -> None:
         from nickland.application.services.organisation import OrganisationService
+        from nickland.persistence.models import Setting
 
+        # The shared fixture turns the signature rule off; the default is on.
+        db.execute(
+            delete(Setting).where(
+                Setting.business_id == admin.business_id,
+                Setting.key == "documents.require_signature",
+            )
+        )
         assert OrganisationService(db, clock=clock).preferences(admin) == {
             "show_prepared_by": False,
+            "require_signature": True,
             "autosave": True,
         }
 
