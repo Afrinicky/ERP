@@ -50,10 +50,11 @@ from nickland.documents.service import DocumentRenderService
 from nickland.domain.documents import DocumentKind
 from nickland.domain.errors import ConflictError, PermissionDeniedError, ValidationError
 from nickland.domain.finance import InvoiceState
-from nickland.domain.money import money
+from nickland.domain.money import money, rounding_allowance
 from nickland.domain.orders import AgeingBucket
 from nickland.persistence.catalogue_models import Party
 from nickland.persistence.ledger_models import Account
+from nickland.persistence.order_models import SalesOrder
 from nickland.platform.clock import FixedClock
 from tests.conftest import make_actor
 
@@ -188,12 +189,11 @@ class TestInvoices:
         world: dict,
     ) -> None:
         invoice = bill_ordered(receivables, admin, world)
-        # Each line is billed at the currency's precision, and the lines are summed.
-        expected_net = money(
-            (world["gloves"].unit_price * D("10")).quantize(D("0.01"))
-            + (world["reagent"].unit_price * D("6")).quantize(D("0.01"))
-        )
-        assert invoice.net_total == expected_net
+        # The bill for the whole order is the total agreed, not a pesewa beside it.
+        assert invoice.total == world["order"].total_payable.quantize(D("0.01"))
+        assert invoice.net_total == sum(line.net for line in invoice.lines)
+        summed = (world["gloves"].unit_price * 10) + (world["reagent"].unit_price * 6)
+        assert abs(invoice.net_total - summed) <= rounding_allowance(2, 2)
         assert invoice.tax_total > D("0")
         assert invoice.due_on == invoice.issued_on + timedelta(days=30)
         assert balance(db, clock, admin, "11000") == invoice.total
@@ -693,14 +693,14 @@ class TestReceiptDocument:
             admin, receipt.id
         )
         assert context.kind is DocumentKind.RECEIPT
-        assert [line.name for line in context.lines] == [
-            f"Payment against invoice {invoice.number}"
-        ]
+        order = db.get(SalesOrder, invoice.sales_order_fk)
+        assert order is not None
+        assert [line.name for line in context.lines] == [f"Payment for order {order.number}"]
         assert context.totals.grand_total == cash
         assert ("Reference", "CHQ 0042") in context.terms
         assert any(label == "Tax withheld by customer" for label, _ in context.terms)
         markup = render_html(context)
-        assert "Payment against invoice" in markup
+        assert f"Payment for order {order.number}" in markup
         assert '<h2 class="title">Payment Receipt</h2>' in markup
 
         documents = DocumentRenderService(db, clock=clock)

@@ -11,7 +11,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
 import { showDocument } from "@/lib/paper";
-import type { CustomerDeposit, PaymentChoice, SalesInvoice } from "@/api/types";
+import type { CustomerDeposit, CustomerReceipt, PaymentChoice, SalesInvoice } from "@/api/types";
 import { PartyFinder } from "@/components/finders";
 import { RecordLink, Related } from "@/components/links";
 import { GenerateDocumentDialog } from "@/components/payment";
@@ -354,14 +354,20 @@ function Ageing({
 }
 
 /** Issue (once) and open the receipt the customer is handed for a payment. */
-export async function openCustomerReceipt(receiptId: string): Promise<void> {
+export async function openPaymentReceipt(
+  kind: "customer_receipt" | "customer_deposit",
+  id: string,
+): Promise<void> {
   const issued = await api.documents.issue({
     type_code: "receipt",
-    source_type: "customer_receipt",
-    source_id: receiptId,
+    source_type: kind,
+    source_id: id,
   });
   await showDocument(await api.documents.file(issued.id), issued.number);
 }
+
+export const openCustomerReceipt = (receiptId: string) =>
+  openPaymentReceipt("customer_receipt", receiptId);
 
 function ReceiptList() {
   const currency = useCurrency();
@@ -554,15 +560,23 @@ export function ReceiptDialog({
   preset,
   restored,
   onNewCustomer,
+  onRecorded,
   title = "Record a receipt",
 }: {
   onClose: () => void;
   /** From a record that knows who is paying and how much is owed. */
-  preset?: { customer: { id: string; name: string }; amount?: string; withheld?: string };
+  preset?: {
+    customer: { id: string; name: string };
+    /** The order it pays for, settled before anything else they owe. */
+    orderId?: string;
+    amount?: string;
+    withheld?: string;
+  };
   /** As it was left, on coming back from adding the payer. */
   restored?: ReceiptState;
   /** Offer to add a payer not yet on file, putting this receipt aside meanwhile. */
   onNewCustomer?: (typed: string, state: ReceiptState) => void;
+  onRecorded?: (receipt: CustomerReceipt) => void;
   title?: string;
 }) {
   const queries = useQueryClient();
@@ -575,6 +589,7 @@ export function ReceiptDialog({
   );
   const [account, setAccount] = useState(restored?.account ?? "");
   const [reference, setReference] = useState(restored?.reference ?? "");
+  const [receivedOn, setReceivedOn] = useState("");
   const chosen = customer && customer.id ? customer : null;
 
   const save = useMutation({
@@ -585,6 +600,8 @@ export function ReceiptDialog({
         withheld: withheld.trim() || null,
         financial_account_id: account || null,
         reference: reference || null,
+        received_on: receivedOn || null,
+        sales_order_id: preset?.orderId ?? null,
       }),
     onSuccess: (made) => {
       void queries.invalidateQueries({ queryKey: ["receivables"] });
@@ -592,6 +609,7 @@ export function ReceiptDialog({
       void queries.invalidateQueries({ queryKey: ["sales"] });
       toast.show("success", `${made.number} recorded.`);
       onClose();
+      onRecorded?.(made);
     },
   });
 
@@ -668,6 +686,16 @@ export function ReceiptDialog({
               </Select>
             )}
           </Field>
+          <Field label="Received on" optional>
+            {(id) => (
+              <TextInput
+                id={id}
+                type="date"
+                value={receivedOn}
+                onChange={(e) => setReceivedOn(e.target.value)}
+              />
+            )}
+          </Field>
           <Field label="Reference" optional>
             {(id) => (
               <TextInput
@@ -689,6 +717,7 @@ export function DepositDialog({
   preset,
   restored,
   onNewCustomer,
+  onRecorded,
   title = "Take a deposit",
 }: {
   onClose: () => void;
@@ -697,6 +726,7 @@ export function DepositDialog({
   restored?: DepositState;
   /** Offer to add a payer not yet on file, putting this deposit aside meanwhile. */
   onNewCustomer?: (typed: string, state: DepositState) => void;
+  onRecorded?: (deposit: CustomerDeposit) => void;
   title?: string;
 }) {
   const queries = useQueryClient();
@@ -731,6 +761,7 @@ export function DepositDialog({
       void queries.invalidateQueries({ queryKey: ["sales"] });
       toast.show("success", `${made.number} recorded.`);
       onClose();
+      onRecorded?.(made);
     },
   });
 

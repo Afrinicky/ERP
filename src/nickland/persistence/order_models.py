@@ -95,6 +95,8 @@ class SalesOrder(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin, B
     state: Mapped[str] = mapped_column(String(24), nullable=False, default="open")
     ordered_on: Mapped[date] = mapped_column(Date, nullable=False)
     required_by: Mapped[date | None] = mapped_column(Date)
+    payment_due_on: Mapped[date | None] = mapped_column(Date)
+    """When the customer agreed to pay. Empty: by their credit terms, from delivery."""
     currency_code: Mapped[str] = mapped_column(String(3), nullable=False, default="GHS")
     precision: Mapped[int] = mapped_column(Integer, nullable=False, default=4)
     payment_plan: Mapped[str] = mapped_column(String(12), nullable=False, default="outright")

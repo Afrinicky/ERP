@@ -39,6 +39,8 @@ class DocumentKind(StrEnum):
     CREDIT_NOTE = "credit_note"
     PICK_LIST = "pick_list"
     """The storekeeper's list of what to take from where, per PRD §6.9. Internal."""
+    HONOUR_CERTIFICATE = "honour_certificate"
+    """Stands in for a receipt that could not be had. Internal: it supports a cost."""
 
     @property
     def heading(self) -> str:
@@ -69,6 +71,7 @@ class DocumentKind(StrEnum):
             DocumentKind.PURCHASE_ORDER,
             DocumentKind.GOODS_RECEIVED_NOTE,
             DocumentKind.PAYMENT_VOUCHER,
+            DocumentKind.HONOUR_CERTIFICATE,
         )
 
 
@@ -106,6 +109,7 @@ _HEADINGS: dict[DocumentKind, str] = {
     DocumentKind.PAYMENT_VOUCHER: "Payment Voucher",
     DocumentKind.CREDIT_NOTE: "Credit Note",
     DocumentKind.PICK_LIST: "Pick List",
+    DocumentKind.HONOUR_CERTIFICATE: "Certificate of Honour",
 }
 
 
@@ -250,6 +254,10 @@ class DocumentLayout:
     """Between one signature block and the one beside it, in millimetres."""
     signature_space: Decimal = Decimal("12")
     """Above the signature blocks, in millimetres."""
+    fitted: bool = False
+    """Drawn in to save a page: columns take the width their figures need, leaving the
+    rest to the descriptions, and a single signature sits beneath the totals. Never a
+    setting; ``closer`` turns it on."""
 
     def __post_init__(self) -> None:
         for name, (least, most) in LAYOUT_LIMITS.items():
@@ -257,18 +265,36 @@ class DocumentLayout:
             if not Decimal(least) <= value <= Decimal(most):
                 raise ValidationError(f"Enter a value from {least} to {most}.", field=name)
 
-    def closer(self, share: Decimal) -> DocumentLayout:
-        """The same sizes with ``share`` of the blank space between the parts."""
+    def closer(self, step: int) -> DocumentLayout:
+        """The layout drawn in, by ``step`` of ``CLOSEST``, to fit fewer pages.
+
+        Blank space goes first, then what stands on the page is arranged closer, and the
+        sizes chosen are kept. Only when that is not enough do the signatures and the type
+        come down, never below what reads well and is a signature a person would make. The
+        closest is the same whatever was chosen, so
+        choosing larger sizes never costs a page that smaller ones would not need.
+        """
+        blank = min(Decimal(1), Decimal(step) / _BLANK_STEPS)
+        arranged = _BLANK_STEPS + 1
+        sizes = max(Decimal(0), Decimal(step - arranged) / (CLOSEST - arranged))
+
+        def toward(chosen: Decimal, floor: str, share: Decimal) -> Decimal:
+            least = min(chosen, Decimal(floor))
+            return (chosen - (chosen - least) * share).quantize(Decimal("0.01"))
+
         return replace(
             self,
-            section_spacing=max(Decimal(2), self.section_spacing * share),
-            signature_space=max(Decimal(4), self.signature_space * share),
+            section_spacing=toward(self.section_spacing, "2", blank),
+            signature_space=toward(self.signature_space, "4", blank),
+            signature_height=toward(self.signature_height, "13", sizes),
+            text_size=toward(self.text_size, "8.5", sizes),
+            fitted=step >= arranged,
         )
 
     @classmethod
     def from_dict(cls, stored: Mapping[str, Any] | None) -> DocumentLayout:
         """From the stored setting. What is missing or unreadable keeps its default."""
-        found: dict[str, Decimal] = {}
+        found: dict[str, Any] = {}
         for name, (least, most) in LAYOUT_LIMITS.items():
             try:
                 value = Decimal(str((stored or {})[name]))
@@ -281,6 +307,11 @@ class DocumentLayout:
     def as_dict(self) -> dict[str, str]:
         return {name: format(getattr(self, name), "f") for name in LAYOUT_LIMITS}
 
+
+_BLANK_STEPS = 4
+CLOSEST = 10
+"""How many steps a layout may be drawn in by. The first four give up blank space, the
+fifth arranges the page closer, and the rest bring the sizes down."""
 
 LAYOUT_LIMITS: dict[str, tuple[int, int]] = {
     "text_size": (8, 14),

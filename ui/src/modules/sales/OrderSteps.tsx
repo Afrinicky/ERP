@@ -12,7 +12,6 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
-import { showDocument } from "@/lib/paper";
 import type {
   PaymentChoice,
   PurchaseOrder,
@@ -20,16 +19,29 @@ import type {
   Shipment,
   StockPosition,
 } from "@/api/types";
-import { GenerateDocumentDialog } from "@/components/payment";
-import { Button, Card, StatusChip, useToast } from "@/components/primitives";
+import { GenerateDocumentDialog, openIssued } from "@/components/payment";
+import {
+  Button,
+  Card,
+  Dialog,
+  Field,
+  RowMenu,
+  StatusChip,
+  TextInput,
+  useToast,
+} from "@/components/primitives";
 import { describe } from "@/lib/errors";
 import { difference } from "@/lib/decimal";
-import { money } from "@/lib/format";
+import { date as formatDate, money } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
 import { PrepareDialog } from "@/modules/dispatch/PrepareDialog";
 import { ShipmentDialog } from "@/modules/dispatch/ShipmentDialog";
 import { DeliveryDialog } from "@/modules/dispatch/Steps";
-import { DepositDialog, IssueDialog, ReceiptDialog } from "@/modules/finance/Receivables";
+import {
+  DepositDialog,
+  ReceiptDialog,
+  openPaymentReceipt,
+} from "@/modules/finance/Receivables";
 import { InspectDialog } from "@/modules/inventory/Inspection";
 import { RaiseDialog, openPurchaseOrder } from "@/modules/purchases/PurchaseOrders";
 import { ReceiveDialog } from "@/modules/purchases/Receipts";
@@ -42,8 +54,9 @@ type Open =
   | { kind: "shipment"; shipmentId: string }
   | { kind: "deliver"; shipment: Shipment }
   | { kind: "deposit" }
-  | { kind: "invoice" }
   | { kind: "receipt" }
+  | { kind: "due" }
+  | { kind: "pro-forma" }
   | { kind: "invoice-pdf"; invoiceId: string; number: string };
 
 interface Step {
@@ -81,6 +94,16 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
     queryFn: () => api.receivables.invoices({ order_id: order.id }),
     enabled: can("receivable.view"),
   });
+  const proFormas = useQuery({
+    queryKey: ["documents", "from", "quotation", order.quotation_fk, "pro_forma"],
+    queryFn: () => api.documents.issuedFrom("quotation", order.quotation_fk, "pro_forma"),
+    enabled: can("document.view"),
+  });
+  const payments = useQuery({
+    queryKey: ["receivables", "payments", order.id],
+    queryFn: () => api.receivables.paymentsOf(order.id),
+    enabled: can("receivable.view"),
+  });
   /* Goods received into quarantine wait for inspection before they can be shipped. */
   const positions = useQuery({
     queryKey: ["inventory", "positions", "", ""],
@@ -105,23 +128,33 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
     },
     onError: (error) => toast.show("error", describe(error).message),
   });
-  const printInvoice = useMutation({
-    mutationFn: async ({ invoiceId, choice }: { invoiceId: string; choice: PaymentChoice }) => {
-      const issued = await api.documents.issue({
-        type_code: "invoice",
-        source_type: "sales_invoice",
-        source_id: invoiceId,
-        ...choice,
-      });
-      const url = await api.documents.file(issued.id);
-      await showDocument(url, issued.number);
-    },
+  const print = useMutation({
+    mutationFn: async ({
+      type,
+      source,
+      id,
+      choice,
+    }: {
+      type: "invoice" | "pro_forma";
+      source: "sales_invoice" | "quotation";
+      id: string;
+      choice: PaymentChoice;
+    }) =>
+      openIssued(
+        await api.documents.issue({
+          type_code: type,
+          source_type: source,
+          source_id: id,
+          ...choice,
+        }),
+      ),
     onSuccess: () => {
       setOpen(null);
       void client.invalidateQueries({ queryKey: ["documents"] });
     },
     onError: (error) => toast.show("error", describe(error).message),
   });
+  const told = (error: unknown) => toast.show("error", describe(error).message);
 
   const live = order.lines.filter((line) => line.state !== "cancelled");
   const wanted = (line: (typeof live)[number]) =>
@@ -171,9 +204,11 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
           { label: "Delivered", done: delivered },
         ]
       : []),
-    { label: "Invoiced", done: invoiced },
     { label: "Paid", done: settled },
   ];
+
+  /* Delivered, or a service with nothing to deliver: only the customer's money is awaited. */
+  const finished = delivered || !ships;
 
   const next: Step | null = (() => {
     if (order.state === "cancelled") return null;
@@ -210,18 +245,22 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
         run: () => setOpen({ kind: "deliver", shipment: onTheRoad }),
       };
     }
-    if ((delivered || !ships) && !invoiced && can("sales_invoice.issue")) {
-      return { label: "Raise invoice", run: () => setOpen({ kind: "invoice" }) };
-    }
-    if (invoiced && owed && can("receipt.manage")) {
-      return { label: "Record payment", run: () => setOpen({ kind: "receipt" }) };
-    }
     return null;
   })();
 
   const waybill = consignments.map((item) => item.waybill).find((link) => link !== null) ?? null;
   const customer = { id: order.customer_fk, name: order.customer_name ?? "Customer" };
   const firstBill = (invoices.data ?? [])[0];
+  const priced = (proFormas.data ?? []).filter((item) => !item.replaced_at && !item.cancelled_at);
+  const paidIn = payments.data ?? [];
+  const lastPayment = paidIn[paidIn.length - 1];
+  const canPay = order.state !== "cancelled" && !settled && can("receipt.manage");
+  const pay = () => setOpen({ kind: finished || owed ? "receipt" : "deposit" });
+  const receiptFor = (payment: { kind: "customer_receipt" | "customer_deposit"; id: string }) =>
+    void openPaymentReceipt(payment.kind, payment.id).then(
+      () => client.invalidateQueries({ queryKey: ["documents"] }),
+      told,
+    );
 
   return (
     <>
@@ -229,15 +268,24 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
         title="Progress"
         actions={
           <div className="row gap-2 wrap">
-            {sent[0] ? (
+            {priced[0] ? (
               <Button
                 tone="plain"
                 size="compact"
                 onClick={() =>
-                  void openPurchaseOrder(sent[0]!.id).catch((error: unknown) =>
-                    toast.show("error", describe(error).message),
-                  )
+                  priced.length > 1
+                    ? setOpen({ kind: "pro-forma" })
+                    : void openIssued(priced[0]!).catch(told)
                 }
+              >
+                Pro forma PDF
+              </Button>
+            ) : null}
+            {sent[0] ? (
+              <Button
+                tone="plain"
+                size="compact"
+                onClick={() => void openPurchaseOrder(sent[0]!.id).catch(told)}
               >
                 {sent[0].number}
               </Button>
@@ -246,29 +294,22 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
               <Button
                 tone="plain"
                 size="compact"
-                onClick={() =>
-                  void api.documents
-                    .file(waybill.id)
-                    .then((url) => showDocument(url, waybill.number))
-                    .catch((error: unknown) => toast.show("error", describe(error).message))
-                }
+                onClick={() => void openIssued(waybill).catch(told)}
               >
                 Waybill PDF
               </Button>
             ) : null}
-            {firstBill && can("document.issue") ? (
+            {lastPayment && can("document.issue") ? (
               <Button
-                tone="plain"
+                tone={settled ? "primary" : "plain"}
                 size="compact"
-                onClick={() =>
-                  setOpen({ kind: "invoice-pdf", invoiceId: firstBill.id, number: firstBill.number })
-                }
+                onClick={() => receiptFor(lastPayment)}
               >
-                Invoice PDF
+                Payment receipt
               </Button>
             ) : null}
-            {!invoiced && !settled && can("receipt.manage") ? (
-              <Button tone="secondary" size="compact" onClick={() => setOpen({ kind: "deposit" })}>
+            {canPay ? (
+              <Button tone={next ? "secondary" : "primary"} size="compact" onClick={pay}>
                 Record payment
               </Button>
             ) : null}
@@ -277,6 +318,31 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
                 {next.label}
               </Button>
             ) : null}
+            <RowMenu
+              label={`More for ${order.number}`}
+              items={[
+                can("document.issue") && {
+                  label: priced.length > 0 ? "New pro forma" : "Pro forma",
+                  onSelect: () => setOpen({ kind: "pro-forma" }),
+                },
+                firstBill !== undefined &&
+                  can("document.issue") && {
+                    label: "Invoice PDF",
+                    onSelect: () =>
+                      setOpen({
+                        kind: "invoice-pdf",
+                        invoiceId: firstBill.id,
+                        number: firstBill.number,
+                      }),
+                  },
+                ...(paidIn.length > 1 && can("document.issue")
+                  ? paidIn.map((payment) => ({
+                      label: `Receipt ${payment.number}`,
+                      onSelect: () => receiptFor(payment),
+                    }))
+                  : []),
+              ]}
+            />
           </div>
         }
       >
@@ -298,6 +364,25 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
             <span className="caption">
               {money(order.amount_paid, currency)} of {money(order.total_payable, currency)}
             </span>
+            {!settled && order.state !== "cancelled" && (finished || order.payment_due_on) ? (
+              <span className="caption">
+                {order.payment_due_on
+                  ? `Payment due ${formatDate(order.payment_due_on)}`
+                  : "Payment date not set"}
+                {can("receipt.manage") || can("sales_invoice.issue") ? (
+                  <>
+                    {" · "}
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => setOpen({ kind: "due" })}
+                    >
+                      Change
+                    </button>
+                  </>
+                ) : null}
+              </span>
+            ) : null}
           </div>
         </div>
       </Card>
@@ -340,18 +425,10 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
             orderId: order.id,
             amount: difference(order.balance_due, order.invoice_withholding),
           }}
+          onRecorded={(made) =>
+            can("document.issue") ? receiptFor({ kind: "customer_deposit", id: made.id }) : null
+          }
           onClose={() => setOpen(null)}
-        />
-      ) : null}
-      {open?.kind === "invoice" ? (
-        <IssueDialog
-          presetOrderId={order.id}
-          presetBasis={ships ? "delivered" : "ordered"}
-          onClose={() => setOpen(null)}
-          onIssued={() => {
-            setOpen(null);
-            toast.show("success", "Invoice issued.");
-          }}
         />
       ) : null}
       {open?.kind === "receipt" ? (
@@ -359,20 +436,113 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
           title={`Payment for ${order.number}`}
           preset={{
             customer,
-            amount: difference(order.invoice_outstanding, order.invoice_withholding),
+            orderId: order.id,
+            amount: difference(
+              owed ? order.invoice_outstanding : order.balance_due,
+              order.invoice_withholding,
+            ),
             withheld: order.invoice_withholding,
           }}
+          onRecorded={(made) =>
+            can("document.issue") ? receiptFor({ kind: "customer_receipt", id: made.id }) : null
+          }
           onClose={() => setOpen(null)}
+        />
+      ) : null}
+      {open?.kind === "due" ? (
+        <PaymentDueDialog
+          order={order}
+          unbilled={finished && !invoiced}
+          onClose={() => setOpen(null)}
+        />
+      ) : null}
+      {open?.kind === "pro-forma" ? (
+        <GenerateDocumentDialog
+          title={`Pro forma for ${order.quotation_number ?? order.number}`}
+          busy={print.isPending}
+          source={{ type: "quotation", id: order.quotation_fk, kind: "pro_forma" }}
+          onClose={() => setOpen(null)}
+          onGenerate={(choice) =>
+            print.mutate({
+              type: "pro_forma",
+              source: "quotation",
+              id: order.quotation_fk,
+              choice,
+            })
+          }
         />
       ) : null}
       {open?.kind === "invoice-pdf" ? (
         <GenerateDocumentDialog
           title={`Invoice ${open.number}`}
-          busy={printInvoice.isPending}
+          busy={print.isPending}
           onClose={() => setOpen(null)}
-          onGenerate={(choice) => printInvoice.mutate({ invoiceId: open.invoiceId, choice })}
+          onGenerate={(choice) =>
+            print.mutate({ type: "invoice", source: "sales_invoice", id: open.invoiceId, choice })
+          }
         />
       ) : null}
     </>
+  );
+}
+
+/** When the customer is to pay, as agreed with them. */
+function PaymentDueDialog({
+  order,
+  unbilled,
+  onClose,
+}: {
+  order: SalesOrder;
+  /** Delivered but not yet on the customer's account: setting the date puts it there. */
+  unbilled: boolean;
+  onClose: () => void;
+}) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const [dueOn, setDueOn] = useState(order.payment_due_on ?? "");
+  const save = useMutation({
+    mutationFn: () =>
+      unbilled
+        ? api.receivables.bill(order.id, dueOn)
+        : api.receivables.setPaymentDue(order.id, dueOn),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["sales"] });
+      void client.invalidateQueries({ queryKey: ["receivables"] });
+      onClose();
+    },
+    onError: (error) => toast.show("error", describe(error).message),
+  });
+  return (
+    <Dialog
+      title="Payment due"
+      size="sm"
+      onClose={onClose}
+      footer={
+        <>
+          <Button tone="plain" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            tone="primary"
+            busy={save.isPending}
+            disabled={!dueOn}
+            onClick={() => save.mutate()}
+          >
+            Save
+          </Button>
+        </>
+      }
+    >
+      <Field label="Date" required>
+        {(id) => (
+          <TextInput
+            id={id}
+            type="date"
+            value={dueOn}
+            onChange={(event) => setDueOn(event.target.value)}
+          />
+        )}
+      </Field>
+    </Dialog>
   );
 }

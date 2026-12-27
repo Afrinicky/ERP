@@ -13,7 +13,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DbSession
 
 from nickland.application.audit import AuditRecorder
@@ -26,7 +26,7 @@ from nickland.application.services.stock import holds_stock, ships
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
 from nickland.domain.finance import InvoiceState
 from nickland.domain.inventory import MovementType
-from nickland.domain.money import ZERO, divide, money, present
+from nickland.domain.money import ZERO, divide, money, present, rounding_allowance
 from nickland.domain.orders import (
     AcceptanceMethod,
     CostVariance,
@@ -467,11 +467,36 @@ class SalesOrderService:
             # Before an invoice, deposits are cash alone: the customer will still deduct
             # its withholding, recognised once the invoice is issued.
             withholding = min(order.withholding_expected, max(order.total_payable - paid, ZERO))
+        balance = max(order.total_payable - paid, ZERO)
+        if (
+            invoices
+            and all(
+                line.quantity_invoiced >= line.quantity_ordered - line.quantity_cancelled
+                for line in order.lines
+            )
+            and abs(balance - owed) <= rounding_allowance(len(order.lines), 2)
+        ):
+            # All of it billed: what is owed is what the bills say, not a stray pesewa.
+            balance = owed
         return Settlement(
             paid=money(paid),
-            balance=money(max(order.total_payable - paid, ZERO)),
+            balance=money(balance),
             owed=money(owed),
             withholding=money(withholding),
+        )
+
+    def payment_due(self, order: SalesOrder) -> date | None:
+        """The earliest date something the order owes falls due, else the date agreed."""
+        return (
+            self._db.scalar(
+                select(func.min(SalesInvoice.due_on)).where(
+                    SalesInvoice.sales_order_fk == order.id,
+                    SalesInvoice.state.in_(
+                        (InvoiceState.OPEN.value, InvoiceState.PART_SETTLED.value)
+                    ),
+                )
+            )
+            or order.payment_due_on
         )
 
     def stage(self, order: SalesOrder) -> str:

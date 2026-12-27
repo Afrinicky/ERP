@@ -203,11 +203,15 @@ def issued(
     actor: ActorDependency,
     records: DocumentRecordDependency,
     kind: str | None = None,
+    source_type: str | None = None,
+    source_id: uuid.UUID | None = None,
     limit: int = 50,
 ) -> list[IssuedDocumentReply]:
     return [
         IssuedDocumentReply.model_validate(item)
-        for item in records.issued(actor, kind=kind, limit=limit)
+        for item in records.issued(
+            actor, kind=kind, source_type=source_type, source_id=source_id, limit=limit
+        )
     ]
 
 
@@ -244,6 +248,14 @@ def issue(
     elif payload.source_type == "customer_receipt":
         issued = documents.issue_for_customer_receipt(
             actor, payload.source_id, type_code=payload.type_code, page=page
+        )
+    elif payload.source_type == "customer_deposit":
+        issued = documents.issue_for_deposit(
+            actor, payload.source_id, type_code=payload.type_code, page=page
+        )
+    elif payload.source_type == "expense":
+        issued = documents.issue_honour_certificate(
+            actor, expense_ids=[payload.source_id, *payload.with_ids], page=page
         )
     else:
         raise ValidationError(

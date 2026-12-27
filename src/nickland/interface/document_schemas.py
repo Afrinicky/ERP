@@ -286,6 +286,8 @@ class IssueContract(Contract):
     type_code: str = Field(min_length=1, max_length=40)
     source_type: str = Field(default="quotation", max_length=32)
     source_id: uuid.UUID
+    with_ids: list[uuid.UUID] = Field(default_factory=list, max_length=100)
+    """Further payments of the same order to list on one certificate of honour."""
     page: str | None = Field(default=None, max_length=12)
     payment_account_ids: list[uuid.UUID] | None = None
     """The payment details to print; left out, the business's defaults."""

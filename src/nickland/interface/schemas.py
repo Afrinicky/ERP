@@ -549,6 +549,30 @@ class SignatureContract(Contract):
     content_base64: str = Field(max_length=2_000_000)
 
 
+class BusinessLocationReply(Reply):
+    line_one: str | None = None
+    line_two: str | None = None
+    city: str | None = None
+    region: str | None = None
+    digital_address: str | None = None
+    country: str | None = None
+    show: bool = True
+    hidden_on: list[str] = Field(default_factory=list)
+
+
+class BusinessLocationContract(Contract):
+    line_one: str | None = Field(default=None, max_length=200)
+    line_two: str | None = Field(default=None, max_length=200)
+    city: str | None = Field(default=None, max_length=120)
+    region: str | None = Field(default=None, max_length=120)
+    digital_address: str | None = Field(default=None, max_length=32)
+    country: str | None = Field(default=None, max_length=80)
+    show: bool = True
+    """Whether it prints on documents at all."""
+    hidden_on: list[str] = Field(default_factory=list, max_length=40)
+    """The kinds of document it is left off."""
+
+
 class BusinessPreferencesReply(Reply):
     show_prepared_by: bool
     require_signature: bool

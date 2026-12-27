@@ -16,7 +16,7 @@ import html
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from nickland.documents.styles import page_stylesheet, roll_stylesheet, signature_widths
 from nickland.domain.binding import (
@@ -29,6 +29,7 @@ from nickland.domain.binding import (
     line_values,
 )
 from nickland.domain.documents import (
+    CLOSEST,
     BankAccount,
     DocumentContext,
     DocumentKind,
@@ -189,9 +190,7 @@ def _references(context: DocumentContext, options: TemplateOptions) -> str:
         rows.append(("Our reference", context.our_reference))
     if context.issuer.tax_identifier and options.prices_on(context.kind):
         rows.append(("VAT number", context.issuer.tax_identifier))
-    body = "".join(
-        f"<tr><th>{_e(label)}</th><td>{_e(value)}</td></tr>" for label, value in rows
-    )
+    body = "".join(f"<tr><th>{_e(label)}</th><td>{_e(value)}</td></tr>" for label, value in rows)
     return f'<div class="references"><table>{body}</table></div>'
 
 
@@ -452,7 +451,7 @@ def _signatures(context: DocumentContext, options: TemplateOptions, stock: PageF
         )
     blocks.append(
         _signature(
-            "Authorised by",
+            "Certified by" if context.kind is DocumentKind.HONOUR_CERTIFICATE else "Authorised by",
             authoriser,
             signer.designation if signer else None,
             signer.signature_data_uri if signer else None,
@@ -461,6 +460,8 @@ def _signatures(context: DocumentContext, options: TemplateOptions, stock: PageF
     )
     if context.kind is DocumentKind.PICK_LIST:
         blocks.append(_signature("Checked by", None, None, None, None))
+    elif context.kind is DocumentKind.HONOUR_CERTIFICATE:
+        blocks.append(_signature("Approved by", None, None, None, None))
     elif context.kind not in (
         DocumentKind.PRO_FORMA,
         DocumentKind.QUOTATION,
@@ -577,18 +578,38 @@ def _table_from_columns(
     if not shown:
         return ""
 
+    written = [
+        [_cell(context, column, {**values, **row}) for column in shown] for row in rows_values
+    ]
+    # Fitted, a column of short values is given just the width they need, so that the
+    # widest column, the description, has the rest and runs to fewer lines.
+    widest = max(range(len(shown)), key=lambda at: shown[at].width_percent)
+    snug = {
+        at
+        for at in range(len(shown))
+        if context.layout.fitted
+        and at != widest
+        and all(len(cells[at]) <= SNUG_CHARACTERS for cells in written)
+    }
+
+    def width(at: int) -> str:
+        if at in snug:
+            return "width:1%;white-space:nowrap"
+        return "" if snug and at == widest else f"width:{shown[at].width_percent}%"
+
     headings = "".join(
         f'<th class="{alignment_class(column.alignment)}" '
-        f'style="width:{column.width_percent}%">{_e(column.label)}</th>'
-        for column in shown
+        f'style="{width(at)}">{_e(column.label)}</th>'
+        for at, column in enumerate(shown)
     )
 
     body: list[str] = []
-    for row in rows_values:
+    for row_cells in written:
         cells = "".join(
-            f'<td class="{alignment_class(column.alignment)}">'
-            f"{_e(_cell(context, column, {**values, **row}))}</td>"
-            for column in shown
+            f'<td class="{alignment_class(column.alignment)}"'
+            + (' style="white-space:nowrap"' if at in snug else "")
+            + f">{_e(row_cells[at])}</td>"
+            for at, column in enumerate(shown)
         )
         body.append(f"<tr>{cells}</tr>")
 
@@ -726,6 +747,9 @@ def _element_body(context: DocumentContext, element: Element, values: dict[str, 
     return f"<p>{_e(written)}</p>"
 
 
+SNUG_CHARACTERS = 24
+"""The longest value a column drawn to its contents may hold without wrapping."""
+
 _FIXED_SECTIONS: dict[SectionKind, object] = {}
 
 
@@ -786,6 +810,12 @@ def _compose(
             pass  # Printed as part of the totals block, where a reader expects it.
         else:
             parts.append(_custom_section(context, section, values))
+
+    alone = signatures.count('<div class="signature"') == 1
+    if context.layout.fitted and alone and any(closing_right):
+        # One signature needs half the page: beneath the totals, there is room for it.
+        closing_right.append(signatures)
+        signatures = ""
 
     closing = _closing(closing_left, closing_right)
 
@@ -1079,6 +1109,44 @@ def _wrap(text: str, width: int) -> list[str]:
 # --------------------------------------------------------------------------------------
 
 
+def lay_out(
+    context: DocumentContext,
+    *,
+    page: PageFormat | None = None,
+    options: TemplateOptions | None = None,
+    definition: TemplateDefinition | None = None,
+) -> tuple[Any, str]:
+    """The document on its pages, and the markup they were drawn from.
+
+    No page more than the document needs: where the closest layout saves one, the loosest
+    that saves as much is used. Where it saves none, nothing is drawn in.
+    """
+    from weasyprint import HTML
+
+    def drawn(step: int) -> tuple[Any, str]:
+        at = replace(context, layout=context.layout.closer(step)) if step else context
+        markup = render_html(at, page=page, options=options, definition=definition)
+        return HTML(string=markup, base_url=None).render(), markup
+
+    best = drawn(0)
+    if len(best[0].pages) == 1:
+        return best
+    closest = drawn(CLOSEST)
+    fewest = len(closest[0].pages)
+    if fewest == len(best[0].pages):
+        return best
+    best = closest
+    loose, close = 0, CLOSEST
+    while close - loose > 1:
+        step = (loose + close) // 2
+        tried = drawn(step)
+        if len(tried[0].pages) <= fewest:
+            best, close = tried, step
+        else:
+            loose = step
+    return best
+
+
 def render_pdf(
     context: DocumentContext,
     *,
@@ -1092,26 +1160,7 @@ def render_pdf(
     Cairo, which cost a noticeable fraction of a second, and the interface imports
     this module on every request whether or not a PDF is wanted.
     """
-    from weasyprint import HTML
-
-    markup = render_html(context, page=page, options=options, definition=definition)
-    laid_out = HTML(string=markup, base_url=None).render()
-    if len(laid_out.pages) > 1:
-        # Blank space gives way before a further page is used, by as little as it takes.
-        # The type and the signatures keep the size the business chose.
-        for share in (Decimal("0.45"), Decimal("0.6"), Decimal("0.8")):
-            closer = render_html(
-                replace(context, layout=context.layout.closer(share)),
-                page=page,
-                options=options,
-                definition=definition,
-            )
-            tighter = HTML(string=closer, base_url=None).render()
-            if len(tighter.pages) > len(laid_out.pages) or (
-                share == Decimal("0.45") and len(tighter.pages) == len(laid_out.pages)
-            ):
-                break
-            laid_out = tighter
+    laid_out, _ = lay_out(context, page=page, options=options, definition=definition)
     content = laid_out.write_pdf()
     assert content is not None
     safe = context.number.replace("/", "-")

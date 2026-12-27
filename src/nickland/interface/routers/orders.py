@@ -58,6 +58,7 @@ def _reply(
         stage=orders.stage(order),
         ordered_on=order.ordered_on,
         required_by=order.required_by,
+        payment_due_on=orders.payment_due(order),
         currency_code=order.currency_code,
         precision=precision,
         payment_plan=order.payment_plan,

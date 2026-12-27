@@ -37,6 +37,7 @@ class DocumentKind(StrEnum):
     STOCK_TRANSFER = "stock_transfer"
     LOAN_AGREEMENT = "loan_agreement"
     EXPENSE = "expense"
+    HONOUR_CERTIFICATE = "honour_certificate"
     TREASURY_MOVEMENT = "treasury_movement"
     OTHER_DEBT = "other_debt"
     PRODUCT = "product"
@@ -66,6 +67,7 @@ DOCUMENT_KIND_LABELS: dict[DocumentKind, tuple[str, str]] = {
     DocumentKind.STOCK_TRANSFER: ("Stock transfer", "TRF"),
     DocumentKind.LOAN_AGREEMENT: ("Loan agreement", "LN"),
     DocumentKind.EXPENSE: ("Expense", "EXP"),
+    DocumentKind.HONOUR_CERTIFICATE: ("Certificate of honour", "HC"),
     DocumentKind.TREASURY_MOVEMENT: ("Treasury movement", "TRM"),
     DocumentKind.OTHER_DEBT: ("Other debt", "DBT"),
     DocumentKind.PRODUCT: ("Product SKU", "SKU"),

@@ -173,3 +173,44 @@ class TestTemplateOptions:
             {"terms": [["Validity", "30 days"], ["only one"], "not a pair"]}
         )
         assert options.terms == (("Validity", "30 days"),)
+
+
+class TestLayout:
+    def test_blank_space_is_given_up_before_any_size(self) -> None:
+        from nickland.domain.documents import CLOSEST, DocumentLayout
+
+        chosen = DocumentLayout(text_size=Decimal(12), signature_height=Decimal(30))
+        for step in range(1, 6):
+            drawn = chosen.closer(step)
+            assert (drawn.text_size, drawn.signature_height) == (Decimal(12), Decimal(30))
+        closest = chosen.closer(CLOSEST)
+        assert (closest.text_size, closest.signature_height) == (Decimal("8.5"), Decimal(13))
+        assert closest.signature_gap == chosen.signature_gap
+
+    def test_a_size_chosen_smaller_is_never_enlarged(self) -> None:
+        from nickland.domain.documents import CLOSEST, DocumentLayout
+
+        small = DocumentLayout(text_size=Decimal(8), signature_height=Decimal(10))
+        assert small.closer(CLOSEST).text_size == Decimal(8)
+        assert small.closer(CLOSEST).signature_height == Decimal(10)
+
+    def test_a_size_out_of_range_is_refused(self) -> None:
+        from nickland.domain.documents import DocumentLayout
+
+        with pytest.raises(ValidationError):
+            DocumentLayout(text_size=Decimal(40))
+
+    def test_what_is_stored_badly_keeps_the_default(self) -> None:
+        from nickland.domain.documents import DocumentLayout
+
+        read = DocumentLayout.from_dict({"text_size": "NaN", "signature_gap": "900"})
+        assert read.text_size == DocumentLayout().text_size
+        assert read.signature_gap == Decimal(60)
+
+
+class TestRoundingAllowance:
+    def test_it_covers_a_pesewa_and_not_a_real_difference(self) -> None:
+        from nickland.domain.money import rounding_allowance
+
+        assert Decimal("0.01") <= rounding_allowance(1, 2) < Decimal("0.05")
+        assert rounding_allowance(10, 2) < Decimal("0.30")

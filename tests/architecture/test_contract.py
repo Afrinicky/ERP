@@ -33,6 +33,9 @@ DOWNLOAD = re.compile(r"`\$\{BASE\}(/[^`]*)`")
 # It is a GET by construction, which is why it carries no method argument.
 TEXT_CALL = re.compile(r"requestText\(\s*([`'])([^`']+)\1")
 
+# postForText('/path', body) draws markup from what is sent: a layout not yet saved.
+TEXT_POST = re.compile(r"postForText\(\s*([`'])([^`']+)\1")
+
 # requestFile('/path') fetches a PDF and opens it from memory, and requestDownload('/path')
 # saves a file from memory, for the same reason: a link cannot carry the session and
 # business headers, and the token has no business in a URL. Both are GETs by construction.
@@ -51,6 +54,8 @@ def client_calls() -> set[tuple[str, str]]:
     for pattern in (TEXT_CALL, FILE_CALL):
         for _quote, path in pattern.findall(source):
             found.add(("GET", re.sub(r"\$\{[^}]+\}", "{}", path)))
+    for _quote, path in TEXT_POST.findall(source):
+        found.add(("POST", re.sub(r"\$\{[^}]+\}", "{}", path)))
     for path in DOWNLOAD.findall(source):
         # A URL the interface builds for the browser to open is addressed by GET.
         found.add(("GET", re.sub(r"\$\{[^}]+\}", "{}", path)))

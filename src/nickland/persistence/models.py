@@ -577,6 +577,7 @@ class BackupRecord(Base, IdentifiedMixin, BusinessScopedMixin):
 
 # Phase 2 catalogue and party models. Imported here so that importing this module
 # registers every mapped class with the metadata.
+from nickland.persistence.archive_models import DeletedDocument, DeletedRecord  # noqa: E402
 from nickland.persistence.catalogue_models import (  # noqa: E402
     AffiliateEligibility,
     AffiliateProfile,
@@ -724,6 +725,8 @@ __all__ = [
     "CustomerReceipt",
     "DashboardLayout",
     "DebtProvision",
+    "DeletedDocument",
+    "DeletedRecord",
     "DeliveryException",
     "DepositApplication",
     "DiscountLimitRow",

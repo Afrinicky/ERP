@@ -50,7 +50,9 @@ def _scaled(sheet: str, layout: DocumentLayout, page: PageFormat) -> str:
     return re.sub(r"font-size: ([\d.]+)pt", grow, sheet)
 
 
-def signature_widths(page: PageFormat, layout: DocumentLayout, blocks: int) -> tuple[Decimal, Decimal]:
+def signature_widths(
+    page: PageFormat, layout: DocumentLayout, blocks: int
+) -> tuple[Decimal, Decimal]:
     """The width of each signature block and the gap between them, in millimetres.
 
     The blocks and the gap fill the page's width. The gap gives way before a block becomes
@@ -78,6 +80,7 @@ def _page_sheet(page: PageFormat, accent: str, layout: DocumentLayout) -> str:
     geometry = page.geometry
     space = layout.section_spacing
     row = max(Decimal("1.2"), min(Decimal("2.4"), space / 3)).quantize(Decimal("0.01"))
+    head, line = (Decimal("1.4"), Decimal(6)) if layout.fitted else (Decimal(2), Decimal("7.5"))
     return f"""
 @page {{
   size: {geometry.css_size};
@@ -228,7 +231,7 @@ body {{ margin: 0; }}
 .items tfoot {{ display: table-row-group; }}
 
 .items th {{
-  padding: 2mm 2mm;
+  padding: {head}mm 2mm;
   font-size: 7.5pt;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -389,7 +392,7 @@ body {{ margin: 0; }}
 
 /* A long name or designation takes a second line rather than losing its end. */
 .signature__lines td {{
-  height: 7.5mm;
+  height: {line}mm;
   padding: 1mm 0 0.8mm;
   border-bottom: 0.5pt solid {RULE_STRONG};
   vertical-align: bottom;
@@ -400,6 +403,9 @@ body {{ margin: 0; }}
 .signature__name td {{ font-weight: 600; }}
 
 .signature__signature td {{ height: {layout.signature_height + 2}mm; }}
+
+/* Beneath the totals, a lone block takes the width of its column. */
+.closing__right .signature {{ width: 100% !important; margin-right: 0 !important; }}
 
 /* A narrow block has no room for the labels beside the values: they go above. */
 .signatures--narrow .signature__lines,

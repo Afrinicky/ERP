@@ -37,6 +37,7 @@ from nickland.interface.finance_schemas import (
     AgeingRowReply,
     AllocationContract,
     ApplyDepositContract,
+    BillOrderContract,
     CreditContract,
     CreditNoteReply,
     DepositContract,
@@ -47,7 +48,9 @@ from nickland.interface.finance_schemas import (
     InvoiceReply,
     NoteContract,
     NoteReply,
+    OrderPaymentReply,
     PartyStatementReply,
+    PaymentDueContract,
     ProvisionContract,
     ReasonContract,
     ReceiptContract,
@@ -85,6 +88,51 @@ def invoiceable(
         )
         for row in receivables.invoiceable(actor, order_id)
     ]
+
+
+@router.get(
+    "/orders/{order_id}/payments",
+    response_model=list[OrderPaymentReply],
+    summary="What has been paid towards an order",
+)
+def order_payments(
+    order_id: uuid.UUID, actor: ActorDependency, receivables: ReceivablesDependency
+) -> list[OrderPaymentReply]:
+    return [
+        OrderPaymentReply(kind=kind, id=item, number=number, received_on=on, amount=amount)
+        for kind, item, number, on, amount in receivables.payments_of(actor, order_id)
+    ]
+
+
+@router.post(
+    "/orders/{order_id}/bill",
+    status_code=204,
+    summary="Book what an order owes for what the customer has received",
+)
+def bill_order(
+    order_id: uuid.UUID,
+    body: BillOrderContract,
+    actor: ActorDependency,
+    receivables: ReceivablesDependency,
+) -> None:
+    """For work that no waybill delivers, and orders delivered before this was automatic."""
+    actor.require_any("sales_invoice.issue", "receipt.manage", "proof_of_delivery.capture")
+    receivables.bill_received(actor, order_id, due_on=body.due_on)
+
+
+@router.put(
+    "/orders/{order_id}/payment-due", status_code=204, summary="Change when an order is to be paid"
+)
+def set_payment_due(
+    order_id: uuid.UUID,
+    body: PaymentDueContract,
+    actor: ActorDependency,
+    receivables: ReceivablesDependency,
+    documents: DocumentDependency,
+) -> None:
+    order = receivables.set_payment_due(actor, order_id, body.due_on)
+    for item in receivables.invoices_of(order.id):
+        documents.reprint_after_edit(actor, "sales_invoice", item.id)
 
 
 @router.post("/invoices", response_model=InvoiceReply, status_code=201, summary="Issue an invoice")
@@ -264,6 +312,7 @@ def receive(
             ),
             notes=body.notes,
             withheld=body.withheld,
+            sales_order_id=body.sales_order_id,
         ),
     )
     return receipt(Names(db), made)

@@ -333,6 +333,7 @@ export function DeliveryDialog({
   const [failed, setFailed] = useState(false);
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
+  const [dueOn, setDueOn] = useState("");
   const [drawn, setDrawn] = useState(false);
   const pad = useRef<SignaturePadHandle | null>(null);
   /* The customer often signs the paper waybill and sends a photo of it back. */
@@ -375,6 +376,7 @@ export function DeliveryDialog({
         outcomes,
         recipient_name: failed ? null : name,
         recipient_role: failed ? null : role || null,
+        payment_due_on: failed ? null : dueOn || null,
         ...(failed
           ? { evidence_kind: "signature", evidence_base64: null, media_type: null }
           : proof === "copy" && copy
@@ -518,6 +520,16 @@ export function DeliveryDialog({
                   value={role}
                   onChange={(event) => setRole(event.target.value)}
                   placeholder="Stores supervisor"
+                />
+              )}
+            </Field>
+            <Field label="Payment due" optional>
+              {(id) => (
+                <TextInput
+                  id={id}
+                  type="date"
+                  value={dueOn}
+                  onChange={(event) => setDueOn(event.target.value)}
                 />
               )}
             </Field>

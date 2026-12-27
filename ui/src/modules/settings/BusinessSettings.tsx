@@ -4,11 +4,12 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
-import type { Branch, Business, BusinessPreferences } from '@/api/types';
+import type { Branch, Business, BusinessLocation, BusinessPreferences } from '@/api/types';
 import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Dialog,
   EmptyState,
   Field,
@@ -192,6 +193,8 @@ export function BusinessSettings() {
         </div>
       </Card>
 
+      <LocationCard editable={editable} />
+
       <Card title="Currency and reporting">
         <div className="form-grid">
           <Field
@@ -273,6 +276,108 @@ export function BusinessSettings() {
 
       {editable && canAdd ? <DeleteBusiness name={current.trading_name || current.name} /> : null}
     </div>
+  );
+}
+
+const PLACE = [
+  ['line_one', 'Address', 200],
+  ['line_two', 'Address, second line', 200],
+  ['city', 'Town or city', 120],
+  ['region', 'Region', 120],
+  ['digital_address', 'Digital address', 32],
+  ['country', 'Country', 80],
+] as const;
+
+/** Where the business is, and which of its documents print it. */
+function LocationCard({ editable }: { editable: boolean }) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const saved = useQuery({ queryKey: ['business', 'location'], queryFn: api.business.location });
+  const types = useQuery({
+    queryKey: ['documents', 'types', 'all'],
+    queryFn: () => api.documents.types(true),
+  });
+  const [changes, setChanges] = useState<Partial<BusinessLocation>>({});
+  const save = useMutation({
+    mutationFn: () => api.business.setLocation({ ...saved.data!, ...changes }),
+    onSuccess: (next) => {
+      client.setQueryData(['business', 'location'], next);
+      setChanges({});
+      toast.show('success', 'Saved.');
+    },
+    onError: (error) => toast.show('error', describe(error).message),
+  });
+  if (!saved.data) {
+    return (
+      <Card title="Location">
+        <Skeleton rows={3} />
+      </Card>
+    );
+  }
+  const place = { ...saved.data, ...changes };
+  const kinds = [...new Map((types.data ?? []).map((type) => [type.kind, type.name]))];
+  const set = (patch: Partial<BusinessLocation>) => setChanges((all) => ({ ...all, ...patch }));
+
+  return (
+    <Card
+      title="Location"
+      actions={
+        editable ? (
+          <Button
+            tone="secondary"
+            size="compact"
+            disabled={Object.keys(changes).length === 0}
+            busy={save.isPending}
+            onClick={() => save.mutate()}
+          >
+            Save location
+          </Button>
+        ) : undefined
+      }
+    >
+      <div className="stack gap-5">
+        <div className="form-grid">
+          {PLACE.map(([name, label, longest]) => (
+            <Field key={name} label={label} optional>
+              {(id) => (
+                <TextInput
+                  id={id}
+                  maxLength={longest}
+                  value={place[name] ?? ''}
+                  disabled={!editable}
+                  onChange={(event) => set({ [name]: event.target.value })}
+                />
+              )}
+            </Field>
+          ))}
+        </div>
+        <Switch
+          label="Show on documents"
+          checked={place.show}
+          disabled={!editable}
+          onChange={(show) => set({ show })}
+        />
+        {place.show && kinds.length > 0 ? (
+          <div className="choice-grid" role="group" aria-label="Documents that show the location">
+            {kinds.map(([kind, name]) => (
+              <Checkbox
+                key={kind}
+                label={name}
+                checked={!place.hidden_on.includes(kind)}
+                disabled={!editable}
+                onChange={(shown) =>
+                  set({
+                    hidden_on: shown
+                      ? place.hidden_on.filter((item) => item !== kind)
+                      : [...place.hidden_on, kind],
+                  })
+                }
+              />
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </Card>
   );
 }
 

@@ -40,6 +40,7 @@ from nickland.application.services.inventory_reports import InventoryReportServi
 from nickland.application.services.journals import JournalService
 from nickland.application.services.ledger_reports import LedgerReportService
 from nickland.application.services.loans import LoanService
+from nickland.application.services.order_file import OrderFileService
 from nickland.application.services.orders import SalesOrderService
 from nickland.application.services.organisation import OrganisationService
 from nickland.application.services.parties import PartyService
@@ -418,6 +419,10 @@ def get_analytics(session: SessionDependency, runtime: RuntimeDependency) -> Ana
     return AnalyticsService(session, clock=runtime.clock)
 
 
+def get_order_files(session: SessionDependency, runtime: RuntimeDependency) -> OrderFileService:
+    return OrderFileService(session, clock=runtime.clock)
+
+
 def get_profitability(session: SessionDependency) -> ProfitabilityService:
     return ProfitabilityService(session)
 
@@ -441,6 +446,7 @@ LoanDependency = Annotated[LoanService, Depends(get_loans)]
 BudgetDependency = Annotated[BudgetService, Depends(get_budgets)]
 ForecastDependency = Annotated[ForecastService, Depends(get_forecasts)]
 AnalyticsDependency = Annotated[AnalyticsService, Depends(get_analytics)]
+OrderFileDependency = Annotated[OrderFileService, Depends(get_order_files)]
 ProfitabilityDependency = Annotated[ProfitabilityService, Depends(get_profitability)]
 DebtDependency = Annotated[DebtService, Depends(get_debts)]
 ReconciliationDependency = Annotated[ReconciliationService, Depends(get_reconciliation)]

@@ -59,7 +59,7 @@ class TestSeeding:
         self, records: DocumentRecordService, admin: Actor
     ) -> None:
         types = records.types(admin)
-        assert len(types) == len(SEEDED_TYPES) == 13
+        assert len(types) == len(SEEDED_TYPES) == 14
         assert {item.code for item in types} == {item.code for item in SEEDED_TYPES}
 
     def test_each_type_has_one_published_template(
@@ -819,7 +819,82 @@ class TestTheSignatureBlocks:
             if page > 1 and top < body.margin_top + 20:
                 height = max(bottom for _, _, bottom in placed) - top
                 above = float(context.layout.signature_space) * 96 / 25.4
-                assert ends[page - 1] + above + height > limit, f"{count} lines: moved with room left"
+                assert ends[page - 1] + above + height > limit, (
+                    f"{count} lines: moved with room left"
+                )
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            DocumentKind.QUOTATION,
+            DocumentKind.PRO_FORMA,
+            DocumentKind.INVOICE,
+            DocumentKind.WAYBILL,
+            DocumentKind.PURCHASE_ORDER,
+        ],
+    )
+    def test_larger_sizes_never_push_the_authorisation_off_the_page(
+        self, records: DocumentRecordService, admin: Actor, kind: DocumentKind
+    ) -> None:
+        """Whatever the business chose, a document that fits a page is drawn on one."""
+        from nickland.documents.render import lay_out
+        from nickland.domain.documents import LAYOUT_LIMITS, DocumentLayout
+
+        context = records.sample_context(admin.business_id, kind)
+        context.lines = [context.lines[index % len(context.lines)] for index in range(10)]
+        largest = DocumentLayout(
+            **{name: Decimal(most) for name, (_, most) in LAYOUT_LIMITS.items()}
+        )
+        for layout in (DocumentLayout(), largest):
+            context.layout = layout
+            document, _ = lay_out(context)
+            placed: list[tuple[int, float, float]] = []
+            _boxes(document.pages[0]._page_box, 1, placed, {})
+            assert len(document.pages) == 1
+            assert placed
+
+    def test_signatures_stand_apart_by_the_space_chosen(
+        self, records: DocumentRecordService, admin: Actor
+    ) -> None:
+        """A long name wraps in its own block rather than running under the next one."""
+        from nickland.documents.render import lay_out
+        from nickland.domain.documents import DocumentLayout, Signatory
+
+        context = records.sample_context(admin.business_id, DocumentKind.WAYBILL)
+        context.lines = context.lines[:2]
+        context.signatory = Signatory(
+            "Nicholas Kwabena Osei Nickland-Agyemang", "Managing Director"
+        )
+        for gap in ("5", "16", "40"):
+            context.layout = DocumentLayout(signature_gap=Decimal(gap))
+            document, _ = lay_out(context)
+            spans: list[tuple[float, float]] = []
+            _spans(document.pages[0]._page_box, spans)
+            (_, first_ends), (second_starts, _) = sorted(spans)
+            assert second_starts - first_ends >= float(gap) * 96 / 25.4 - 1
+
+
+def _spans(box, found: list[tuple[float, float]]) -> None:  # type: ignore[no-untyped-def]
+    """How far each signature block reaches across the page, its text included."""
+    element = getattr(box, "element", None)
+    if (
+        element is not None
+        and box.element_tag == "div"
+        and "signature" in (element.get("class") or "").split()
+    ):
+        reach: list[float] = []
+        _reach(box, reach)
+        found.append((box.position_x, max(reach)))
+        return
+    for child in getattr(box, "children", None) or []:
+        _spans(child, found)
+
+
+def _reach(box, found: list[float]) -> None:  # type: ignore[no-untyped-def]
+    if hasattr(box, "text"):
+        found.append(box.position_x + box.width)
+    for child in getattr(box, "children", None) or []:
+        _reach(child, found)
 
 
 def _boxes(box, page: int, placed: list[tuple[int, float, float]], ends: dict[int, float]) -> None:  # type: ignore[no-untyped-def]

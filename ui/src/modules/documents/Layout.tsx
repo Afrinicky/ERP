@@ -215,12 +215,17 @@ function Sheet({ markup }: { markup: string }) {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const height = Math.round(SHEET * 1.4143);
+  /* A sheet at least; on screen a second page follows on beneath the first. */
+  const [height, setHeight] = useState(Math.round(SHEET * 1.4143));
   return (
     <div ref={holder} className="document-sheet" style={{ height: height * scale }}>
       <iframe
         title="Document preview"
         srcDoc={markup}
+        onLoad={(event) => {
+          const page = event.currentTarget.contentDocument?.documentElement;
+          if (page) setHeight(Math.max(Math.round(SHEET * 1.4143), page.scrollHeight));
+        }}
         style={{ width: SHEET, height, transform: `scale(${scale})` }}
       />
     </div>

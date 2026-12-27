@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/api/client';
-import type { Backup, HealthState } from '@/api/types';
+import type { Backup, Deletion, HealthState, RegisteredDocument } from '@/api/types';
 import {
   Alert,
   Button,
@@ -17,13 +17,17 @@ import {
   Select,
   Skeleton,
   StatusChip,
+  Tabs,
   TextInput,
   type Tone,
   useToast,
 } from '@/components/primitives';
+import { useCanPurge } from '@/components/purge';
 import { describe } from '@/lib/errors';
 import { bytes, dateTime, humanise, relative } from '@/lib/format';
+import { showDocument } from '@/lib/paper';
 import { useSession } from '@/lib/session';
+import { useView } from '@/lib/view';
 
 const TONE: Record<HealthState, Tone> = {
   ok: 'ok',
@@ -276,8 +280,334 @@ export function SystemHealth() {
   );
 }
 
+type Trail = 'documents' | 'deleted' | 'activity';
+
+const TRAILS = [
+  { id: 'documents', label: 'Documents' },
+  { id: 'deleted', label: 'Deleted' },
+  { id: 'activity', label: 'Activity' },
+] as const satisfies readonly { id: Trail; label: string }[];
+
 export function AuditTrail() {
   const { can } = useSession();
+  const [view, setView] = useView<Trail>(['documents', 'deleted', 'activity'], 'documents');
+  if (!can('audit.view')) return <EmptyState title="The audit trail is restricted" />;
+  return (
+    <div className="settings__panel">
+      <SectionHeader title="Audit trail" />
+      <Tabs items={[...TRAILS]} active={view} onChange={setView} />
+      {view === 'documents' ? <DocumentRegister /> : null}
+      {view === 'deleted' ? <Deletions /> : null}
+      {view === 'activity' ? <Activity /> : null}
+    </div>
+  );
+}
+
+function Pages({
+  offset,
+  limit,
+  total,
+  onMove,
+}: {
+  offset: number;
+  limit: number;
+  total: number;
+  onMove: (offset: number) => void;
+}) {
+  if (total <= limit) return null;
+  return (
+    <>
+      <Button
+        tone="plain"
+        size="compact"
+        disabled={offset === 0}
+        onClick={() => onMove(Math.max(0, offset - limit))}
+      >
+        Previous
+      </Button>
+      <Button
+        tone="plain"
+        size="compact"
+        disabled={offset + limit >= total}
+        onClick={() => onMove(offset + limit)}
+      >
+        Next
+      </Button>
+    </>
+  );
+}
+
+/** Undoes a permanent deletion, once confirmed. */
+function useReinstate() {
+  const client = useQueryClient();
+  const toast = useToast();
+  const allowed = useCanPurge();
+  const [asked, setAsked] = useState<{ id: string; label: string } | null>(null);
+  const run = useMutation({
+    mutationFn: (id: string) => api.platform.reinstate(id),
+    onSuccess: ({ reinstated }) => {
+      setAsked(null);
+      toast.show('success', `${reinstated.join(', ')} reinstated.`);
+      void client.invalidateQueries();
+    },
+    onError: (error) => {
+      setAsked(null);
+      toast.show('error', describe(error).message);
+    },
+  });
+  const dialog = asked ? (
+    <ConfirmDialog
+      title="Reinstate"
+      record={asked.label}
+      consequence="It comes back with everything deleted with it."
+      confirmLabel="Reinstate"
+      busy={run.isPending}
+      onConfirm={() => run.mutate(asked.id)}
+      onClose={() => setAsked(null)}
+    />
+  ) : null;
+  return { allowed, ask: (id: string, label: string) => setAsked({ id, label }), dialog };
+}
+
+const STATUS: Record<RegisteredDocument['status'], { label: string; tone: Tone }> = {
+  current: { label: 'Current', tone: 'ok' },
+  replaced: { label: 'Replaced', tone: 'neutral' },
+  cancelled: { label: 'Cancelled', tone: 'warning' },
+  deleted: { label: 'Deleted', tone: 'error' },
+};
+
+/** Every document ever generated, whatever has become of its record since. */
+function DocumentRegister() {
+  const toast = useToast();
+  const reinstate = useReinstate();
+  const [search, setSearch] = useState('');
+  const [kind, setKind] = useState('');
+  const [offset, setOffset] = useState(0);
+  const limit = 50;
+  const types = useQuery({
+    queryKey: ['documents', 'types', 'all'],
+    queryFn: () => api.documents.types(true),
+  });
+  const register = useQuery({
+    queryKey: ['audit', 'documents', search, kind, offset],
+    queryFn: () =>
+      api.platform.documentRegister({
+        search: search || undefined,
+        kind: kind || undefined,
+        offset,
+        limit,
+      }),
+    placeholderData: (before) => before,
+  });
+  const named = new Map((types.data ?? []).map((type) => [type.kind, type.name]));
+  /* The till prints receipts too; one for a customer's payment is named as it is headed. */
+  const nameOf = (item: RegisteredDocument) =>
+    item.source_type === 'customer_receipt' || item.source_type === 'customer_deposit'
+      ? 'Payment receipt'
+      : (named.get(item.kind) ?? humanise(item.kind));
+  const total = register.data?.total ?? 0;
+  const open = async (item: RegisteredDocument) =>
+    showDocument(
+      item.status === 'deleted'
+        ? await api.platform.deletedDocument(item.id)
+        : await api.documents.file(item.id),
+      item.number,
+    );
+
+  return (
+    <>
+      <Card>
+        <div className="form-grid">
+          <Field label="Find" optional>
+            {(id) => (
+              <TextInput
+                id={id}
+                type="search"
+                value={search}
+                placeholder="Number or name"
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setOffset(0);
+                }}
+              />
+            )}
+          </Field>
+          <Field label="Document" optional>
+            {(id) => (
+              <Select
+                id={id}
+                value={kind}
+                onChange={(event) => {
+                  setKind(event.target.value);
+                  setOffset(0);
+                }}
+              >
+                <option value="">All</option>
+                {[...named].map(([value, name]) => (
+                  <option key={value} value={value}>
+                    {name}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+        </div>
+      </Card>
+      <Card
+        title={`${total} ${total === 1 ? 'document' : 'documents'}`}
+        flush
+        actions={<Pages offset={offset} limit={limit} total={total} onMove={setOffset} />}
+      >
+        {register.isPending ? (
+          <div style={{ padding: 'var(--space-5)' }}>
+            <Skeleton rows={8} height={16} />
+          </div>
+        ) : total === 0 ? (
+          <EmptyState title="No documents." />
+        ) : (
+          <div className="table-frame">
+            <table className="table table--compact">
+              <thead>
+                <tr>
+                  <th>Document</th>
+                  <th>For</th>
+                  <th>Generated</th>
+                  <th>By</th>
+                  <th>Status</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {(register.data?.items ?? []).map((item) => (
+                  <tr key={item.id}>
+                    <td>
+                      {item.number}
+                      <div className="cell-note">
+                        {nameOf(item)}
+                        {item.copy_number > 1 ? ` · copy ${item.copy_number}` : ''}
+                      </div>
+                    </td>
+                    <td>{item.party ?? '—'}</td>
+                    <td className="muted">{dateTime(item.issued_at)}</td>
+                    <td>{item.issued_by ?? '—'}</td>
+                    <td>
+                      <StatusChip tone={STATUS[item.status].tone}>
+                        {STATUS[item.status].label}
+                      </StatusChip>
+                    </td>
+                    <td className="table__actions">
+                      <Button
+                        tone="plain"
+                        size="compact"
+                        onClick={() =>
+                          void open(item).catch((error: unknown) =>
+                            toast.show('error', describe(error).message),
+                          )
+                        }
+                      >
+                        Open
+                      </Button>
+                      {item.record_id && reinstate.allowed ? (
+                        <Button
+                          tone="plain"
+                          size="compact"
+                          onClick={() => reinstate.ask(item.record_id!, item.number)}
+                        >
+                          Reinstate
+                        </Button>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      {reinstate.dialog}
+    </>
+  );
+}
+
+const withIt = (item: Deletion) =>
+  item.items.filter((name) => name !== `${item.noun} ${item.reference}`).join(', ');
+
+/** Records deleted permanently, each with what went with it. */
+function Deletions() {
+  const reinstate = useReinstate();
+  const [offset, setOffset] = useState(0);
+  const limit = 50;
+  const deletions = useQuery({
+    queryKey: ['audit', 'deleted', offset],
+    queryFn: () => api.platform.deletions({ offset, limit }),
+  });
+  const total = deletions.data?.total ?? 0;
+  return (
+    <>
+      <Card
+        title="Deleted records"
+        flush
+        actions={<Pages offset={offset} limit={limit} total={total} onMove={setOffset} />}
+      >
+        {deletions.isPending ? (
+          <div style={{ padding: 'var(--space-5)' }}>
+            <Skeleton rows={6} height={16} />
+          </div>
+        ) : total === 0 ? (
+          <EmptyState title="Nothing has been deleted." />
+        ) : (
+          <div className="table-frame">
+            <table className="table table--compact">
+              <thead>
+                <tr>
+                  <th style={{ width: '24%' }}>Record</th>
+                  <th>With it</th>
+                  <th style={{ width: '20%' }}>Deleted</th>
+                  <th style={{ width: '16%' }} />
+                </tr>
+              </thead>
+              <tbody>
+                {(deletions.data?.items ?? []).map((item) => (
+                  <tr key={item.id}>
+                    <td>
+                      {item.reference}
+                      <div className="cell-note">{item.noun}</div>
+                    </td>
+                    <td className="table__cell--wrap caption">
+                      {withIt(item) || '—'}
+                      {item.more > 0 ? ` and ${item.more} more` : ''}
+                    </td>
+                    <td className="muted">
+                      {dateTime(item.deleted_at)}
+                      <div className="cell-note">{item.deleted_by}</div>
+                    </td>
+                    <td className="table__actions">
+                      {item.reinstated_at ? (
+                        <StatusChip tone="ok">Reinstated</StatusChip>
+                      ) : reinstate.allowed ? (
+                        <Button
+                          tone="secondary"
+                          size="compact"
+                          onClick={() => reinstate.ask(item.id, `${item.noun} ${item.reference}`)}
+                        >
+                          Reinstate
+                        </Button>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      {reinstate.dialog}
+    </>
+  );
+}
+
+/** What was done, by whom and when. */
+function Activity() {
   const [action, setAction] = useState('');
   const [entityType, setEntityType] = useState('');
   const [offset, setOffset] = useState(0);
@@ -292,26 +622,13 @@ export function AuditTrail() {
         offset,
         limit,
       }),
-    enabled: can('audit.view'),
   });
-
-  if (!can('audit.view')) {
-    return (
-      <EmptyState
-        title="The audit trail is restricted"
-      />
-    );
-  }
 
   const total = audit.data?.total ?? 0;
   const shown = audit.data?.items.length ?? 0;
 
   return (
-    <div className="settings__panel">
-      <SectionHeader
-        title="Audit trail"
-      />
-
+    <>
       <Card>
         <div className="form-grid">
           <Field label="Action" optional hint="Filter by the recorded action.">
@@ -434,6 +751,6 @@ export function AuditTrail() {
           />
         )}
       </Card>
-    </div>
+    </>
   );
 }

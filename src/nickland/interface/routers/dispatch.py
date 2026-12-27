@@ -24,6 +24,7 @@ from nickland.interface.dependencies import (
     DispatchDependency,
     DocumentDependency,
     InventoryReportDependency,
+    ReceivablesDependency,
 )
 from nickland.interface.dispatch_schemas import (
     CancelShipmentContract,
@@ -289,6 +290,7 @@ def deliver(
     actor: ActorDependency,
     dispatch: DispatchDependency,
     documents: DocumentDependency,
+    receivables: ReceivablesDependency,
     reports: InventoryReportDependency,
 ) -> ShipmentReply:
     evidence: bytes | None = None
@@ -329,6 +331,9 @@ def deliver(
             media_type=payload.media_type,
         ),
     )
+    if any(line.quantity_delivered > 0 for line in shipment.lines):
+        # Delivered, so owed: the order now waits for the customer's payment.
+        receivables.bill_received(actor, shipment.sales_order_fk, due_on=payload.payment_due_on)
     return _reply(reports, shipment)
 
 
@@ -355,6 +360,7 @@ def customer_return(
     payload: CustomerReturnContract,
     actor: ActorDependency,
     dispatch: DispatchDependency,
+    receivables: ReceivablesDependency,
     reports: InventoryReportDependency,
 ) -> ShipmentReply:
     shipment = dispatch.customer_return(
@@ -366,6 +372,8 @@ def customer_return(
         replacement_owed=payload.replacement_owed,
         serials=payload.serials,
     )
+    if not payload.replacement_owed:
+        receivables.credit_returned(actor, shipment.sales_order_fk, reason=payload.reason)
     return _reply(reports, shipment)
 
 

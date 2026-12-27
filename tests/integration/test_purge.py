@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from nickland.application.context import Actor
+from nickland.application.services.archive import ReinstateService
 from nickland.application.services.attachments import AttachmentService
 from nickland.application.services.dispatch import DeliveryDraft, DispatchService, OutcomeDraft
 from nickland.application.services.integrity import IntegrityService
@@ -28,6 +29,7 @@ from nickland.application.services.receivables import (
     ReceivablesService,
 )
 from nickland.domain.errors import ConflictError, PermissionDeniedError
+from nickland.persistence.archive_models import DeletedRecord
 from nickland.persistence.catalogue_models import Party, Product
 from nickland.persistence.dispatch_models import Shipment
 from nickland.persistence.finance_models import CustomerReceipt, SalesInvoice
@@ -92,6 +94,19 @@ def purge(db: Session, clock: FixedClock, admin: Actor, kind: str, record_id: uu
     plan = service.plan(admin, kind, record_id)
     service.purge(admin, kind, record_id, confirmation=plan.sentence)
     db.flush()
+
+
+def reinstate(db: Session, clock: FixedClock, admin: Actor) -> None:
+    """Undo the latest deletion still standing."""
+    record = db.scalars(
+        select(DeletedRecord)
+        .where(DeletedRecord.reinstated_at.is_(None))
+        .order_by(DeletedRecord.deleted_at.desc(), DeletedRecord.id.desc())
+    ).first()
+    assert record is not None
+    ReinstateService(db, clock=clock).reinstate(admin, record.id)
+    db.flush()
+    db.expire_all()
 
 
 def count(db: Session, model: type, **where: object) -> int:
@@ -352,7 +367,7 @@ class TestReviewedEdges:
         db.flush()
         assert db.get(SalesOrder, order_id) is None
 
-    def test_the_stored_file_of_an_attachment_goes_too(
+    def test_the_stored_file_of_an_attachment_is_kept_to_reinstate_it(
         self,
         db: Session,
         clock: FixedClock,
@@ -373,4 +388,6 @@ class TestReviewedEdges:
         assert path.exists()
         purge(db, clock, admin, "sales-order", order_id)
         assert count(db, Attachment, id=kept_id) == 0
-        assert not path.exists()
+        assert path.exists()
+        reinstate(db, clock, admin)
+        assert store.read(admin, kept_id).content.startswith(b"%PDF-1.4 purchase order")

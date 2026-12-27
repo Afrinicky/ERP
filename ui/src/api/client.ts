@@ -7,6 +7,13 @@
 
 import { saveFile } from '@/lib/paper';
 import type {
+  BusinessLocation,
+  Deletion,
+  OrderCostInput,
+  OrderFile,
+  OrderFileSummary,
+  OrderPayment,
+  RegisteredDocument,
   Acceptance,
   InvoiceAmendment,
   SalesOrderAmendment,
@@ -485,6 +492,9 @@ export function setBusinessGoneHandler(handler: (() => void) | null): void {
   onBusinessGone = handler;
 }
 
+/** Markup drawn from what is sent, such as a document with a layout not yet saved. */
+const postForText = (path: string, body: unknown) => requestText(path, undefined, body);
+
 /**
  * Fetch markup rather than JSON, for the designer's preview.
  *
@@ -713,6 +723,9 @@ export const api = {
     get: () => request<Business>('GET', '/business'),
     amend: (changes: Partial<Business>) => request<Business>('PATCH', '/business', changes),
     preferences: () => request<BusinessPreferences>('GET', '/business/preferences'),
+    location: () => request<BusinessLocation>('GET', '/business/location'),
+    setLocation: (location: BusinessLocation) =>
+      request<BusinessLocation>('PUT', '/business/location', location),
     setPreferences: (changes: Partial<BusinessPreferences>) =>
       request<BusinessPreferences>('PUT', '/business/preferences', changes),
     paymentAccounts: (includeInactive = false) =>
@@ -1093,6 +1106,23 @@ export const api = {
       request<CashFlow>('GET', '/reports/ledger/cash-flow', undefined, { start, end }),
   },
 
+  orderFiles: {
+    list: (params: {
+      search?: string;
+      start?: string;
+      end?: string;
+      offset?: number;
+      limit?: number;
+    }) =>
+      request<{ items: OrderFileSummary[]; total: number }>(
+        'GET',
+        '/order-files',
+        undefined,
+        params,
+      ),
+    read: (orderId: string) => request<OrderFile>('GET', `/order-files/${orderId}`),
+  },
+
   documents: {
     formats: () => request<PageFormatInfo[]>('GET', '/documents/formats'),
     types: (includeInactive = false) =>
@@ -1110,7 +1140,7 @@ export const api = {
     setLayout: (layout: DocumentLayout) =>
       request<DocumentLayout>('PUT', '/documents/layout', layout),
     previewLayout: (typeId: string, layout: DocumentLayout) =>
-      requestText(`/documents/types/${typeId}/preview/layout`, undefined, layout),
+      postForText(`/documents/types/${typeId}/preview/layout`, layout),
     previewThermal: (typeId: string, width = 42) =>
       request<ThermalPreview>('GET', `/documents/types/${typeId}/preview/thermal`, undefined, {
         width,
@@ -1121,10 +1151,19 @@ export const api = {
         source_type?: string;
         source_id: string;
         page?: string | null;
+        with_ids?: string[];
       } & PaymentChoice,
     ) => request<IssuedDocument>('POST', '/documents/issue', payload),
     issued: (kind?: string, limit = 50) =>
       request<IssuedDocument[]>('GET', '/documents/issued', undefined, { kind, limit }),
+    /** What has been issued from one record: its pro formas, say. */
+    issuedFrom: (source_type: string, source_id: string, kind?: string) =>
+      request<IssuedDocument[]>('GET', '/documents/issued', undefined, {
+        kind,
+        source_type,
+        source_id,
+        limit: 50,
+      }),
     file: (documentId: string) => requestFile(`/documents/issued/${documentId}/file`),
     acknowledgements: (documentId: string) =>
       request<Acknowledgement[]>('GET', `/documents/issued/${documentId}/acknowledgements`),
@@ -1264,7 +1303,15 @@ export const api = {
       allocations?: { invoice_id: string; amount: string }[] | null;
       notes?: string | null;
       withheld?: string | null;
+      sales_order_id?: string | null;
     }) => request<CustomerReceipt>('POST', '/receivables/receipts', payload),
+    /** Put what an order delivered on the customer's account. */
+    bill: (orderId: string, due_on: string | null) =>
+      request<void>('POST', `/receivables/orders/${orderId}/bill`, { due_on }),
+    paymentsOf: (orderId: string) =>
+      request<OrderPayment[]>('GET', `/receivables/orders/${orderId}/payments`),
+    setPaymentDue: (orderId: string, due_on: string) =>
+      request<void>('PUT', `/receivables/orders/${orderId}/payment-due`, { due_on }),
     receipts: (customer_id?: string) =>
       request<CustomerReceipt[]>('GET', '/receivables/receipts', undefined, { customer_id }),
     allocate: (receiptId: string, invoice_id: string, amount: string) =>
@@ -1318,6 +1365,10 @@ export const api = {
 
   expenses: {
     list: (state?: string) => request<ExpenseRecord[]>('GET', '/expenses', undefined, { state }),
+    ofOrder: (sales_order_id: string) =>
+      request<ExpenseRecord[]>('GET', '/expenses', undefined, { sales_order_id }),
+    recordForOrder: (orderId: string, costs: OrderCostInput[]) =>
+      request<ExpenseRecord[]>('POST', `/expenses/orders/${orderId}`, { costs }),
     record: (payload: ExpenseInput) => request<ExpenseRecord>('POST', '/expenses', payload),
     approve: (expenseId: string) =>
       request<ExpenseRecord>('POST', `/expenses/${expenseId}/approve`),
@@ -2358,5 +2409,23 @@ export const api = {
       }),
     audit: (params: { entity_type?: string; action?: string; offset?: number; limit?: number }) =>
       request<Page<AuditEvent>>('GET', '/audit', undefined, params),
+    documentRegister: (params: {
+      kind?: string;
+      search?: string;
+      offset?: number;
+      limit?: number;
+    }) =>
+      request<{ items: RegisteredDocument[]; total: number }>(
+        'GET',
+        '/audit/documents',
+        undefined,
+        params,
+      ),
+    /** The copy kept of a document deleted with its record. */
+    deletedDocument: (documentId: string) => requestFile(`/audit/documents/${documentId}/file`),
+    deletions: (params: { offset?: number; limit?: number }) =>
+      request<{ items: Deletion[]; total: number }>('GET', '/audit/deleted', undefined, params),
+    reinstate: (recordId: string) =>
+      request<{ reinstated: string[] }>('POST', `/audit/deleted/${recordId}/reinstate`),
   },
 };

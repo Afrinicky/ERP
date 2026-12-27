@@ -7,11 +7,13 @@ import uuid
 from fastapi import APIRouter
 
 from nickland.application.services.expenses import ExpenseDraft, RecurringDraft
+from nickland.domain.errors import ValidationError
 from nickland.interface.dependencies import ActorDependency, ExpenseDependency, SessionDependency
 from nickland.interface.finance_replies import Names, expense
 from nickland.interface.finance_schemas import (
     ExpenseContract,
     ExpenseReply,
+    OrderCostsContract,
     ReasonContract,
     RecurringContract,
     RecurringReply,
@@ -23,22 +25,56 @@ from nickland.interface.finance_schemas import (
 router = APIRouter(prefix="/expenses", tags=["expenses"])
 
 
+def _draft(body: ExpenseContract, *, order_id: uuid.UUID | None = None) -> ExpenseDraft:
+    values = body.model_dump()
+    if order_id is not None:
+        values["sales_order_id"] = order_id
+    if values["category_code"] is None:
+        if body.cost_kind is None:
+            raise ValidationError("Choose the account it belongs to.", field="category_code")
+        values["category_code"] = body.cost_kind.account
+    return ExpenseDraft(**values)
+
+
 @router.get("", response_model=list[ExpenseReply], summary="Expenses")
 def expenses(
     actor: ActorDependency,
     service: ExpenseDependency,
     db: SessionDependency,
     state: str | None = None,
+    sales_order_id: uuid.UUID | None = None,
 ) -> list[ExpenseReply]:
     names = Names(db)
-    return [expense(names, item) for item in service.expenses(actor, state=state)]
+    return [
+        expense(names, item)
+        for item in service.expenses(actor, state=state, sales_order_id=sales_order_id)
+    ]
 
 
 @router.post("", response_model=ExpenseReply, status_code=201, summary="Record an expense")
 def record(
     body: ExpenseContract, actor: ActorDependency, service: ExpenseDependency, db: SessionDependency
 ) -> ExpenseReply:
-    return expense(Names(db), service.record(actor, ExpenseDraft(**body.model_dump())))
+    return expense(Names(db), service.record(actor, _draft(body)))
+
+
+@router.post(
+    "/orders/{order_id}",
+    response_model=list[ExpenseReply],
+    status_code=201,
+    summary="Record what was spent on an order",
+)
+def record_order_costs(
+    order_id: uuid.UUID,
+    body: OrderCostsContract,
+    actor: ActorDependency,
+    service: ExpenseDependency,
+    db: SessionDependency,
+) -> list[ExpenseReply]:
+    """All of them or none: a list with one line refused leaves nothing half recorded."""
+    names = Names(db)
+    drafts = [_draft(cost, order_id=order_id) for cost in body.costs]
+    return [expense(names, service.record(actor, draft)) for draft in drafts]
 
 
 @router.post("/{expense_id}/approve", response_model=ExpenseReply, summary="Approve")
