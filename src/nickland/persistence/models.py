@@ -155,7 +155,12 @@ class Address(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin):
             self.digital_address,
             self.country,
         )
-        return tuple(part for part in parts if part)
+        # A town typed into the street line as well as its own box is printed once.
+        printed: list[str] = []
+        for part in parts:
+            if part and not any(part.casefold() in line.casefold() for line in printed):
+                printed.append(part)
+        return tuple(printed)
 
 
 class PaymentAccount(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin):

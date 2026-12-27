@@ -11,10 +11,12 @@ that what a document is allowed to disclose is decided once rather than per temp
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
+from typing import Any
 
 from nickland.domain.errors import ValidationError
 from nickland.domain.money import ZERO, money
@@ -232,6 +234,65 @@ _GEOMETRY: dict[PageFormat, PageGeometry] = {
 
 
 @dataclass(frozen=True, slots=True)
+class DocumentLayout:
+    """How large the type and the signatures print and how far apart things stand.
+
+    One choice for the whole business, applied to every document on paper stock.
+    """
+
+    text_size: Decimal = Decimal("10.5")
+    """The body text, in points."""
+    section_spacing: Decimal = Decimal("6")
+    """Between one part of the document and the next, in millimetres."""
+    signature_height: Decimal = Decimal("20")
+    """How tall a signature prints, in millimetres."""
+    signature_gap: Decimal = Decimal("16")
+    """Between one signature block and the one beside it, in millimetres."""
+    signature_space: Decimal = Decimal("12")
+    """Above the signature blocks, in millimetres."""
+
+    def __post_init__(self) -> None:
+        for name, (least, most) in LAYOUT_LIMITS.items():
+            value = getattr(self, name)
+            if not Decimal(least) <= value <= Decimal(most):
+                raise ValidationError(f"Enter a value from {least} to {most}.", field=name)
+
+    def closer(self, share: Decimal) -> DocumentLayout:
+        """The same sizes with ``share`` of the blank space between the parts."""
+        return replace(
+            self,
+            section_spacing=max(Decimal(2), self.section_spacing * share),
+            signature_space=max(Decimal(4), self.signature_space * share),
+        )
+
+    @classmethod
+    def from_dict(cls, stored: Mapping[str, Any] | None) -> DocumentLayout:
+        """From the stored setting. What is missing or unreadable keeps its default."""
+        found: dict[str, Decimal] = {}
+        for name, (least, most) in LAYOUT_LIMITS.items():
+            try:
+                value = Decimal(str((stored or {})[name]))
+            except (KeyError, ArithmeticError):
+                continue
+            if value.is_finite():
+                found[name] = min(max(value, Decimal(least)), Decimal(most))
+        return cls(**found)
+
+    def as_dict(self) -> dict[str, str]:
+        return {name: format(getattr(self, name), "f") for name in LAYOUT_LIMITS}
+
+
+LAYOUT_LIMITS: dict[str, tuple[int, int]] = {
+    "text_size": (8, 14),
+    "section_spacing": (2, 15),
+    "signature_height": (8, 45),
+    "signature_gap": (5, 60),
+    "signature_space": (4, 60),
+}
+"""The least and most each part of the layout may be."""
+
+
+@dataclass(frozen=True, slots=True)
 class Signatory:
     """Who signs a document for the business: the person who issued it."""
 
@@ -402,6 +463,9 @@ class DocumentContext:
     notes: list[str] = field(default_factory=list)
     banking: list[BankAccount] = field(default_factory=list)
     mobile_money: list[tuple[str, str]] = field(default_factory=list)
+
+    layout: DocumentLayout = field(default_factory=DocumentLayout)
+    """The business's type size, spacing and signature sizes."""
 
     watermark: str | None = None
     """Set on a preview, which is never issuable, per PRD §6.6."""

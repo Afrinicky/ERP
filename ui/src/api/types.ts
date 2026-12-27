@@ -130,6 +130,15 @@ export interface PaymentChoice {
   extra_payment_details?: { label: string; value: string }[];
 }
 
+/** Sizes and spacing every document prints with: points for text, millimetres else. */
+export interface DocumentLayout {
+  text_size: string;
+  section_spacing: string;
+  signature_height: string;
+  signature_gap: string;
+  signature_space: string;
+}
+
 export interface BusinessPreferences {
   show_prepared_by: boolean;
   require_signature: boolean;

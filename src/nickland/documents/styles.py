@@ -12,7 +12,10 @@ look the same whichever palette the operator happens to be using.
 
 from __future__ import annotations
 
-from nickland.domain.documents import PageFormat
+import re
+from decimal import Decimal
+
+from nickland.domain.documents import DocumentLayout, PageFormat
 
 INK = "#111827"
 MUTED = "#5B6B79"
@@ -23,9 +26,58 @@ BRAND_NAVY = "#042249"
 BRAND_TEAL = "#119598"
 
 
-def page_stylesheet(page: PageFormat, *, accent: str = BRAND_TEAL) -> str:
+SANS = '"DejaVu Sans", "Liberation Sans", Arial, Helvetica, sans-serif'
+"""One stack everywhere on the page, its margins included: on Windows neither of the first
+two is installed, and a stack without Arial falls back to a serif."""
+
+BASE_PT = Decimal("9")
+"""The body size the sheet below is drawn at; every size scales from it."""
+
+NARROWEST_BLOCK_MM = Decimal("50")
+"""The least a signature block is given, whatever gap is asked for."""
+
+
+def _scaled(sheet: str, layout: DocumentLayout, page: PageFormat) -> str:
+    """The sheet with its type set at the size the business chose, smaller on A5."""
+    factor = layout.text_size / BASE_PT
+    if page is PageFormat.A5:
+        factor *= Decimal("0.85")
+
+    def grow(match: re.Match[str]) -> str:
+        size = (Decimal(match.group(1)) * factor).quantize(Decimal("0.01"))
+        return f"font-size: {size}pt"
+
+    return re.sub(r"font-size: ([\d.]+)pt", grow, sheet)
+
+
+def signature_widths(page: PageFormat, layout: DocumentLayout, blocks: int) -> tuple[Decimal, Decimal]:
+    """The width of each signature block and the gap between them, in millimetres.
+
+    The blocks and the gap fill the page's width. The gap gives way before a block becomes
+    too narrow to write a name in. One block alone keeps the width it has beside another.
+    """
+    across = max(blocks, 2)
+    # A hair less than the page, so rounding never sends the last block to a second row.
+    width = page.geometry.printable_width_mm - Decimal("0.5")
+    narrowest = min(NARROWEST_BLOCK_MM, width / across - 3)
+    gap = min(layout.signature_gap, (width - narrowest * across) / (across - 1))
+    block = (width - gap * (across - 1)) / across
+    cent = Decimal("0.01")
+    return block.quantize(cent), gap.quantize(cent)
+
+
+def page_stylesheet(
+    page: PageFormat, *, accent: str = BRAND_TEAL, layout: DocumentLayout | None = None
+) -> str:
     """The sheet for printed stock: A4, A5, Letter or Legal."""
+    chosen = layout or DocumentLayout()
+    return _scaled(_page_sheet(page, accent, chosen), chosen, page)
+
+
+def _page_sheet(page: PageFormat, accent: str, layout: DocumentLayout) -> str:
     geometry = page.geometry
+    space = layout.section_spacing
+    row = max(Decimal("1.2"), min(Decimal("2.4"), space / 3)).quantize(Decimal("0.01"))
     return f"""
 @page {{
   size: {geometry.css_size};
@@ -36,7 +88,7 @@ def page_stylesheet(page: PageFormat, *, accent: str = BRAND_TEAL) -> str:
   }}
   @bottom-right {{
     content: "Page " counter(page) " of " counter(pages);
-    font-family: "DejaVu Sans", "Liberation Sans", sans-serif;
+    font-family: {SANS};
     font-size: 7.5pt;
     color: {MUTED};
   }}
@@ -45,7 +97,7 @@ def page_stylesheet(page: PageFormat, *, accent: str = BRAND_TEAL) -> str:
 * {{ box-sizing: border-box; }}
 
 html {{
-  font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif;
+  font-family: {SANS};
   font-size: 9pt;
   line-height: 1.42;
   color: {INK};
@@ -107,8 +159,8 @@ body {{ margin: 0; }}
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10mm;
-  margin: 5mm 0 4mm;
+  gap: 8mm;
+  margin: {space}mm 0;
 }}
 
 .title {{
@@ -120,33 +172,30 @@ body {{ margin: 0; }}
   color: {BRAND_NAVY};
 }}
 
-.references {{
-  min-width: 62mm;
-  font-size: 8.5pt;
-}}
-
-.references dl {{
-  display: grid;
-  grid-template-columns: auto auto;
-  gap: 0.8mm 5mm;
-  margin: 0;
-  justify-content: end;
-}}
-
-.references dt {{
+/* A table, not a grid: a grid with its columns packed to the end lets a long number run
+   past the margin, and the references must end where the rules and the table end. */
+.references {{ flex: 0 0 auto; margin-left: auto; font-size: 8.5pt; }}
+.references table {{ border-collapse: collapse; margin-left: auto; }}
+.references th {{
+  padding: 0.4mm 5mm 0.4mm 0;
   font-weight: 700;
   color: {MUTED};
   text-align: right;
   white-space: nowrap;
 }}
-.references dd {{ margin: 0; text-align: right; font-variant-numeric: tabular-nums; }}
+.references td {{
+  padding: 0.4mm 0;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}}
 
 /* ------------------------------------------------------------------- parties */
 
 .parties {{
   display: flex;
   gap: 8mm;
-  padding: 3mm 0 4mm;
+  padding: {space * 3 / 5}mm 0 {space * 4 / 5}mm;
   border-top: 0.5pt solid {RULE};
   border-bottom: 0.5pt solid {RULE};
 }}
@@ -170,7 +219,7 @@ body {{ margin: 0; }}
 
 .items {{
   width: 100%;
-  margin-top: 5mm;
+  margin-top: {space}mm;
   border-collapse: collapse;
   font-size: 8.5pt;
 }}
@@ -192,7 +241,7 @@ body {{ margin: 0; }}
 }}
 
 .items td {{
-  padding: 1.8mm 2mm;
+  padding: {row}mm 2mm;
   vertical-align: top;
   border-bottom: 0.5pt solid {RULE};
 }}
@@ -214,7 +263,7 @@ body {{ margin: 0; }}
 /* The totals float right and the notes, terms and payment details flow down the left,
    so a page that cannot take the whole closing still takes what fits: each block
    moves on whole, the totals with it where they do not fit, and nothing is split. */
-.closing {{ margin-top: 5mm; }}
+.closing {{ margin-top: {space}mm; }}
 .closing::after {{ content: ""; display: block; clear: both; }}
 .closing__left {{ margin-right: 82mm; }}
 .closing--single .closing__left, .closing--single {{ margin-right: 0; }}
@@ -251,7 +300,7 @@ body {{ margin: 0; }}
 
 /* --------------------------------------------------------------------- blocks */
 
-.block {{ margin-top: 5mm; page-break-inside: avoid; }}
+.block {{ margin-top: {space}mm; page-break-inside: avoid; }}
 
 .block__heading {{
   margin: 0 0 1.5mm;
@@ -298,72 +347,76 @@ body {{ margin: 0; }}
 /* ------------------------------------------------------------------ signature */
 
 .signatures {{
-  margin-top: 6mm;
+  margin-top: {layout.signature_space}mm;
   break-inside: avoid;
   page-break-inside: avoid;
   font-size: 0;
+  white-space: nowrap;
 }}
 
 /* Blocks sit side by side as inline boxes, not flex items: a line of inline boxes is
    never split across a page, so the authorisation moves to the next page whole or not
-   at all. */
+   at all. Their widths are set on them, since they depend on how many there are. */
 .signature {{
   display: inline-block;
   vertical-align: top;
-  width: 31%;
-  margin-right: 3.5%;
-  font-size: 8pt;
+  font-size: 9pt;
+  white-space: normal;
   break-inside: avoid;
 }}
 
-.signature:last-child {{ margin-right: 0; }}
-
 .signature__role {{
-  margin: 0 0 1mm;
-  font-size: 7pt;
+  margin: 0 0 2mm;
+  font-size: 8.5pt;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: {BRAND_NAVY};
 }}
 
-.signature__lines {{
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
-}}
+.signature__lines {{ width: 100%; border-collapse: collapse; }}
 
 .signature__lines th {{
-  width: 19mm;
-  padding: 0 2mm 0 0;
+  width: 1%;
+  padding: 1mm 3mm 0.8mm 0;
   font-weight: 400;
-  font-size: 7.5pt;
+  font-size: 8.5pt;
   color: {MUTED};
   text-align: left;
   vertical-align: bottom;
   white-space: nowrap;
 }}
 
+/* A long name or designation takes a second line rather than losing its end. */
 .signature__lines td {{
-  height: 6mm;
-  padding: 0 0 0.6mm;
+  height: 7.5mm;
+  padding: 1mm 0 0.8mm;
   border-bottom: 0.5pt solid {RULE_STRONG};
   vertical-align: bottom;
   color: {INK};
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }}
 
 .signature__name td {{ font-weight: 600; }}
 
-.signature__signature td {{ height: 9.5mm; }}
+.signature__signature td {{ height: {layout.signature_height + 2}mm; }}
+
+/* A narrow block has no room for the labels beside the values: they go above. */
+.signatures--narrow .signature__lines,
+.signatures--narrow .signature__lines tbody,
+.signatures--narrow .signature__lines tr,
+.signatures--narrow .signature__lines th,
+.signatures--narrow .signature__lines td {{ display: block; width: auto; }}
+.signatures--narrow .signature__lines th {{ padding: 1.2mm 0 0; font-size: 7.5pt; }}
+.signatures--narrow .signature__lines td {{ height: auto; min-height: 5.5mm; padding-top: 0; }}
+.signatures--narrow .signature__signature td {{ min-height: {layout.signature_height + 1}mm; }}
 
 .signature__image {{
   display: block;
   max-width: 100%;
-  max-height: 8.8mm;
+  height: {layout.signature_height}mm;
   object-fit: contain;
+  object-position: left bottom;
   mix-blend-mode: multiply;
 }}
 

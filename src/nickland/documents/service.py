@@ -34,6 +34,7 @@ from nickland.documents.render import (
 from nickland.domain.documents import (
     DocumentContext,
     DocumentKind,
+    DocumentLayout,
     PageFormat,
     Signatory,
     TemplateOptions,
@@ -62,6 +63,56 @@ class DocumentRenderService:
     def records(self) -> DocumentRecordService:
         """The record service, so a caller needs only one of these."""
         return self._records
+
+    # --------------------------------------------------------------------- layout
+
+    def layout(self, actor: AnyActor) -> DocumentLayout:
+        """The type size, spacing and signature sizes every document prints with."""
+        from nickland.persistence.models import Setting
+
+        stored = self._db.scalar(
+            select(Setting.value).where(
+                Setting.business_id == _business_of(actor), Setting.key == LAYOUT
+            )
+        )
+        return DocumentLayout.from_dict(stored if isinstance(stored, dict) else None)
+
+    def set_layout(self, actor: AnyActor, layout: DocumentLayout) -> DocumentLayout:
+        """Change it for the whole business, from the next document issued."""
+        from nickland.application.services.organisation import OrganisationService
+
+        actor.require("template.manage")
+        OrganisationService(self._db, clock=self._clock).set_setting(
+            actor, LAYOUT, layout.as_dict()
+        )
+        return layout
+
+    def preview_layout(
+        self, actor: AnyActor, type_id: uuid.UUID, layout: DocumentLayout
+    ) -> str:
+        """A sample of one document type at a layout not saved yet, as HTML, watermarked."""
+        document_type = self._records.require_type(actor, type_id)
+        template = self._records.published_template(document_type)
+        options = options_of(template.definition)
+        definition = TemplateDefinition.from_dict(template.definition)
+        context = self._signed(
+            actor,
+            self._records.sample_context(
+                _business_of(actor), DocumentKind(document_type.kind), watermark="Preview"
+            ),
+        )
+        context.layout = layout
+        chosen = definition.page.page if definition.sections else options.page
+        page = PageFormat.A4 if chosen.is_roll else chosen
+        sheet = page.geometry
+        # On screen there is no page box, so the page's own margins are drawn on the body.
+        return render_html(context, page=page, options=options, definition=definition).replace(
+            "</style>",
+            "@media screen { html { background: #fff; } "
+            f"body {{ width: {sheet.printable_width_mm}mm; "
+            f"margin: {sheet.margin_top_mm}mm {sheet.margin_left_mm}mm; }} }}</style>",
+            1,
+        )
 
     # ------------------------------------------------------------------- previews
 
@@ -578,6 +629,7 @@ class DocumentRenderService:
             )
         )
         context.show_prepared_by = shown is True
+        context.layout = self.layout(actor)
         user = self._db.get(User, actor.user_id) if actor.user_id else None
         if user is None:
             return context
@@ -673,6 +725,7 @@ CARRIED_KINDS = frozenset({DocumentKind.WAYBILL, DocumentKind.DELIVERY_NOTE})
 
 SHOW_PREPARED_BY = "documents.show_prepared_by"
 REQUIRE_SIGNATURE = "documents.require_signature"
+LAYOUT = "documents.layout"
 
 NO_SIGNATURE_MESSAGE = (
     "You have no signature on file, so you cannot authorise this document. Add it under "

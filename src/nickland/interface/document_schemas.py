@@ -4,11 +4,30 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from pydantic import Field
 
 from nickland.interface.schemas import Contract, ExtraPaymentContract, Reply
+
+
+class DocumentLayoutReply(Reply):
+    """Sizes and spacing every document prints with: points for text, millimetres else."""
+
+    text_size: Decimal
+    section_spacing: Decimal
+    signature_height: Decimal
+    signature_gap: Decimal
+    signature_space: Decimal
+
+
+class DocumentLayoutContract(Contract):
+    text_size: Decimal
+    section_spacing: Decimal
+    signature_height: Decimal
+    signature_gap: Decimal
+    signature_space: Decimal
 
 
 class TemplateReply(Reply):

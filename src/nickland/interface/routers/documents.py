@@ -9,7 +9,7 @@ import uuid
 from fastapi import APIRouter, Query, Response
 
 from nickland.application.services.payment_accounts import PaymentChoice
-from nickland.domain.documents import PageFormat
+from nickland.domain.documents import DocumentLayout, PageFormat
 from nickland.domain.errors import ValidationError
 from nickland.interface.dependencies import (
     ActorDependency,
@@ -20,6 +20,8 @@ from nickland.interface.document_schemas import (
     AcknowledgeContract,
     AcknowledgementReply,
     AmendTemplateContract,
+    DocumentLayoutContract,
+    DocumentLayoutReply,
     DocumentTypeReply,
     IssueContract,
     IssuedDocumentReply,
@@ -58,6 +60,38 @@ def page_formats() -> list[PageFormatReply]:
         )
         for page in PageFormat
     ]
+
+
+@router.get("/layout", response_model=DocumentLayoutReply, summary="Type size and spacing")
+def read_layout(actor: ActorDependency, documents: DocumentDependency) -> DocumentLayoutReply:
+    actor.require("template.view")
+    return DocumentLayoutReply.model_validate(documents.layout(actor))
+
+
+@router.put("/layout", response_model=DocumentLayoutReply, summary="Change type size and spacing")
+def set_layout(
+    contract: DocumentLayoutContract, actor: ActorDependency, documents: DocumentDependency
+) -> DocumentLayoutReply:
+    """Every document issued from now on prints with it; what was issued stays as it was."""
+    return DocumentLayoutReply.model_validate(
+        documents.set_layout(actor, DocumentLayout(**contract.model_dump()))
+    )
+
+
+@router.post(
+    "/types/{type_id}/preview/layout",
+    summary="Preview a type at a layout not saved yet",
+    response_class=Response,
+    responses={200: {"content": {"text/html": {}}}},
+)
+def preview_layout(
+    type_id: uuid.UUID,
+    contract: DocumentLayoutContract,
+    actor: ActorDependency,
+    documents: DocumentDependency,
+) -> Response:
+    markup = documents.preview_layout(actor, type_id, DocumentLayout(**contract.model_dump()))
+    return Response(content=markup, media_type="text/html; charset=utf-8")
 
 
 @router.get("/types", response_model=list[DocumentTypeReply], summary="List document types")

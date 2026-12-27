@@ -292,18 +292,6 @@ function Preferences({ editable }: { editable: boolean }) {
       {current ? (
         <div className="stack gap-3">
           <Switch
-            label="Show Prepared by on documents"
-            checked={current.show_prepared_by}
-            disabled={!editable || save.isPending}
-            onChange={(checked) => save.mutate({ show_prepared_by: checked })}
-          />
-          <Switch
-            label="Require a signature to issue documents"
-            checked={current.require_signature}
-            disabled={!editable || save.isPending}
-            onChange={(checked) => save.mutate({ require_signature: checked })}
-          />
-          <Switch
             label="Auto-save work in progress"
             checked={current.autosave}
             disabled={!editable || save.isPending}

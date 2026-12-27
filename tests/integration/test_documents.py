@@ -818,7 +818,8 @@ class TestTheSignatureBlocks:
             top = min(top for _, top, _ in placed)
             if page > 1 and top < body.margin_top + 20:
                 height = max(bottom for _, _, bottom in placed) - top
-                assert ends[page - 1] + height > limit, f"{count} lines: moved with room left"
+                above = float(context.layout.signature_space) * 96 / 25.4
+                assert ends[page - 1] + above + height > limit, f"{count} lines: moved with room left"
 
 
 def _boxes(box, page: int, placed: list[tuple[int, float, float]], ends: dict[int, float]) -> None:  # type: ignore[no-untyped-def]

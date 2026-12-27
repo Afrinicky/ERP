@@ -76,6 +76,7 @@ import type {
   DiscountLimit,
   DispatchInput,
   DocumentTemplate,
+  DocumentLayout,
   DocumentType,
   DocumentTypeField,
   Draft,
@@ -495,8 +496,10 @@ export function setBusinessGoneHandler(handler: (() => void) | null): void {
 async function requestText(
   path: string,
   query?: Record<string, string | number | boolean | undefined>,
+  body?: unknown,
 ): Promise<string> {
   const headers: Record<string, string> = { Accept: 'text/html' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
   addressed(headers);
   await withLocalToken(headers);
 
@@ -512,7 +515,11 @@ async function requestText(
 
   let response: Response;
   try {
-    response = await fetch(url, { method: 'GET', headers });
+    response = await fetch(url, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
   } catch (cause) {
     throw new ServiceUnreachableError(cause);
   }
@@ -1099,6 +1106,11 @@ export const api = {
     /** Fetched with the session header, then opened from memory. */
     preview: (typeId: string, page?: PageFormatCode) =>
       requestFile(`/documents/types/${typeId}/preview`, { page }),
+    layout: () => request<DocumentLayout>('GET', '/documents/layout'),
+    setLayout: (layout: DocumentLayout) =>
+      request<DocumentLayout>('PUT', '/documents/layout', layout),
+    previewLayout: (typeId: string, layout: DocumentLayout) =>
+      requestText(`/documents/types/${typeId}/preview/layout`, undefined, layout),
     previewThermal: (typeId: string, width = 42) =>
       request<ThermalPreview>('GET', `/documents/types/${typeId}/preview/thermal`, undefined, {
         width,

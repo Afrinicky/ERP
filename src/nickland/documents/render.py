@@ -13,12 +13,12 @@ which is what makes a stored snapshot worth storing.
 from __future__ import annotations
 
 import html
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from nickland.documents.styles import page_stylesheet, roll_stylesheet
+from nickland.documents.styles import page_stylesheet, roll_stylesheet, signature_widths
 from nickland.domain.binding import (
     alignment_class,
     collections,
@@ -189,8 +189,10 @@ def _references(context: DocumentContext, options: TemplateOptions) -> str:
         rows.append(("Our reference", context.our_reference))
     if context.issuer.tax_identifier and options.prices_on(context.kind):
         rows.append(("VAT number", context.issuer.tax_identifier))
-    body = "".join(f"<dt>{_e(label)}</dt><dd>{_e(value)}</dd>" for label, value in rows)
-    return f'<div class="references"><dl>{body}</dl></div>'
+    body = "".join(
+        f"<tr><th>{_e(label)}</th><td>{_e(value)}</td></tr>" for label, value in rows
+    )
+    return f'<div class="references"><table>{body}</table></div>'
 
 
 def _parties(context: DocumentContext, options: TemplateOptions) -> str:
@@ -395,6 +397,11 @@ def _notes(context: DocumentContext, options: TemplateOptions) -> str:
     return f'<section class="block">{body}</section>'
 
 
+NARROW_PER_POINT = Decimal("5.2")
+"""Millimetres a signature block needs for each point of text to print its labels beside
+the values. Below that they are printed above them."""
+
+
 def _signature(
     role: str,
     name: str | None,
@@ -423,7 +430,7 @@ def _signature(
     )
 
 
-def _signatures(context: DocumentContext, options: TemplateOptions) -> str:
+def _signatures(context: DocumentContext, options: TemplateOptions, stock: PageFormat) -> str:
     """The business's own block, "Authorised by", signed by whoever issued the document,
     with "Prepared by" beside it where the business asks for it; then, on what the
     customer receives or signs for, a block for the customer."""
@@ -470,7 +477,19 @@ def _signatures(context: DocumentContext, options: TemplateOptions) -> str:
                 None,
             )
         )
-    return f'<section class="signatures">{"".join(blocks)}</section>'
+    width, gap = signature_widths(stock, context.layout, len(blocks))
+    placed = [
+        block.replace(
+            '<div class="signature">',
+            f'<div class="signature" style="width:{width}mm'
+            + (f";margin-right:{gap}mm" if index < len(blocks) else "")
+            + '">',
+            1,
+        )
+        for index, block in enumerate(blocks, start=1)
+    ]
+    narrow = " signatures--narrow" if width < context.layout.text_size * NARROW_PER_POINT else ""
+    return f'<section class="signatures{narrow}">{"".join(placed)}</section>'
 
 
 def render_html(
@@ -507,7 +526,7 @@ def render_html(
     return f"""<!doctype html>
 <html lang="en-GB"><head><meta charset="utf-8" />
 <title>{_e(heading_of(context))} {_e(context.number)}</title>
-<style>{page_stylesheet(stock)}</style>
+<style>{page_stylesheet(stock, layout=context.layout)}</style>
 </head><body>
 {watermark}
 {footer}
@@ -519,7 +538,7 @@ def render_html(
 {_parties(context, chosen)}
 {_items(context, chosen)}
 {closing}
-{_signatures(context, chosen)}
+{_signatures(context, chosen, stock)}
 </body></html>
 """
 
@@ -757,7 +776,7 @@ def _compose(
         elif kind is SectionKind.NOTES:
             closing_left.append(_notes(context, options))
         elif kind is SectionKind.SIGNATURES:
-            signatures = _signatures(context, options)
+            signatures = _signatures(context, options, stock)
         elif kind is SectionKind.DELIVERY:
             if not delivery_in_parties:
                 parts.append(_delivery_block(context))
@@ -776,7 +795,7 @@ def _compose(
     return f"""<!doctype html>
 <html lang="en-GB"><head><meta charset="utf-8" />
 <title>{_e(heading_of(context))} {_e(context.number)}</title>
-<style>{page_stylesheet(stock)}</style>
+<style>{page_stylesheet(stock, layout=context.layout)}</style>
 </head><body>
 {watermark}
 {footer}
@@ -1076,7 +1095,24 @@ def render_pdf(
     from weasyprint import HTML
 
     markup = render_html(context, page=page, options=options, definition=definition)
-    content = HTML(string=markup, base_url=None).write_pdf()
+    laid_out = HTML(string=markup, base_url=None).render()
+    if len(laid_out.pages) > 1:
+        # Blank space gives way before a further page is used, by as little as it takes.
+        # The type and the signatures keep the size the business chose.
+        for share in (Decimal("0.45"), Decimal("0.6"), Decimal("0.8")):
+            closer = render_html(
+                replace(context, layout=context.layout.closer(share)),
+                page=page,
+                options=options,
+                definition=definition,
+            )
+            tighter = HTML(string=closer, base_url=None).render()
+            if len(tighter.pages) > len(laid_out.pages) or (
+                share == Decimal("0.45") and len(tighter.pages) == len(laid_out.pages)
+            ):
+                break
+            laid_out = tighter
+    content = laid_out.write_pdf()
     assert content is not None
     safe = context.number.replace("/", "-")
     return RenderedDocument(
