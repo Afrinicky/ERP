@@ -130,6 +130,15 @@ export interface PaymentChoice {
   extra_payment_details?: { label: string; value: string }[];
 }
 
+/** Sizes and spacing every document prints with: points for text, millimetres else. */
+export interface DocumentLayout {
+  text_size: string;
+  section_spacing: string;
+  signature_height: string;
+  signature_gap: string;
+  signature_space: string;
+}
+
 export interface BusinessPreferences {
   show_prepared_by: boolean;
   require_signature: boolean;
@@ -1841,6 +1850,7 @@ export interface SalesOrder {
   stage: SalesOrderStage;
   ordered_on: string;
   required_by: string | null;
+  payment_due_on: string | null;
   currency_code: string;
   precision: number;
   payment_plan: string;
@@ -2586,6 +2596,7 @@ export interface DeliveryInput {
   evidence_kind?: string;
   evidence_base64?: string | null;
   media_type?: string | null;
+  payment_due_on?: string | null;
 }
 
 // -- Point of sale ---------------------------------------------------------------------
@@ -2974,6 +2985,13 @@ export interface ExpenseRecord {
   duplicate_of: string | null;
   duplicate_reason: string | null;
   settled_on: string | null;
+  sales_order_id: string | null;
+  order_number: string | null;
+  cost_kind: OrderCostKind | null;
+  cost_label: string | null;
+  without_receipt: boolean;
+  /** The Certificate of Honour standing for its missing receipt. */
+  certificate_id: string | null;
 }
 
 export interface ExpenseInput {
@@ -2989,6 +3007,7 @@ export interface ExpenseInput {
   employee_id?: string | null;
   financial_account_id?: string | null;
   duplicate_reason?: string | null;
+  without_receipt?: boolean;
 }
 
 export interface RecurringExpenseRecord {
@@ -3767,6 +3786,7 @@ export interface ProfitRow {
   cost: string;
   gross: string;
   commission: string;
+  order_costs: string;
   after_commission: string;
   direct: string;
   overheads: string;
@@ -3801,6 +3821,7 @@ export interface SaleFact {
   revenue: string;
   cost: string | null;
   commission: string;
+  order_costs: string;
 }
 
 export interface ErosionReport {
@@ -4178,4 +4199,132 @@ export interface ShipmentDetails {
   destination?: string | null;
   tracking_reference?: string | null;
   notes?: string | null;
+}
+
+// -- The order file ----------------------------------------------------------------------
+
+export type OrderCostKind =
+  | 'transport'
+  | 'duty'
+  | 'documentation'
+  | 'toll'
+  | 'tax'
+  | 'handling'
+  | 'accommodation'
+  | 'petty'
+  | 'other';
+
+export interface OrderCostInput {
+  payee_name: string;
+  description: string;
+  net: string;
+  settlement: 'paid' | 'on_credit';
+  financial_account_id?: string | null;
+  incurred_on?: string | null;
+  payee_reference?: string | null;
+  cost_kind: OrderCostKind;
+  without_receipt: boolean;
+}
+
+export interface OrderMoney {
+  revenue: string;
+  goods: string;
+  goods_estimated: boolean;
+  costs: string;
+  commission: string;
+  lost: string;
+  spent: string;
+  profit: string;
+  margin: string | null;
+  payable: string;
+  received: string;
+  outstanding: string;
+}
+
+export interface OrderFileSummary {
+  id: string;
+  number: string;
+  customer: string;
+  customer_reference: string | null;
+  ordered_on: string;
+  currency_code: string;
+  stage: SalesOrderStage;
+  money: OrderMoney;
+}
+
+export interface OrderPaper {
+  id: string;
+  label: string;
+  kind: 'document' | 'file';
+}
+
+export interface OrderFileEntry {
+  on: string;
+  stage: 'quote' | 'supply' | 'delivery' | 'cost' | 'payment';
+  label: string;
+  record: string;
+  record_id: string;
+  number: string;
+  party: string | null;
+  amount: string | null;
+  currency: string | null;
+  state: string | null;
+  papers: OrderPaper[];
+}
+
+export interface OrderFile {
+  order: OrderFileSummary;
+  costs: { kind: OrderCostKind; label: string; amount: string }[];
+  entries: OrderFileEntry[];
+}
+
+// -- The register of documents and deletions ---------------------------------------------
+
+export interface RegisteredDocument {
+  id: string;
+  number: string;
+  copy_number: number;
+  kind: string;
+  issued_on: string;
+  issued_at: string;
+  issued_by: string | null;
+  party: string | null;
+  source_type: string | null;
+  status: 'current' | 'replaced' | 'cancelled' | 'deleted';
+  /** The deletion it went with, which can be undone. */
+  record_id: string | null;
+}
+
+export interface Deletion {
+  id: string;
+  kind: string;
+  noun: string;
+  reference: string;
+  deleted_at: string;
+  deleted_by: string | null;
+  items: string[];
+  more: number;
+  counts: Record<string, number>;
+  reinstated_at: string | null;
+  reinstated_by: string | null;
+}
+
+export interface BusinessLocation {
+  line_one: string | null;
+  line_two: string | null;
+  city: string | null;
+  region: string | null;
+  digital_address: string | null;
+  country: string | null;
+  show: boolean;
+  /** The kinds of document it is left off. */
+  hidden_on: string[];
+}
+
+export interface OrderPayment {
+  kind: 'customer_receipt' | 'customer_deposit';
+  id: string;
+  number: string;
+  received_on: string;
+  amount: string;
 }

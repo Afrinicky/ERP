@@ -95,6 +95,8 @@ class SalesOrder(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin, B
     state: Mapped[str] = mapped_column(String(24), nullable=False, default="open")
     ordered_on: Mapped[date] = mapped_column(Date, nullable=False)
     required_by: Mapped[date | None] = mapped_column(Date)
+    payment_due_on: Mapped[date | None] = mapped_column(Date)
+    """When the customer agreed to pay. Empty: by their credit terms, from delivery."""
     currency_code: Mapped[str] = mapped_column(String(3), nullable=False, default="GHS")
     precision: Mapped[int] = mapped_column(Integer, nullable=False, default=4)
     payment_plan: Mapped[str] = mapped_column(String(12), nullable=False, default="outright")
@@ -125,6 +127,20 @@ class SalesOrder(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin, B
         lazy="selectin",
         order_by="SalesOrderLine.position",
     )
+
+    @property
+    def never_billed(self) -> tuple[Decimal, Decimal]:
+        """What was cancelled before it was billed, before tax and with it. Goods cancelled
+        after that are taken off by a credit note instead, so are never counted twice."""
+        net = tax = Decimal(0)
+        for line in self.lines:
+            if line.quantity_ordered <= 0:
+                continue
+            quantity = min(line.quantity_cancelled, line.quantity_ordered - line.quantity_invoiced)
+            if quantity > 0:
+                net += line.line_total * quantity / line.quantity_ordered
+                tax += line.tax_amount * quantity / line.quantity_ordered
+        return net, net + tax
 
     __table_args__ = (
         UniqueConstraint("business_id", "number", name=None),

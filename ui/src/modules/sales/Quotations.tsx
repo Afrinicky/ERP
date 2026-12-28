@@ -517,6 +517,11 @@ export function Quotations({
         <GenerateDocumentDialog
           title={`${generating.typeCode === "pro_forma" ? "Pro forma" : "Quotation"} for ${generating.quotation.number}`}
           busy={onPaper.isPending}
+          source={{
+            type: "quotation",
+            id: generating.quotation.id,
+            kind: generating.typeCode,
+          }}
           onClose={() => setGenerating(null)}
           onGenerate={(choice) => onPaper.mutate({ ...generating, choice })}
         />

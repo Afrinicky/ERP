@@ -18,7 +18,6 @@ import {
 import { Alert, Button, Card, Skeleton, ToastProvider } from '@/components/primitives';
 import { Shell } from '@/components/shell';
 import { Products } from '@/modules/catalogue/Products';
-import { Documents } from '@/modules/documents/Documents';
 import { Finance } from '@/modules/finance/Finance';
 import { Planning } from '@/modules/planning/Planning';
 import { Taxation } from '@/modules/taxation/Taxation';
@@ -235,7 +234,7 @@ function Entry() {
 
         <Route path="/planning/*" element={<Planning />} />
 
-        <Route path="/documents/*" element={<Documents />} />
+        <Route path="/documents/*" element={<Navigate to="/settings/documents" replace />} />
 
         <Route path="/reports/*" element={<Reports />} />
 

@@ -87,6 +87,8 @@ class DeliveryContract(Contract):
     evidence_kind: str = Field(default="signature", max_length=16)
     evidence_base64: str | None = None
     media_type: str | None = Field(default=None, max_length=80)
+    payment_due_on: date | None = None
+    """When the customer agreed to pay. Left out, by their credit terms."""
 
 
 class CancelShipmentContract(Contract):

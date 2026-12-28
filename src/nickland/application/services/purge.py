@@ -4,7 +4,8 @@ The owner's rule (2026-12-20) is that any record may be deleted permanently, wha
 it posted or moved, and that what was made from it goes with it. This deliberately
 departs from the append-only rules elsewhere in the service: it is the one sanctioned
 path that removes posted journal entries, stock movements and issued documents. The
-audit trail is kept, and records each deletion with what it took.
+audit trail is kept, and records each deletion with what it took. What it took is itself
+kept aside (see ``archive``), so a deletion can be found in the audit trail and undone.
 
 A deletion has two steps. ``plan`` gathers everything that would go and the sentence a
 person types to confirm; it changes nothing. ``purge`` gathers again, checks the
@@ -38,7 +39,6 @@ this way: a deletion that would need to is refused.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import uuid
 from collections import defaultdict
@@ -54,6 +54,7 @@ from sqlalchemy.orm import Session as DbSession
 import nickland.persistence.models  # noqa: F401  (every table is registered)
 from nickland.application.audit import AuditRecorder
 from nickland.application.context import AnyActor
+from nickland.application.services.archive import Archive
 from nickland.domain.errors import ConflictError, NotFoundError, PermissionDeniedError
 from nickland.domain.inventory import SERIAL_STATE_FOR, SerialState, StockState
 from nickland.persistence.base import Base
@@ -163,6 +164,8 @@ PROTECTED = frozenset(
         "businesses",
         "custom_field_definitions",
         "dashboard_layouts",
+        "deleted_documents",
+        "deleted_records",
         "document_templates",
         "document_type_fields",
         "document_types",
@@ -263,6 +266,7 @@ MADE_FROM: frozenset[tuple[str, str]] = frozenset(
         ("sales_invoices", "sales_order_fk"),
         ("sales_invoices", "pos_sale_fk"),
         ("customer_deposits", "sales_order_fk"),
+        ("expenses", "sales_order_fk"),
         ("purchase_orders", "sales_order_fk"),
         ("purchase_orders", "supplier_quotation_fk"),
         ("commission_accruals", "quotation_fk"),
@@ -781,6 +785,7 @@ class PurgeService:
             raise ConflictError(
                 f'Type "{sentence}" to confirm.', field="confirmation", expected=sentence
             )
+        archive = Archive(self._db, actor.business_id)
         if definition.table in {"product_categories", "units_of_measure"}:
             removal: _CategoryRemoval | _UnitRemoval = (
                 _CategoryRemoval(self._db, actor.business_id, record_id)
@@ -789,17 +794,34 @@ class PurgeService:
             )
             plan = removal.plan(definition, reference)
             _same_plan(plan, fingerprint)
-            deleted = removal.carry_out()
+            deleted = removal.carry_out(archive)
         elif definition.table == "tax_rules":
             rule_removal = _TaxRuleRemoval(self, actor, record_id)
             plan = rule_removal.plan(definition, reference)
             _same_plan(plan, fingerprint)
-            deleted = rule_removal.carry_out()
+            deleted = rule_removal.carry_out(archive)
         else:
             collector = self._collect(actor, definition, record_id)
             plan = self._describe(definition, record_id, reference, collector)
             _same_plan(plan, fingerprint)
-            deleted = _Deletion(self._db, actor.business_id, collector, self._clock).carry_out()
+            deleted = _Deletion(
+                self._db, actor.business_id, collector, self._clock, archive
+            ).carry_out()
+        took = {
+            "table": definition.table,
+            "items": [f"{item.noun} {item.reference}" for item in plan.items],
+            "more": plan.more,
+            "counts": {count.label: count.count for count in plan.counts},
+        }
+        archive.keep(
+            actor,
+            kind=definition.code,
+            noun=plan.items[0].noun if plan.items else definition.noun,
+            entity_id=record_id,
+            reference=reference,
+            summary=took,
+            at=self._clock.now(),
+        )
         self._audit.record(
             actor,
             "record_purged",
@@ -911,6 +933,16 @@ class _CategoryRemoval:
             or 0
         )
 
+    def _filed(self, name: str, column: str) -> list[uuid.UUID]:
+        table = _table(name)
+        return list(
+            self.db.scalars(
+                select(table.c.id).where(
+                    table.c.business_id == self.business_id, table.c[column] == self.category_id
+                )
+            )
+        )
+
     def plan(self, definition: Kind, reference: str) -> PurgePlan:
         items = [PlanItem(definition.noun, reference, root=True)]
         for name in self.RULES:
@@ -942,10 +974,14 @@ class _CategoryRemoval:
             counts=[count for count in counts if count.count],
         )
 
-    def carry_out(self) -> int:
+    def carry_out(self, archive: Archive) -> int:
         """Delete the category and its own rules; returns how many rows were deleted."""
         categories = _table("product_categories")
         products = _table("products")
+        archive.take("product_categories", [self.category_id])
+        for name in self.RULES:
+            archive.take(name, self._filed(name, "category_fk"))
+        archive.watch("products", self._filed("products", "category_fk"))
         own = self.db.execute(
             select(categories.c.path, categories.c.parent_fk, categories.c.depth).where(
                 categories.c.business_id == self.business_id,
@@ -959,6 +995,8 @@ class _CategoryRemoval:
                 categories.c.path.startswith(f"{own.path}/"),
             )
         ).all()
+        archive.watch("product_categories", [row.id for row in beneath])
+        archive.watch("product_categories", self._filed("product_categories", "parent_fk"))
         for row in beneath:
             rest = row.path[len(own.path) + 1 :]
             self.db.execute(
@@ -1061,7 +1099,7 @@ class _TaxRuleRemoval:
             counts=[count for count in counts if count.count],
         )
 
-    def carry_out(self) -> int:
+    def carry_out(self, archive: Archive) -> int:
         """Delete the rule and its own records; returns how many rows were deleted."""
         obligations = self._obligations()
         allocations = _table("tax_payment_allocations")
@@ -1076,6 +1114,7 @@ class _TaxRuleRemoval:
             else []
         )
         payments = {row.payment_fk for row in rows}
+        archive.watch("tax_payments", payments)
         deleted = 0
         postings = [row.journal_entry_fk for row in rows if row.journal_entry_fk is not None]
         if postings:
@@ -1083,7 +1122,7 @@ class _TaxRuleRemoval:
             collector.add("journal_entries", postings)
             collector.settle_stock()
             deleted += _Deletion(
-                self.db, self.business_id, collector, self.service._clock
+                self.db, self.business_id, collector, self.service._clock, archive
             ).carry_out()
 
         def remove(name: str, column: str, values: list[uuid.UUID]) -> None:
@@ -1091,6 +1130,7 @@ class _TaxRuleRemoval:
             if not values:
                 return
             table = _table(name)
+            archive.take(name, self._ids(name, column, values))
             result = self.db.execute(
                 sql_delete(table).where(
                     table.c.business_id == self.business_id, table.c[column].in_(values)
@@ -1169,8 +1209,9 @@ class _UnitRemoval:
             items=[PlanItem(definition.noun, reference, root=True)],
         )
 
-    def carry_out(self) -> int:
+    def carry_out(self, archive: Archive) -> int:
         units = _table("units_of_measure")
+        archive.take("units_of_measure", [self.unit_id])
         self.db.execute(update(units).where(units.c.id == self.unit_id).values(base_fk=None))
         self.db.execute(
             sql_delete(units).where(
@@ -1197,8 +1238,14 @@ def _same_plan(plan: PurgePlan, fingerprint: str | None) -> None:
 
 class _Deletion:
     def __init__(
-        self, db: DbSession, business_id: uuid.UUID, collector: _Collector, clock: Clock
+        self,
+        db: DbSession,
+        business_id: uuid.UUID,
+        collector: _Collector,
+        clock: Clock,
+        archive: Archive,
     ) -> None:
+        self.archive = archive
         self.db = db
         self.business_id = business_id
         self.collector = collector
@@ -1220,7 +1267,11 @@ class _Deletion:
         repairs.gather()
         pools = self.collector.pools()
         serials = self._serials_touched()
-        files = [row.storage_key for row in self.rows("attachments")]
+        self.db.flush()
+        for name, ids in self.ids.items():
+            self.archive.take(name, ids)
+        repairs.watch(self.archive)
+        self.archive.watch("stock_serials", serials)
         self._unlink()
         deleted = self._delete()
         self.db.expire_all()
@@ -1228,17 +1279,8 @@ class _Deletion:
         _rebuild_stock(self.db, self.business_id, pools)
         _replace_serials(self.db, self.business_id, serials)
         self.db.flush()
-        self._erase_files(files)
+        # The stored bytes of deleted attachments stay, so reinstating finds them.
         return deleted
-
-    def _erase_files(self, keys: list[str]) -> None:
-        """The stored bytes of deleted attachments go too, as removing one by hand does."""
-        from nickland.application.services.attachments import AttachmentService
-
-        store = AttachmentService(self.db, clock=self.clock)
-        for key in keys:
-            with contextlib.suppress(OSError, ConflictError):
-                store._path_for(key).unlink()
 
     def _serials_touched(self) -> set[uuid.UUID]:
         movements = _table("stock_movements")
@@ -1264,6 +1306,9 @@ class _Deletion:
                     clauses: list[Any] = [table.c[edge.column].in_(chunk)]
                     if "business_id" in table.c:
                         clauses.append(table.c.business_id == self.business_id)
+                    self.archive.watch(
+                        edge.child, self.db.scalars(select(table.c.id).where(*clauses)).all()
+                    )
                     self.db.execute(update(table).where(*clauses).values({edge.column: None}))
         # A record that names another of its own kind being deleted with it is cleared
         # first, so the rows can go in any order.
@@ -1570,29 +1615,79 @@ class _Repairs:
             back[row.layer_fk][1] += row.value
         self.layers = {key: (value[0], value[1]) for key, value in back.items()}
 
+    def watch(self, archive: Archive) -> None:
+        """Have the archive note every row ``apply`` may change."""
+        holds = _table("stock_reservations")
+        balances = _table("subledger_balances")
+        lines = _table("journal_lines")
+        for table_name, record_id in self.adjust:
+            archive.watch(table_name, [record_id])
+        archive.watch("sales_invoice_lines", self.credited_lines)
+        archive.watch("cost_layers", self.layers)
+        archive.watch("stock_reservations", self.unrelease)
+        for chunk in _chunks(self.unconsume):
+            archive.watch(
+                "stock_reservations",
+                self.db.scalars(
+                    select(holds.c.id).where(holds.c.sales_order_line_fk.in_(chunk))
+                ).all(),
+            )
+        for subledger, party, account in self.subledger:
+            archive.watch(
+                "subledger_balances",
+                self.db.scalars(
+                    select(balances.c.id).where(
+                        balances.c.business_id == self.deletion.business_id,
+                        balances.c.subledger == subledger,
+                        balances.c.party_fk == party,
+                        balances.c.account_fk == account,
+                    )
+                ).all(),
+            )
+        archive.watch("journal_entries", self.unreverse)
+        for chunk in _chunks(self.unreverse):
+            archive.watch(
+                "journal_lines",
+                self.db.scalars(select(lines.c.id).where(lines.c.entry_fk.in_(chunk))).all(),
+            )
+        archive.watch("customer_deposits", self.deposits)
+        archive.watch("sales_invoices", self.invoices)
+        archive.watch("supplier_invoices", self.supplier_invoices)
+        archive.watch("pos_sales", self.sales)
+        archive.watch("purchase_orders", self.purchase_orders)
+        archive.watch("tax_obligations", self.obligations)
+        order_lines = _table("sales_order_lines")
+        named = {
+            record_id for table_name, record_id in self.adjust if table_name == "sales_order_lines"
+        } | set(self.unconsume)
+        orders = set(self.sales_orders)
+        for chunk in _chunks(named):
+            orders.update(
+                self.db.scalars(
+                    select(order_lines.c.order_fk).where(order_lines.c.id.in_(chunk))
+                ).all()
+            )
+        archive.watch("sales_orders", orders)
+        for chunk in _chunks(orders):
+            archive.watch(
+                "sales_order_lines",
+                self.db.scalars(
+                    select(order_lines.c.id).where(order_lines.c.order_fk.in_(chunk))
+                ).all(),
+            )
+
     # -- applying, once the rows have gone -----------------------------------------------
 
     def apply(self) -> None:
-        from nickland.application.services.orders import SalesOrderService
-        from nickland.application.services.receivables import ReceivablesService
-        from nickland.application.services.supplier_billing import SupplierBillingService
-        from nickland.application.services.taxation import TaxService
         from nickland.domain.money import money
-        from nickland.domain.orders import PurchaseOrderState
         from nickland.persistence.finance_models import (
-            CustomerDeposit,
-            SalesInvoice,
             SalesInvoiceLine,
         )
         from nickland.persistence.inventory_models import CostLayer, StockReservation
         from nickland.persistence.ledger_models import SubledgerBalance
         from nickland.persistence.order_models import (
-            PurchaseOrder,
-            SalesOrder,
             SalesOrderLine,
-            SupplierInvoice,
         )
-        from nickland.persistence.pos_models import PosSale
 
         db = self.db
         clock = self.deletion.clock
@@ -1671,40 +1766,6 @@ class _Repairs:
                 released.state = "active"
         db.flush()
 
-        receivables = ReceivablesService(db, clock=clock)
-        for deposit_id in self.deposits:
-            deposit = db.get(CustomerDeposit, deposit_id)
-            if deposit is not None:
-                deposit.state = receivables._deposit_state(deposit).value
-        for invoice_id in self.invoices:
-            invoice = db.get(SalesInvoice, invoice_id)
-            if invoice is not None and invoice.state not in ("draft", "cancelled"):
-                receivables._settle_state(invoice)
-        billing = SupplierBillingService(db, clock=clock)
-        for invoice_id in self.supplier_invoices:
-            supplier_invoice = db.get(SupplierInvoice, invoice_id)
-            if supplier_invoice is not None:
-                billing._settle_state(supplier_invoice)
-        for sale_id in self.sales:
-            sale = db.get(PosSale, sale_id)
-            if sale is None or sale.state not in ("refunded", "partially_refunded", "voided"):
-                continue
-            if all(line.quantity_refunded <= ZERO for line in sale.lines):
-                sale.state = "completed"
-                sale.void_reason = None
-            else:
-                sale.state = "partially_refunded"
-        for order_id in self.purchase_orders:
-            purchase = db.get(PurchaseOrder, order_id)
-            if purchase is None or purchase.state not in ("partially_received", "received"):
-                continue
-            ordered = sum((line.quantity_ordered for line in purchase.lines), ZERO)
-            received = sum((line.quantity_received for line in purchase.lines), ZERO)
-            if received <= ZERO:
-                purchase.state = PurchaseOrderState.ISSUED.value
-            elif received < ordered:
-                purchase.state = PurchaseOrderState.PARTIALLY_RECEIVED.value
-        orders = SalesOrderService(db, clock=clock)
         touched = set(self.sales_orders)
         for (table_name, record_id), _changes in self.adjust.items():
             if table_name == "sales_order_lines":
@@ -1715,13 +1776,85 @@ class _Repairs:
             line = db.get(SalesOrderLine, order_line)
             if line is not None:
                 touched.add(line.order_fk)
-        for order_id in touched:
-            order = db.get(SalesOrder, order_id)
-            if order is not None and order.lines:
-                orders._refresh_position(order)
-        if self.obligations:
-            TaxService(db, clock=clock)._refresh_obligations(business_id, set(self.obligations))
-        db.flush()
+        _refresh_states(
+            db,
+            business_id,
+            clock,
+            deposits=self.deposits,
+            invoices=self.invoices,
+            supplier_invoices=self.supplier_invoices,
+            sales=self.sales,
+            purchase_orders=self.purchase_orders,
+            sales_orders=touched,
+            obligations=self.obligations,
+        )
+
+
+def _refresh_states(
+    db: DbSession,
+    business_id: uuid.UUID,
+    clock: Clock,
+    *,
+    deposits: Iterable[uuid.UUID],
+    invoices: Iterable[uuid.UUID],
+    supplier_invoices: Iterable[uuid.UUID],
+    sales: Iterable[uuid.UUID],
+    purchase_orders: Iterable[uuid.UUID],
+    sales_orders: Iterable[uuid.UUID],
+    obligations: Iterable[uuid.UUID],
+) -> None:
+    """Work out again the state each record's figures leave it in."""
+    from nickland.application.services.orders import SalesOrderService
+    from nickland.application.services.receivables import ReceivablesService
+    from nickland.application.services.supplier_billing import SupplierBillingService
+    from nickland.application.services.taxation import TaxService
+    from nickland.domain.orders import PurchaseOrderState
+    from nickland.persistence.finance_models import CustomerDeposit, SalesInvoice
+    from nickland.persistence.order_models import PurchaseOrder, SalesOrder, SupplierInvoice
+    from nickland.persistence.pos_models import PosSale
+
+    receivables = ReceivablesService(db, clock=clock)
+    for deposit_id in deposits:
+        deposit = db.get(CustomerDeposit, deposit_id)
+        if deposit is not None:
+            deposit.state = receivables._deposit_state(deposit).value
+    for invoice_id in invoices:
+        invoice = db.get(SalesInvoice, invoice_id)
+        if invoice is not None and invoice.state not in ("draft", "cancelled"):
+            receivables._settle_state(invoice)
+    billing = SupplierBillingService(db, clock=clock)
+    for invoice_id in supplier_invoices:
+        supplier_invoice = db.get(SupplierInvoice, invoice_id)
+        if supplier_invoice is not None:
+            billing._settle_state(supplier_invoice)
+    for sale_id in sales:
+        sale = db.get(PosSale, sale_id)
+        if sale is None or sale.state not in ("refunded", "partially_refunded", "voided"):
+            continue
+        if all(line.quantity_refunded <= ZERO for line in sale.lines):
+            sale.state = "completed"
+            sale.void_reason = None
+        elif any(line.quantity_refunded < line.quantity for line in sale.lines):
+            sale.state = "partially_refunded"
+    for order_id in purchase_orders:
+        purchase = db.get(PurchaseOrder, order_id)
+        if purchase is None or purchase.state not in ("issued", "partially_received", "received"):
+            continue
+        ordered = sum((line.quantity_ordered for line in purchase.lines), ZERO)
+        received = sum((line.quantity_received for line in purchase.lines), ZERO)
+        if received <= ZERO:
+            purchase.state = PurchaseOrderState.ISSUED.value
+        elif received < ordered:
+            purchase.state = PurchaseOrderState.PARTIALLY_RECEIVED.value
+    orders = SalesOrderService(db, clock=clock)
+    for order_id in sales_orders:
+        order = db.get(SalesOrder, order_id)
+        if order is not None and order.lines:
+            orders._refresh_position(order)
+    owed: set[uuid.UUID | None] = set(obligations)
+    if owed:
+        TaxService(db, clock=clock)._refresh_obligations(business_id, owed)
+    db.flush()
 
 
 def _rebuild_stock(

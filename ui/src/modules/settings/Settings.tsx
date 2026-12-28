@@ -4,6 +4,7 @@ import { NavLink, Route, Routes } from 'react-router-dom';
 
 import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { EmptyState } from '@/components/primitives';
+import { Documents } from '@/modules/documents/Documents';
 import { Appearance } from '@/modules/settings/Appearance';
 import { BusinessSettings } from '@/modules/settings/BusinessSettings';
 import { CustomFields } from '@/modules/settings/CustomFields';
@@ -26,6 +27,7 @@ const AREAS: Area[] = [
   { path: 'users', label: 'Users', permission: 'user.view', element: <Users /> },
   { path: 'access', label: 'Access control', permission: 'user.view', element: <AccessControl /> },
   { path: 'appearance', label: 'Appearance', permission: 'business.view', element: <Appearance /> },
+  { path: 'documents', label: 'Documents', permission: 'document.view', element: <Documents /> },
   { path: 'numbering', label: 'Document numbering', permission: 'business.view', element: <Numbering /> },
   { path: 'custom-fields', label: 'Custom fields', permission: 'business.view', element: <CustomFields /> },
   { path: 'import', label: 'Import', permission: 'product.view', element: <DataImport /> },

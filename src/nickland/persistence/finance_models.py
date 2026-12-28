@@ -21,6 +21,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -403,6 +404,19 @@ class Expense(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin, Bran
     analysis_code_fk: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     hold_reason: Mapped[str | None] = mapped_column(Text)
     """Why it waits for approval: its size, or a budget it would exceed."""
+    sales_order_fk: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("sales_orders.id", ondelete="RESTRICT"), index=True
+    )
+    """The customer's order it was spent on, where it was spent on one."""
+    cost_kind: Mapped[str | None] = mapped_column(String(20))
+    """What kind of order cost it is: transport, duty, a toll."""
+    without_receipt: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    """No receipt could be had: a certificate of honour stands in for it."""
+    certificate_fk: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("issued_documents.id", ondelete="SET NULL")
+    )
 
     __table_args__ = (
         UniqueConstraint("business_id", "number", name=None),

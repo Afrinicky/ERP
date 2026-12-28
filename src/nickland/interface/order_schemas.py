@@ -155,6 +155,8 @@ class SalesOrderReply(Reply):
     stage: str = "to_source"
     ordered_on: date
     required_by: date | None
+    payment_due_on: date | None = None
+    """When what it owes falls due: from the bill once delivered, else as agreed."""
     currency_code: str
     precision: int
     payment_plan: str

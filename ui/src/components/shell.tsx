@@ -77,7 +77,6 @@ const GROUPS: Group[] = [
 const MORE: Destination[] = [
   { to: '/taxation', label: 'Tax', icon: 'taxation', permission: 'tax.view' },
   { to: '/affiliates', label: 'Affiliates', icon: 'affiliates', permission: 'affiliate.view' },
-  { to: '/documents', label: 'Documents', icon: 'documents', permission: 'document.view' },
   { to: '/planning', label: 'Planning', icon: 'planning', permission: 'report.view' },
 ];
 
@@ -135,6 +134,8 @@ const VIEWS: { to: string; label: string; within: string; permission?: string }[
   { to: '/finance?tab=treasury', label: 'Cash and bank', within: 'Finance', permission: 'journal.view' },
   { to: '/finance?tab=statements', label: 'Financial statements', within: 'Finance', permission: 'report.view' },
   { to: '/finance?tab=accounts', label: 'Chart of accounts', within: 'Finance', permission: 'account.view' },
+  { to: '/settings/documents', label: 'Documents', within: 'Settings', permission: 'document.view' },
+  { to: '/settings/documents?tab=issued', label: 'Issued documents', within: 'Settings', permission: 'document.view' },
   { to: '/settings/users', label: 'Users', within: 'Settings', permission: 'user.view' },
   { to: '/settings/import', label: 'Import', within: 'Settings', permission: 'product.view' },
   { to: '/settings/backup', label: 'Backup and restore', within: 'Settings', permission: 'health.view' },

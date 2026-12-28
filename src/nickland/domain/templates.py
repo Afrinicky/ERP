@@ -1362,6 +1362,25 @@ def default_sections(kind: DocumentKind, *, priced: bool) -> tuple[Section, ...]
         Section(id="title", kind=SectionKind.TITLE, title=kind.heading),
         Section(id="parties", kind=SectionKind.PARTIES, title="Parties"),
     ]
+    if kind is DocumentKind.HONOUR_CERTIFICATE:
+        columns = (
+            _column("line_number", "#", "line.number", 6),
+            _column("line_description", "Payment", "line.description", 72),
+            _column("line_total", "Amount", "line.total", 22),
+        )
+        return (
+            *sections,
+            Section(
+                id="items",
+                kind=SectionKind.ITEMS,
+                title="Payments",
+                columns=columns,
+                keep_together=False,
+            ),
+            Section(id="totals", kind=SectionKind.TOTALS, title="Totals"),
+            Section(id="notes", kind=SectionKind.NOTES, title="Notes"),
+            Section(id="signatures", kind=SectionKind.SIGNATURES, title="Signatures"),
+        )
     if kind in GOODS_DOCUMENTS:
         sections.append(Section(id="delivery", kind=SectionKind.DELIVERY, title="Delivery"))
     sections.append(

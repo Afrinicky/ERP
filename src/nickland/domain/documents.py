@@ -11,10 +11,12 @@ that what a document is allowed to disclose is decided once rather than per temp
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
+from typing import Any
 
 from nickland.domain.errors import ValidationError
 from nickland.domain.money import ZERO, money
@@ -37,6 +39,8 @@ class DocumentKind(StrEnum):
     CREDIT_NOTE = "credit_note"
     PICK_LIST = "pick_list"
     """The storekeeper's list of what to take from where, per PRD §6.9. Internal."""
+    HONOUR_CERTIFICATE = "honour_certificate"
+    """Stands in for a receipt that could not be had. Internal: it supports a cost."""
 
     @property
     def heading(self) -> str:
@@ -67,6 +71,7 @@ class DocumentKind(StrEnum):
             DocumentKind.PURCHASE_ORDER,
             DocumentKind.GOODS_RECEIVED_NOTE,
             DocumentKind.PAYMENT_VOUCHER,
+            DocumentKind.HONOUR_CERTIFICATE,
         )
 
 
@@ -104,6 +109,7 @@ _HEADINGS: dict[DocumentKind, str] = {
     DocumentKind.PAYMENT_VOUCHER: "Payment Voucher",
     DocumentKind.CREDIT_NOTE: "Credit Note",
     DocumentKind.PICK_LIST: "Pick List",
+    DocumentKind.HONOUR_CERTIFICATE: "Certificate of Honour",
 }
 
 
@@ -229,6 +235,92 @@ _GEOMETRY: dict[PageFormat, PageGeometry] = {
 # --------------------------------------------------------------------------------------
 # The render model
 # --------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentLayout:
+    """How large the type and the signatures print and how far apart things stand.
+
+    One choice for the whole business, applied to every document on paper stock.
+    """
+
+    text_size: Decimal = Decimal("10.5")
+    """The body text, in points."""
+    section_spacing: Decimal = Decimal("6")
+    """Between one part of the document and the next, in millimetres."""
+    signature_height: Decimal = Decimal("20")
+    """How tall a signature prints, in millimetres."""
+    signature_gap: Decimal = Decimal("16")
+    """Between one signature block and the one beside it, in millimetres."""
+    signature_space: Decimal = Decimal("12")
+    """Above the signature blocks, in millimetres."""
+    fitted: bool = False
+    """Drawn in to save a page: columns take the width their figures need, leaving the
+    rest to the descriptions, and a single signature sits beneath the totals. Never a
+    setting; ``closer`` turns it on."""
+
+    def __post_init__(self) -> None:
+        for name, (least, most) in LAYOUT_LIMITS.items():
+            value = getattr(self, name)
+            if not Decimal(least) <= value <= Decimal(most):
+                raise ValidationError(f"Enter a value from {least} to {most}.", field=name)
+
+    def closer(self, step: int) -> DocumentLayout:
+        """The layout drawn in, by ``step`` of ``CLOSEST``, to fit fewer pages.
+
+        Blank space goes first, then what stands on the page is arranged closer, and the
+        sizes chosen are kept. Only when that is not enough do the signatures and the type
+        come down, never below what reads well and is a signature a person would make. The
+        closest is the same whatever was chosen, so
+        choosing larger sizes never costs a page that smaller ones would not need.
+        """
+        blank = min(Decimal(1), Decimal(step) / _BLANK_STEPS)
+        arranged = _BLANK_STEPS + 1
+        sizes = max(Decimal(0), Decimal(step - arranged) / (CLOSEST - arranged))
+
+        def toward(chosen: Decimal, floor: str, share: Decimal) -> Decimal:
+            least = min(chosen, Decimal(floor))
+            return (chosen - (chosen - least) * share).quantize(Decimal("0.01"))
+
+        return replace(
+            self,
+            section_spacing=toward(self.section_spacing, "2", blank),
+            signature_space=toward(self.signature_space, "4", blank),
+            signature_height=toward(self.signature_height, "13", sizes),
+            text_size=toward(self.text_size, "8.5", sizes),
+            fitted=step >= arranged,
+        )
+
+    @classmethod
+    def from_dict(cls, stored: Mapping[str, Any] | None) -> DocumentLayout:
+        """From the stored setting. What is missing or unreadable keeps its default."""
+        found: dict[str, Any] = {}
+        for name, (least, most) in LAYOUT_LIMITS.items():
+            try:
+                value = Decimal(str((stored or {})[name]))
+            except (KeyError, ArithmeticError):
+                continue
+            if value.is_finite():
+                found[name] = min(max(value, Decimal(least)), Decimal(most))
+        return cls(**found)
+
+    def as_dict(self) -> dict[str, str]:
+        return {name: format(getattr(self, name), "f") for name in LAYOUT_LIMITS}
+
+
+_BLANK_STEPS = 4
+CLOSEST = 10
+"""How many steps a layout may be drawn in by. The first four give up blank space, the
+fifth arranges the page closer, and the rest bring the sizes down."""
+
+LAYOUT_LIMITS: dict[str, tuple[int, int]] = {
+    "text_size": (8, 14),
+    "section_spacing": (2, 15),
+    "signature_height": (8, 45),
+    "signature_gap": (5, 60),
+    "signature_space": (4, 60),
+}
+"""The least and most each part of the layout may be."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,6 +494,9 @@ class DocumentContext:
     notes: list[str] = field(default_factory=list)
     banking: list[BankAccount] = field(default_factory=list)
     mobile_money: list[tuple[str, str]] = field(default_factory=list)
+
+    layout: DocumentLayout = field(default_factory=DocumentLayout)
+    """The business's type size, spacing and signature sizes."""
 
     watermark: str | None = None
     """Set on a preview, which is never issuable, per PRD §6.6."""

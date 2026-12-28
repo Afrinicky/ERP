@@ -19,6 +19,7 @@ from nickland.domain.finance import (
     ExpenseState,
     FinancialAccountKind,
     InvoiceState,
+    OrderCostKind,
     TreasuryMovementKind,
 )
 from nickland.domain.money import money
@@ -229,6 +230,12 @@ def expense(names: Names, item: Expense) -> ExpenseReply:
         duplicate_reason=item.duplicate_reason,
         hold_reason=item.hold_reason,
         settled_on=item.settled_on,
+        sales_order_id=item.sales_order_fk,
+        order_number=names.order(item.sales_order_fk),
+        cost_kind=item.cost_kind,
+        cost_label=OrderCostKind(item.cost_kind).label if item.cost_kind else None,
+        without_receipt=item.without_receipt,
+        certificate_id=item.certificate_fk,
     )
 
 

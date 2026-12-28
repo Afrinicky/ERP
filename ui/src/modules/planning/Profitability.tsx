@@ -88,7 +88,8 @@ export function Profitability() {
                   <th className="numeric">Cost of goods</th>
                   <th className="numeric">Gross contribution</th>
                   <th className="numeric">Commission</th>
-                  <th className="numeric">After commission</th>
+                  <th className="numeric">Order costs</th>
+                  <th className="numeric">Contribution</th>
                   {data.allocated ? (
                     <>
                       <th className="numeric">
@@ -169,6 +170,7 @@ function Row({
       <td className="numeric">{money(row.cost, currency)}</td>
       <td className="numeric">{money(row.gross, currency)}</td>
       <td className="numeric">{money(row.commission, currency)}</td>
+      <td className="numeric">{money(row.order_costs, currency)}</td>
       <td className="numeric">{money(row.after_commission, currency)}</td>
       {allocated ? (
         <>

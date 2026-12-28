@@ -306,6 +306,50 @@ class OrganisationService:
         self._db.flush()
         return address
 
+    LOCATION = ("line_one", "line_two", "city", "region", "digital_address", "country")
+    """The parts of the business's own address, as Settings asks for them."""
+
+    def _own_address(self, actor: AnyActor) -> Address | None:
+        return self._db.scalar(
+            select(Address)
+            .where(
+                Address.business_id == actor.business_id,
+                Address.owner_type == "business",
+                Address.owner_id == actor.business_id,
+            )
+            .order_by(Address.created_at)
+        )
+
+    def location(self, actor: AnyActor) -> dict[str, str | None]:
+        """Where the business is, which its documents print under its name."""
+        actor.require("business.view")
+        address = self._own_address(actor)
+        return {name: getattr(address, name, None) for name in self.LOCATION}
+
+    def set_location(self, actor: AnyActor, values: Mapping[str, str | None]) -> None:
+        business = self.get_business(actor)
+        before = self.location(actor)
+        existing = self._own_address(actor)
+        after = {name: (values.get(name) or "").strip() or None for name in self.LOCATION}
+        self.set_address(
+            actor,
+            owner_type="business",
+            owner_id=business.id,
+            purpose=existing.purpose if existing else "registered",
+            values=dict(after),
+            is_primary=True,
+        )
+        if before != after:
+            self._audit.record(
+                actor,
+                "business_location_changed",
+                entity_type="business",
+                entity_id=business.id,
+                entity_label="Business location",
+                before=before,
+                after=after,
+            )
+
     # -- preferences ------------------------------------------------------------------
 
     PREFERENCES: Mapping[str, tuple[str, bool]] = {

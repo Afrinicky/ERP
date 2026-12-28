@@ -31,6 +31,7 @@ from nickland.domain.finance import (
     ExpenseSettlement,
     ExpenseState,
     Frequency,
+    OrderCostKind,
     advance,
     assert_classified,
 )
@@ -40,6 +41,7 @@ from nickland.persistence.catalogue_models import Party
 from nickland.persistence.finance_models import Expense, FinancialAccount, RecurringExpense
 from nickland.persistence.ledger_models import Account, AccountGroup
 from nickland.persistence.models import Business, Setting, User
+from nickland.persistence.order_models import SalesOrder
 from nickland.persistence.tax_models import TaxAuthority
 from nickland.platform.clock import Clock, SystemClock, business_date
 
@@ -63,6 +65,11 @@ class ExpenseDraft:
     duplicate_reason: str | None = None
     evidence_attachment_id: uuid.UUID | None = None
     analysis_code_id: uuid.UUID | None = None
+    sales_order_id: uuid.UUID | None = None
+    """The customer's order it was spent on."""
+    cost_kind: OrderCostKind | str | None = None
+    without_receipt: bool = False
+    """No receipt could be had, so a certificate of honour stands in for it."""
 
 
 @dataclass(slots=True)
@@ -177,9 +184,21 @@ class ExpenseService:
                 raise ValidationError("A staff claim names who is owed.", field="employee_id")
         incurred_on = draft.incurred_on or self._today(business_id)
         reference = (draft.payee_reference or "").strip() or None
+        cost_kind = OrderCostKind(draft.cost_kind) if draft.cost_kind else None
+        order = None
+        if draft.sales_order_id is not None:
+            order = self._db.get(SalesOrder, draft.sales_order_id)
+            if order is None or order.business_id != business_id:
+                raise NotFoundError("Order not found.")
 
-        duplicate = self._duplicate_of(
-            business_id, payee, party, reference, money(net + tax), incurred_on
+        # Two tolls of the same amount on one trip are two payments: a cost of an order is
+        # a duplicate only when it repeats a receipt number.
+        duplicate = (
+            None
+            if order is not None and reference is None
+            else self._duplicate_of(
+                business_id, payee, party, reference, money(net + tax), incurred_on
+            )
         )
         reason = (draft.duplicate_reason or "").strip() or None
         if duplicate is not None and reason is None:
@@ -220,6 +239,9 @@ class ExpenseService:
             recurring_fk=recurring_id,
             evidence_attachment_fk=draft.evidence_attachment_id,
             analysis_code_fk=draft.analysis_code_id,
+            sales_order_fk=order.id if order else None,
+            cost_kind=cost_kind.value if cost_kind else None,
+            without_receipt=draft.without_receipt,
         )
         self._db.add(expense)
         self._db.flush()
@@ -259,6 +281,7 @@ class ExpenseService:
                 "total": str(expense.total),
                 "settlement": settlement.value,
                 "state": expense.state,
+                **({"order": order.number} if order else {}),
             },
         )
         return expense
@@ -375,12 +398,19 @@ class ExpenseService:
         return expense
 
     def expenses(
-        self, actor: AnyActor, *, state: str | None = None, limit: int = 200
+        self,
+        actor: AnyActor,
+        *,
+        state: str | None = None,
+        sales_order_id: uuid.UUID | None = None,
+        limit: int = 200,
     ) -> list[Expense]:
         actor.require_any("expense.manage", "expense.approve", "journal.view")
         query = select(Expense).where(Expense.business_id == actor.business_id)
         if state:
             query = query.where(Expense.state == state)
+        if sales_order_id:
+            query = query.where(Expense.sales_order_fk == sales_order_id)
         return list(
             self._db.scalars(
                 query.order_by(Expense.incurred_on.desc(), Expense.number.desc()).limit(
