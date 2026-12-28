@@ -106,7 +106,9 @@ def get_unit_of_work(runtime: RuntimeDependency) -> Iterator[Session]:
     """One transaction per request.
 
     Commits when the handler returns, rolls back on any exception, so a failed
-    operation leaves no partial write.
+    operation leaves no partial write. The commit comes before the answer is sent: a
+    client told something is saved can ask for it at once, and one whose save failed is
+    told so.
     """
     session = runtime.session_factory()
     try:
@@ -119,7 +121,7 @@ def get_unit_of_work(runtime: RuntimeDependency) -> Iterator[Session]:
         session.close()
 
 
-SessionDependency = Annotated[Session, Depends(get_unit_of_work)]
+SessionDependency = Annotated[Session, Depends(get_unit_of_work, scope="function")]
 
 
 def verify_local_token(
