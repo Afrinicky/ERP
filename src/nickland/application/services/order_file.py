@@ -199,23 +199,19 @@ class OrderFileService:
 
     def money_of(self, order: SalesOrder) -> OrderMoney:
         invoices = self._all(SalesInvoice, SalesInvoice.sales_order_fk == order.id)
-        credited = sum(
-            (
-                note.net
-                for note in self._all(
-                    CustomerCreditNote,
-                    CustomerCreditNote.invoice_fk.in_([invoice.id for invoice in invoices]),
-                )
-            ),
-            ZERO,
+        notes = self._all(
+            CustomerCreditNote,
+            CustomerCreditNote.invoice_fk.in_([invoice.id for invoice in invoices]),
         )
-        cancelled = ZERO
+        credited = sum((note.net for note in notes), ZERO)
+        credited_gross = sum((note.total for note in notes), ZERO)
+        written_off = sum((invoice.amount_written_off for invoice in invoices), ZERO)
+        cancelled, cancelled_gross = order.never_billed
         goods = commission = ZERO
         estimated = False
         for line in order.lines:
             ordered = line.quantity_ordered or Decimal(1)
             live = line.quantity_ordered - line.quantity_cancelled
-            cancelled += line.line_total * line.quantity_cancelled / ordered
             if live <= ZERO:
                 continue
             unit = self._profit.actual_unit_cost(line)
@@ -236,14 +232,10 @@ class OrderFileService:
             goods_estimated=estimated,
             costs=money(sum((cost.net for cost in self._costs(order)), ZERO)),
             commission=money(commission),
-            lost=money(
-                sum(
-                    (invoice.amount_written_off for invoice in invoices),
-                    ZERO,
-                )
-            ),
-            payable=ZERO if void else money(order.total_payable),
-            received=settled.paid,
+            lost=money(written_off),
+            payable=ZERO if void else money(order.total_payable - cancelled_gross - credited_gross),
+            # What is settled by a credit note or written off was never received.
+            received=money(settled.paid - credited_gross - written_off),
             outstanding=ZERO if void else settled.balance,
         )
 

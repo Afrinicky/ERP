@@ -197,6 +197,9 @@ class CreditDraft:
     invoice_id: uuid.UUID
     lines: list[CreditLineDraft]
     reason: str
+    release_paid: bool = False
+    """Credit what was already paid for as well, freeing the payment for a refund or
+    another invoice. Otherwise no more than is still owed is credited."""
 
 
 # -- views ----------------------------------------------------------------------------------
@@ -404,8 +407,8 @@ class ReceivablesService:
         )
 
     def credit_returned(self, actor: AnyActor, order_id: uuid.UUID, *, reason: str) -> None:
-        """Take off what the customer owes the goods they sent back and will not have
-        replaced. What they have already paid for is left for a refund to settle."""
+        """Credit the goods the customer sent back and will not have replaced. What they had
+        already paid for them stays theirs, on the payment, to refund or use elsewhere."""
         order = self._order(actor, order_id)
         for line in order.lines:
             billed = list(
@@ -425,8 +428,7 @@ class ReceivablesService:
                 if quantity <= ZERO:
                     continue
                 invoice = self.require_invoice(actor, item.invoice_fk)
-                worth = money((item.net + item.tax) * quantity / item.quantity)
-                if worth > money(invoice.outstanding):
+                if invoice.amount_written_off > ZERO:
                     continue
                 self.credit(
                     actor,
@@ -434,6 +436,7 @@ class ReceivablesService:
                         invoice_id=invoice.id,
                         lines=[CreditLineDraft(invoice_line_id=item.id, quantity=quantity)],
                         reason=reason,
+                        release_paid=True,
                     ),
                 )
                 excess = money(excess - quantity)
@@ -648,7 +651,7 @@ class ReceivablesService:
         billed = sum((item.total - item.amount_credited for item in before), ZERO) + sum(
             (item.net + item.tax for item in invoice.lines), ZERO
         )
-        apart = present(order.total_payable, precision) - billed
+        apart = present(order.total_payable - order.never_billed[1], precision) - billed
         if apart == ZERO or abs(apart) > rounding_allowance(len(order.lines), precision):
             return
         largest = max(invoice.lines, key=lambda item: item.net)
@@ -1490,6 +1493,8 @@ class ReceivablesService:
             raise ValidationError("A credit note credits at least one line.", field="lines")
         tax_total = money(sum(tax_totals.values(), ZERO))
         total = money(net_total + tax_total)
+        if draft.release_paid and total > money(invoice.outstanding):
+            self._release(actor, invoice, money(total - invoice.outstanding))
         if total > money(invoice.outstanding):
             raise ConflictError(
                 f"{money(invoice.outstanding)} of {invoice.number} is outstanding. Credit no more "
@@ -2063,6 +2068,74 @@ class ReceivablesService:
         receipt.allocated = money(receipt.allocated + amount)
         invoice.amount_received = money(invoice.amount_received + amount)
         self._settle_state(invoice)
+
+    def _release(self, actor: AnyActor, invoice: SalesInvoice, amount: Decimal) -> None:
+        """Take back from an invoice what was paid on it, the latest payment first.
+
+        A payment stays the customer's: a receipt's share becomes unapplied, still a credit
+        on their account, and a deposit's goes back to being held, by a posting of its own.
+        """
+        left = amount
+        for allocation in self._db.scalars(
+            select(ReceiptAllocation)
+            .where(ReceiptAllocation.invoice_fk == invoice.id)
+            .order_by(ReceiptAllocation.allocated_on.desc(), ReceiptAllocation.id.desc())
+        ).all():
+            part = min(left, allocation.amount)
+            if part <= ZERO:
+                continue
+            receipt = allocation.receipt
+            allocation.amount = money(allocation.amount - part)
+            allocation.withheld = min(allocation.withheld, allocation.amount)
+            if allocation.amount <= ZERO:
+                receipt.allocations.remove(allocation)
+            receipt.allocated = money(receipt.allocated - part)
+            invoice.amount_received = money(invoice.amount_received - part)
+            left = money(left - part)
+        for application in self._db.scalars(
+            select(DepositApplication)
+            .where(DepositApplication.invoice_fk == invoice.id)
+            .order_by(DepositApplication.applied_on.desc(), DepositApplication.id.desc())
+        ).all():
+            part = min(left, application.amount)
+            if part <= ZERO:
+                continue
+            deposit = self._db.get(CustomerDeposit, application.deposit_fk)
+            assert deposit is not None
+            application.amount = money(application.amount - part)
+            deposit.applied = money(deposit.applied - part)
+            deposit.state = self._deposit_state(deposit).value
+            invoice.amount_received = money(invoice.amount_received - part)
+            left = money(left - part)
+            self._post(
+                actor,
+                narration=f"Deposit {deposit.number} released from {invoice.number}",
+                lines=[
+                    EntryLine(
+                        TRADE_RECEIVABLES,
+                        Side.DEBIT,
+                        part,
+                        f"Deposit {deposit.number}",
+                        party_id=invoice.customer_fk,
+                        subledger=SubledgerKind.CUSTOMER,
+                    ),
+                    EntryLine(
+                        CUSTOMER_DEPOSITS,
+                        Side.CREDIT,
+                        part,
+                        f"Released from {invoice.number}",
+                        party_id=deposit.customer_fk,
+                        subledger=SubledgerKind.CUSTOMER,
+                    ),
+                ],
+                on=self._today(invoice.business_id),
+                source=JournalSource.RECEIPT,
+                reference=deposit.number,
+                source_id=application.id,
+                key=f"deposit_release:{application.id}:{application.amount}",
+            )
+        self._settle_state(invoice)
+        self._db.flush()
 
     def _settle_state(self, invoice: SalesInvoice) -> None:
         invoice.state = invoice_state(

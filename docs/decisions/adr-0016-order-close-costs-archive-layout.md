@@ -77,3 +77,10 @@ The owner reported these problems on 27 December 2026:
 
 - The archive holds what was deleted, so deleting no longer frees the space it took.
 - An invoice line can differ by a pesewa or so from its quantity times its price.
+
+## Goods sent back after billing
+
+Goods returned for good are credited in full, whether or not they were paid for. What had
+been paid on them stays the customer's: the receipt's share becomes unapplied, and a
+deposit's is held again, to refund or use on another bill. The order's figures take a
+cancelled quantity off either as never billed or through its credit note, never both.

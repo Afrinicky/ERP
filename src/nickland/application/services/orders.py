@@ -466,8 +466,12 @@ class SalesOrderService:
         else:
             # Before an invoice, deposits are cash alone: the customer will still deduct
             # its withholding, recognised once the invoice is issued.
-            withholding = min(order.withholding_expected, max(order.total_payable - paid, ZERO))
-        balance = max(order.total_payable - paid, ZERO)
+            withholding = min(
+                order.withholding_expected,
+                max(order.total_payable - order.never_billed[1] - paid, ZERO),
+            )
+        payable = order.total_payable - order.never_billed[1]
+        balance = max(payable - paid, ZERO)
         if (
             invoices
             and all(

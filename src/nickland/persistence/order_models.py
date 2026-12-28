@@ -128,6 +128,20 @@ class SalesOrder(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin, B
         order_by="SalesOrderLine.position",
     )
 
+    @property
+    def never_billed(self) -> tuple[Decimal, Decimal]:
+        """What was cancelled before it was billed, before tax and with it. Goods cancelled
+        after that are taken off by a credit note instead, so are never counted twice."""
+        net = tax = Decimal(0)
+        for line in self.lines:
+            if line.quantity_ordered <= 0:
+                continue
+            quantity = min(line.quantity_cancelled, line.quantity_ordered - line.quantity_invoiced)
+            if quantity > 0:
+                net += line.line_total * quantity / line.quantity_ordered
+                tax += line.tax_amount * quantity / line.quantity_ordered
+        return net, net + tax
+
     __table_args__ = (
         UniqueConstraint("business_id", "number", name=None),
         Index("ix_sales_orders_customer", "business_id", "customer_fk"),

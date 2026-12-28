@@ -235,6 +235,95 @@ class TestTheOrderCloses:
         assert walk.pro_forma["number"] in [item["number"] for item in found]
 
 
+class TestGoodsComeBack:
+    """Goods sent back for good are taken off once: from the bill, the profit and the debt."""
+
+    def _delivered(self, walk: Walk, **deposit: Any) -> tuple[Any, Decimal]:
+        walk.buy()
+        if deposit:
+            _ok(
+                walk.client.post(
+                    f"{API}/receivables/deposits",
+                    json={
+                        "customer_id": walk.customer["id"],
+                        "sales_order_id": walk.order["id"],
+                        **deposit,
+                    },
+                )
+            )
+        shipment = walk.deliver()
+        return shipment, D(walk.now()["total_payable"]).quantize(D("0.01"))
+
+    def _send_back(self, walk: Walk, shipment: Any, quantity: str) -> None:
+        _ok(
+            walk.client.post(
+                f"{API}/dispatch/shipments/{shipment['id']}/lines/"
+                f"{shipment['lines'][0]['id']}/return",
+                json={"quantity": quantity, "reason": "Not needed", "replacement_owed": False},
+            )
+        )
+
+    def _owed(self, walk: Walk) -> Decimal:
+        """What the ledger says the customer owes; below zero, what they are owed."""
+        statement = _ok(
+            walk.client.get(
+                f"{API}/receivables/customers/{walk.customer['id']}/statement",
+                params={"start": "2020-01-01", "end": "2030-12-31"},
+            )
+        )
+        return D(statement["closing"])
+
+    def test_a_return_before_payment_is_counted_once(self, walk: Walk) -> None:
+        shipment, agreed = self._delivered(walk)
+        before = walk.file()["order"]["money"]
+        self._send_back(walk, shipment, "1")
+        after = walk.file()["order"]["money"]
+        assert abs(D(after["revenue"]) - D(before["revenue"]) * D("0.75")) <= D("0.01")
+        assert D(after["goods"]) == D(before["goods"]) * D("0.75")
+        assert abs(D(after["payable"]) - agreed * D("0.75")) <= D("0.02")
+        assert D(after["received"]) == D("0")
+        assert abs(D(after["outstanding"]) - D(after["payable"])) <= D("0.01")
+        assert D(walk.now()["balance_due"]) == self._owed(walk)
+
+    def test_a_part_paid_return_leaves_only_what_was_overpaid(self, walk: Walk) -> None:
+        """60% paid and half the goods sent back: nothing is owed, a tenth is theirs."""
+        shipment, agreed = self._delivered(walk)
+        paid = (agreed * D("0.6")).quantize(D("0.01"))
+        receipt = walk.pay(amount=str(paid))
+        self._send_back(walk, shipment, "2")
+
+        now = walk.now()
+        assert D(now["balance_due"]) == D("0")
+        assert now["stage"] == "completed"
+        kept = next(
+            item
+            for item in _ok(walk.client.get(f"{API}/receivables/receipts"))
+            if item["id"] == receipt["id"]
+        )
+        spare = D(kept["unapplied"])
+        assert abs(spare - agreed * D("0.1")) <= D("0.02")
+        assert self._owed(walk) == -spare
+        figures = walk.file()["order"]["money"]
+        assert D(figures["outstanding"]) == D("0")
+        assert abs(D(figures["received"]) - D(figures["payable"])) <= D("0.02")
+
+        _ok(
+            walk.client.post(
+                f"{API}/receivables/receipts/{receipt['id']}/refund",
+                json={"amount": str(spare), "reason": "Goods returned"},
+            )
+        )
+        assert self._owed(walk) == D("0")
+
+    def test_a_deposit_on_returned_goods_is_held_again(self, walk: Walk) -> None:
+        shipment, agreed = self._delivered(walk, amount="5000")
+        self._send_back(walk, shipment, "4")
+        deposit = _ok(walk.client.get(f"{API}/receivables/deposits"))[0]
+        assert D(deposit["held"]) == D("5000")
+        assert agreed > D("5000")
+        assert D(walk.now()["balance_due"]) == D("0")
+
+
 class TestCostsAndTheOrderFile:
     def _spend(self, walk: Walk) -> list[Any]:
         return _ok(  # type: ignore[no-any-return]
