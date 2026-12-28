@@ -13,12 +13,12 @@ which is what makes a stored snapshot worth storing.
 from __future__ import annotations
 
 import html
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from nickland.documents.styles import page_stylesheet, roll_stylesheet
+from nickland.documents.styles import page_stylesheet, roll_stylesheet, signature_widths
 from nickland.domain.binding import (
     alignment_class,
     collections,
@@ -29,6 +29,7 @@ from nickland.domain.binding import (
     line_values,
 )
 from nickland.domain.documents import (
+    CLOSEST,
     BankAccount,
     DocumentContext,
     DocumentKind,
@@ -189,8 +190,8 @@ def _references(context: DocumentContext, options: TemplateOptions) -> str:
         rows.append(("Our reference", context.our_reference))
     if context.issuer.tax_identifier and options.prices_on(context.kind):
         rows.append(("VAT number", context.issuer.tax_identifier))
-    body = "".join(f"<dt>{_e(label)}</dt><dd>{_e(value)}</dd>" for label, value in rows)
-    return f'<div class="references"><dl>{body}</dl></div>'
+    body = "".join(f"<tr><th>{_e(label)}</th><td>{_e(value)}</td></tr>" for label, value in rows)
+    return f'<div class="references"><table>{body}</table></div>'
 
 
 def _parties(context: DocumentContext, options: TemplateOptions) -> str:
@@ -395,6 +396,11 @@ def _notes(context: DocumentContext, options: TemplateOptions) -> str:
     return f'<section class="block">{body}</section>'
 
 
+NARROW_PER_POINT = Decimal("5.2")
+"""Millimetres a signature block needs for each point of text to print its labels beside
+the values. Below that they are printed above them."""
+
+
 def _signature(
     role: str,
     name: str | None,
@@ -423,7 +429,7 @@ def _signature(
     )
 
 
-def _signatures(context: DocumentContext, options: TemplateOptions) -> str:
+def _signatures(context: DocumentContext, options: TemplateOptions, stock: PageFormat) -> str:
     """The business's own block, "Authorised by", signed by whoever issued the document,
     with "Prepared by" beside it where the business asks for it; then, on what the
     customer receives or signs for, a block for the customer."""
@@ -445,7 +451,7 @@ def _signatures(context: DocumentContext, options: TemplateOptions) -> str:
         )
     blocks.append(
         _signature(
-            "Authorised by",
+            "Certified by" if context.kind is DocumentKind.HONOUR_CERTIFICATE else "Authorised by",
             authoriser,
             signer.designation if signer else None,
             signer.signature_data_uri if signer else None,
@@ -454,6 +460,8 @@ def _signatures(context: DocumentContext, options: TemplateOptions) -> str:
     )
     if context.kind is DocumentKind.PICK_LIST:
         blocks.append(_signature("Checked by", None, None, None, None))
+    elif context.kind is DocumentKind.HONOUR_CERTIFICATE:
+        blocks.append(_signature("Approved by", None, None, None, None))
     elif context.kind not in (
         DocumentKind.PRO_FORMA,
         DocumentKind.QUOTATION,
@@ -470,7 +478,19 @@ def _signatures(context: DocumentContext, options: TemplateOptions) -> str:
                 None,
             )
         )
-    return f'<section class="signatures">{"".join(blocks)}</section>'
+    width, gap = signature_widths(stock, context.layout, len(blocks))
+    placed = [
+        block.replace(
+            '<div class="signature">',
+            f'<div class="signature" style="width:{width}mm'
+            + (f";margin-right:{gap}mm" if index < len(blocks) else "")
+            + '">',
+            1,
+        )
+        for index, block in enumerate(blocks, start=1)
+    ]
+    narrow = " signatures--narrow" if width < context.layout.text_size * NARROW_PER_POINT else ""
+    return f'<section class="signatures{narrow}">{"".join(placed)}</section>'
 
 
 def render_html(
@@ -507,7 +527,7 @@ def render_html(
     return f"""<!doctype html>
 <html lang="en-GB"><head><meta charset="utf-8" />
 <title>{_e(heading_of(context))} {_e(context.number)}</title>
-<style>{page_stylesheet(stock)}</style>
+<style>{page_stylesheet(stock, layout=context.layout)}</style>
 </head><body>
 {watermark}
 {footer}
@@ -519,7 +539,7 @@ def render_html(
 {_parties(context, chosen)}
 {_items(context, chosen)}
 {closing}
-{_signatures(context, chosen)}
+{_signatures(context, chosen, stock)}
 </body></html>
 """
 
@@ -558,18 +578,38 @@ def _table_from_columns(
     if not shown:
         return ""
 
+    written = [
+        [_cell(context, column, {**values, **row}) for column in shown] for row in rows_values
+    ]
+    # Fitted, a column of short values is given just the width they need, so that the
+    # widest column, the description, has the rest and runs to fewer lines.
+    widest = max(range(len(shown)), key=lambda at: shown[at].width_percent)
+    snug = {
+        at
+        for at in range(len(shown))
+        if context.layout.fitted
+        and at != widest
+        and all(len(cells[at]) <= SNUG_CHARACTERS for cells in written)
+    }
+
+    def width(at: int) -> str:
+        if at in snug:
+            return "width:1%;white-space:nowrap"
+        return "" if snug and at == widest else f"width:{shown[at].width_percent}%"
+
     headings = "".join(
         f'<th class="{alignment_class(column.alignment)}" '
-        f'style="width:{column.width_percent}%">{_e(column.label)}</th>'
-        for column in shown
+        f'style="{width(at)}">{_e(column.label)}</th>'
+        for at, column in enumerate(shown)
     )
 
     body: list[str] = []
-    for row in rows_values:
+    for row_cells in written:
         cells = "".join(
-            f'<td class="{alignment_class(column.alignment)}">'
-            f"{_e(_cell(context, column, {**values, **row}))}</td>"
-            for column in shown
+            f'<td class="{alignment_class(column.alignment)}"'
+            + (' style="white-space:nowrap"' if at in snug else "")
+            + f">{_e(row_cells[at])}</td>"
+            for at, column in enumerate(shown)
         )
         body.append(f"<tr>{cells}</tr>")
 
@@ -707,6 +747,9 @@ def _element_body(context: DocumentContext, element: Element, values: dict[str, 
     return f"<p>{_e(written)}</p>"
 
 
+SNUG_CHARACTERS = 24
+"""The longest value a column drawn to its contents may hold without wrapping."""
+
 _FIXED_SECTIONS: dict[SectionKind, object] = {}
 
 
@@ -757,7 +800,7 @@ def _compose(
         elif kind is SectionKind.NOTES:
             closing_left.append(_notes(context, options))
         elif kind is SectionKind.SIGNATURES:
-            signatures = _signatures(context, options)
+            signatures = _signatures(context, options, stock)
         elif kind is SectionKind.DELIVERY:
             if not delivery_in_parties:
                 parts.append(_delivery_block(context))
@@ -768,6 +811,12 @@ def _compose(
         else:
             parts.append(_custom_section(context, section, values))
 
+    alone = signatures.count('<div class="signature"') == 1
+    if context.layout.fitted and alone and any(closing_right):
+        # One signature needs half the page: beneath the totals, there is room for it.
+        closing_right.append(signatures)
+        signatures = ""
+
     closing = _closing(closing_left, closing_right)
 
     watermark = f'<div class="watermark">{_e(context.watermark)}</div>' if context.watermark else ""
@@ -776,7 +825,7 @@ def _compose(
     return f"""<!doctype html>
 <html lang="en-GB"><head><meta charset="utf-8" />
 <title>{_e(heading_of(context))} {_e(context.number)}</title>
-<style>{page_stylesheet(stock)}</style>
+<style>{page_stylesheet(stock, layout=context.layout)}</style>
 </head><body>
 {watermark}
 {footer}
@@ -1060,6 +1109,44 @@ def _wrap(text: str, width: int) -> list[str]:
 # --------------------------------------------------------------------------------------
 
 
+def lay_out(
+    context: DocumentContext,
+    *,
+    page: PageFormat | None = None,
+    options: TemplateOptions | None = None,
+    definition: TemplateDefinition | None = None,
+) -> tuple[Any, str]:
+    """The document on its pages, and the markup they were drawn from.
+
+    No page more than the document needs: where the closest layout saves one, the loosest
+    that saves as much is used. Where it saves none, nothing is drawn in.
+    """
+    from weasyprint import HTML
+
+    def drawn(step: int) -> tuple[Any, str]:
+        at = replace(context, layout=context.layout.closer(step)) if step else context
+        markup = render_html(at, page=page, options=options, definition=definition)
+        return HTML(string=markup, base_url=None).render(), markup
+
+    best = drawn(0)
+    if len(best[0].pages) == 1:
+        return best
+    closest = drawn(CLOSEST)
+    fewest = len(closest[0].pages)
+    if fewest == len(best[0].pages):
+        return best
+    best = closest
+    loose, close = 0, CLOSEST
+    while close - loose > 1:
+        step = (loose + close) // 2
+        tried = drawn(step)
+        if len(tried[0].pages) <= fewest:
+            best, close = tried, step
+        else:
+            loose = step
+    return best
+
+
 def render_pdf(
     context: DocumentContext,
     *,
@@ -1073,10 +1160,8 @@ def render_pdf(
     Cairo, which cost a noticeable fraction of a second, and the interface imports
     this module on every request whether or not a PDF is wanted.
     """
-    from weasyprint import HTML
-
-    markup = render_html(context, page=page, options=options, definition=definition)
-    content = HTML(string=markup, base_url=None).write_pdf()
+    laid_out, _ = lay_out(context, page=page, options=options, definition=definition)
+    content = laid_out.write_pdf()
     assert content is not None
     safe = context.number.replace("/", "-")
     return RenderedDocument(

@@ -1,5 +1,6 @@
 /**
- * Documents: the types the business issues, their layout, and what has been issued.
+ * Documents, a section of Settings: how they are laid out, the types the business
+ * issues, and what has been issued.
  *
  * The preview renders through the same engine as final output, so what is approved
  * here is what a customer receives. A receipt can be previewed on an 80mm or 58mm
@@ -31,16 +32,16 @@ import {
   TextInput,
   useToast,
 } from '@/components/primitives';
-import { ContextBar, PageHeading, WorkSurface } from '@/components/shell';
 import { usePurge } from '@/components/purge';
 import { describe } from '@/lib/errors';
 import { bytes, dateTime } from '@/lib/format';
 import { Designer } from '@/modules/designer/Designer';
+import { LayoutSettings } from './Layout';
 import { ReceiptDialog } from './ReceiptDialog';
 import { useSession } from '@/lib/session';
 import { useView } from '@/lib/view';
 
-type View = 'templates' | 'designer' | 'issued';
+type View = 'layout' | 'templates' | 'designer' | 'issued';
 
 /**
  * Opens a PDF in a new tab, fetched with the session header rather than linked.
@@ -110,31 +111,24 @@ export function Documents() {
   // the first tab is whichever they are actually permitted to open. Landing on a
   // tab that refuses them is a permission error dressed up as a page.
   const tabs = [
+    ...(can('template.view') ? [{ id: 'layout' as View, label: 'Layout' }] : []),
     ...(can('template.view') ? [{ id: 'templates' as View, label: 'Templates' }] : []),
     ...(can('template.manage') ? [{ id: 'designer' as View, label: 'Designer' }] : []),
     ...(can('document.view') ? [{ id: 'issued' as View, label: 'Issued' }] : []),
   ];
   const [view, setView] = useView<View>(
-    ['templates', 'designer', 'issued'],
+    ['layout', 'templates', 'designer', 'issued'],
     tabs[0]?.id ?? 'issued',
   );
 
   return (
-    <>
-      <ContextBar
-        trail={[
-          'Documents',
-          view === 'templates' ? 'Templates' : view === 'designer' ? 'Designer' : 'Issued',
-        ]}
-      />
-      <WorkSurface>
-        <PageHeading title="Documents" />
-        {tabs.length > 1 ? <Tabs items={tabs} active={view} onChange={setView} /> : null}
-        {view === 'templates' ? <Templates /> : null}
-        {view === 'designer' ? <Designer /> : null}
-        {view === 'issued' ? <Issued /> : null}
-      </WorkSurface>
-    </>
+    <div className="stack gap-5">
+      {tabs.length > 1 ? <Tabs items={tabs} active={view} onChange={setView} /> : null}
+      {view === 'layout' ? <LayoutSettings /> : null}
+      {view === 'templates' ? <Templates /> : null}
+      {view === 'designer' ? <Designer /> : null}
+      {view === 'issued' ? <Issued /> : null}
+    </div>
   );
 }
 

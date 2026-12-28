@@ -12,6 +12,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   ConfirmDialog,
   Dialog,
   EmptyState,
@@ -26,10 +27,12 @@ import {
   type Tone,
   useToast,
 } from "@/components/primitives";
+import { RecordLink } from "@/components/links";
 import { usePurge } from "@/components/purge";
 import { describe } from "@/lib/errors";
 import { date as formatDate, money } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
+import { ReceiptCell, uncertified, useCertify } from "@/modules/sales/OrderCosts";
 
 type View = "all" | "awaiting_approval" | "recognised" | "recurring";
 
@@ -50,6 +53,7 @@ export function Expenses() {
   const [settling, setSettling] = useState<ExpenseRecord | null>(null);
   const [rejecting, setRejecting] = useState<ExpenseRecord | null>(null);
   const purge = usePurge();
+  const certify = useCertify();
 
   const state = view === "all" || view === "recurring" ? undefined : view;
   const list = useQuery({
@@ -130,11 +134,23 @@ export function Expenses() {
                       <div className="cell-note">
                         {formatDate(item.incurred_on)} · {item.description}
                       </div>
+                      {item.sales_order_id ? (
+                        <div className="cell-note">
+                          <RecordLink kind="order" id={item.sales_order_id}>
+                            {item.order_number ?? "Order"}
+                          </RecordLink>
+                        </div>
+                      ) : null}
                     </td>
                     <td>
                       {item.payee_name}
                       {item.payee_reference ? (
                         <div className="cell-note">{item.payee_reference}</div>
+                      ) : null}
+                      {item.certificate_id ? (
+                        <div className="cell-note">
+                          <ReceiptCell cost={item} />
+                        </div>
                       ) : null}
                     </td>
                     <td>
@@ -178,7 +194,14 @@ export function Expenses() {
                         ) : null}
                         <RowMenu
                           label={`More for ${item.number}`}
-                          items={[purge.item("expense", item.id)]}
+                          items={[
+                            uncertified(item) &&
+                              can("document.issue") && {
+                                label: "Certificate of honour",
+                                onSelect: () => certify.mutate([item]),
+                              },
+                            purge.item("expense", item.id),
+                          ]}
                         />
                       </div>
                     </td>
@@ -238,6 +261,7 @@ function ExpenseDialog({ onClose }: { onClose: () => void }) {
   const [account, setAccount] = useState("");
   const [reference, setReference] = useState("");
   const [duplicateReason, setDuplicateReason] = useState("");
+  const [withoutReceipt, setWithoutReceipt] = useState(false);
 
   const choices = (categories.data ?? []).filter((item) =>
     classification === "capital"
@@ -257,7 +281,8 @@ function ExpenseDialog({ onClose }: { onClose: () => void }) {
         settlement,
         financial_account_id: settlement === "paid" ? account || accounts.data?.[0]?.id : null,
         employee_id: settlement === "staff_claim" ? actor?.user_id : null,
-        payee_reference: reference || null,
+        payee_reference: withoutReceipt ? null : reference || null,
+        without_receipt: withoutReceipt,
         duplicate_reason: duplicateReason || null,
       }),
     onSuccess: (made) => {
@@ -370,6 +395,7 @@ function ExpenseDialog({ onClose }: { onClose: () => void }) {
             />
           )}
         </Field>
+        <Checkbox label="No receipt" checked={withoutReceipt} onChange={setWithoutReceipt} />
         <RadioGroup
           legend="Settled"
           inline

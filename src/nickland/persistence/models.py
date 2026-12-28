@@ -155,7 +155,12 @@ class Address(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin):
             self.digital_address,
             self.country,
         )
-        return tuple(part for part in parts if part)
+        # A town typed into the street line as well as its own box is printed once.
+        printed: list[str] = []
+        for part in parts:
+            if part and not any(part.casefold() in line.casefold() for line in printed):
+                printed.append(part)
+        return tuple(printed)
 
 
 class PaymentAccount(Base, IdentifiedMixin, TimestampedMixin, BusinessScopedMixin):
@@ -572,6 +577,7 @@ class BackupRecord(Base, IdentifiedMixin, BusinessScopedMixin):
 
 # Phase 2 catalogue and party models. Imported here so that importing this module
 # registers every mapped class with the metadata.
+from nickland.persistence.archive_models import DeletedDocument, DeletedRecord  # noqa: E402
 from nickland.persistence.catalogue_models import (  # noqa: E402
     AffiliateEligibility,
     AffiliateProfile,
@@ -719,6 +725,8 @@ __all__ = [
     "CustomerReceipt",
     "DashboardLayout",
     "DebtProvision",
+    "DeletedDocument",
+    "DeletedRecord",
     "DeliveryException",
     "DepositApplication",
     "DiscountLimitRow",

@@ -567,6 +567,8 @@ function BarPlot({ chart, series, currency, onSelect }: PlotProps) {
   const low = Math.min(0, ...all);
   const high = Math.max(0, ...all) || 1;
   const labelWidth = Math.min(220, Math.max(120, width * 0.3));
+  /* As many letters as the column takes, at the width of an average one. */
+  const longest = Math.floor((labelWidth - 10) / 7);
   const valueWidth = 96;
   const track = width - labelWidth - valueWidth - 16;
   const thick = series.length > 1 ? 12 : 16;
@@ -622,7 +624,9 @@ function BarPlot({ chart, series, currency, onSelect }: PlotProps) {
                 textAnchor="end"
                 dominantBaseline="middle"
               >
-                {point.label.length > 30 ? `${point.label.slice(0, 29)}…` : point.label}
+                {point.label.length > longest
+                  ? `${point.label.slice(0, longest - 1)}…`
+                  : point.label}
               </text>
               {series.map((item, s) => {
                 const v = figure(point.values[item.key]);

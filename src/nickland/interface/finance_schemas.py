@@ -13,6 +13,7 @@ from typing import Any
 
 from pydantic import Field, field_validator
 
+from nickland.domain.finance import OrderCostKind
 from nickland.interface.schemas import Contract, Reply
 
 
@@ -238,6 +239,25 @@ class ReceiptContract(_Figures):
     notes: str | None = None
     withheld: Decimal | None = Field(default=None, ge=0)
     """Left out, it is worked out from what the customer was expected to withhold."""
+    sales_order_id: uuid.UUID | None = None
+    """The order it pays for. Left out, the customer's oldest debts are settled first."""
+
+
+class PaymentDueContract(Contract):
+    due_on: date
+
+
+class OrderPaymentReply(Reply):
+    kind: str
+    """``customer_receipt`` or ``customer_deposit``: what its receipt is issued from."""
+    id: uuid.UUID
+    number: str
+    received_on: date
+    amount: Decimal
+
+
+class BillOrderContract(Contract):
+    due_on: date | None = None
 
 
 class ReceiptReply(Reply):
@@ -362,7 +382,8 @@ class PartyStatementReply(Reply):
 
 class ExpenseContract(_Figures):
     payee_name: str = Field(min_length=1, max_length=200)
-    category_code: str = Field(min_length=5, max_length=8)
+    category_code: str | None = Field(default=None, min_length=5, max_length=8)
+    """Left out for a cost of an order, whose kind says where it is recorded."""
     description: str = Field(min_length=1, max_length=2000)
     net: Decimal = Field(gt=0)
     settlement: str = Field(default="paid", pattern="^(paid|on_credit|staff_claim)$")
@@ -376,6 +397,13 @@ class ExpenseContract(_Figures):
     duplicate_reason: str | None = Field(default=None, max_length=500)
     evidence_attachment_id: uuid.UUID | None = None
     analysis_code_id: uuid.UUID | None = None
+    sales_order_id: uuid.UUID | None = None
+    cost_kind: OrderCostKind | None = None
+    without_receipt: bool = False
+
+
+class OrderCostsContract(Contract):
+    costs: list[ExpenseContract] = Field(min_length=1, max_length=50)
 
 
 class ExpenseReply(Reply):
@@ -404,6 +432,12 @@ class ExpenseReply(Reply):
     duplicate_reason: str | None
     hold_reason: str | None = None
     settled_on: date | None
+    sales_order_id: uuid.UUID | None = None
+    order_number: str | None = None
+    cost_kind: str | None = None
+    cost_label: str | None = None
+    without_receipt: bool = False
+    certificate_id: uuid.UUID | None = None
 
 
 class SettleContract(Contract):
@@ -619,3 +653,69 @@ class BatchReply(Reply):
     prepared_by: str | None
     approved_by: str | None
     rejection_reason: str | None
+
+
+# -- the order file ----------------------------------------------------------------------
+
+
+class OrderMoneyReply(Reply):
+    revenue: Decimal
+    goods: Decimal
+    goods_estimated: bool
+    costs: Decimal
+    commission: Decimal
+    lost: Decimal
+    spent: Decimal
+    profit: Decimal
+    margin: Decimal | None
+    payable: Decimal
+    received: Decimal
+    outstanding: Decimal
+
+
+class OrderSummaryReply(Reply):
+    id: uuid.UUID
+    number: str
+    customer: str
+    customer_reference: str | None
+    ordered_on: date
+    currency_code: str
+    stage: str
+    money: OrderMoneyReply
+
+
+class OrderFilesReply(Reply):
+    items: list[OrderSummaryReply]
+    total: int
+
+
+class OrderCostReply(Reply):
+    kind: str
+    label: str
+    amount: Decimal
+
+
+class PaperReply(Reply):
+    id: uuid.UUID
+    label: str
+    kind: str
+
+
+class OrderEntryReply(Reply):
+    on: date
+    stage: str
+    label: str
+    record: str
+    record_id: uuid.UUID
+    number: str
+    party: str | None
+    amount: Decimal | None
+    currency: str | None
+    state: str | None
+    papers: list[PaperReply]
+
+
+class OrderFileReply(Reply):
+    order: OrderSummaryReply
+    costs: list[OrderCostReply]
+    entries: list[OrderEntryReply]

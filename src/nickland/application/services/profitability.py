@@ -30,8 +30,9 @@ from sqlalchemy.orm import Session as DbSession
 from nickland.application.context import AnyActor
 from nickland.application.services.stock import holds_stock
 from nickland.domain.errors import ConflictError, ValidationError
-from nickland.domain.finance import InvoiceOrigin
+from nickland.domain.finance import ExpenseState, InvoiceOrigin
 from nickland.domain.money import ZERO, money
+from nickland.domain.orders import PurchaseOrderState
 from nickland.domain.planning import (
     Basis,
     ErosionCause,
@@ -45,6 +46,7 @@ from nickland.persistence.catalogue_models import Party, Product, ProductCategor
 from nickland.persistence.dispatch_models import Shipment, ShipmentLine
 from nickland.persistence.finance_models import (
     CustomerCreditNote,
+    Expense,
     SalesInvoice,
     SalesInvoiceLine,
 )
@@ -53,6 +55,7 @@ from nickland.persistence.ledger_models import Account, AccountGroup, JournalLin
 from nickland.persistence.models import Branch, User
 from nickland.persistence.order_models import (
     GoodsReceiptLine,
+    PurchaseOrder,
     PurchaseOrderLine,
     SalesOrder,
     SalesOrderLine,
@@ -73,6 +76,9 @@ LANDED_CATEGORIES = frozenset(
 DIRECT_UNTRACED = frozenset({"50100", "50200"})
 """Non-recoverable tax on purchases and freight on sales, posted to cost of sales with no
 line to carry them."""
+
+
+_POSTED_EXPENSES = (ExpenseState.RECOGNISED.value, ExpenseState.SETTLED.value)
 
 
 @dataclass(slots=True)
@@ -98,6 +104,8 @@ class Fact:
     revenue: Decimal
     cost: Decimal | None
     commission: Decimal
+    order_costs: Decimal = ZERO
+    """Its share of what was spent on carrying its order out: transport, duty, tolls."""
 
 
 @dataclass(slots=True)
@@ -112,6 +120,8 @@ class ProfitRow:
     pending_revenue: Decimal = ZERO
     pending_lines: int = 0
     lines: int = 0
+    order_costs: Decimal = ZERO
+    """Costs recorded against the orders themselves, such as transport and duty."""
     direct: Decimal = ZERO
     overheads: Decimal = ZERO
 
@@ -121,7 +131,7 @@ class ProfitRow:
 
     @property
     def after_commission(self) -> Decimal:
-        return cents(self.gross - self.commission)
+        return cents(self.gross - self.commission - self.order_costs)
 
     @property
     def after_allocation(self) -> Decimal:
@@ -206,6 +216,7 @@ class ProfitabilityService:
         ).all()
         facts: list[Fact] = []
         costs: dict[uuid.UUID, Decimal | None] = {}
+        spent: dict[uuid.UUID, tuple[Decimal, Decimal]] = {}
         for line, invoice in rows:
             order_line = (
                 self._db.get(SalesOrderLine, line.sales_order_line_fk)
@@ -239,9 +250,15 @@ class ProfitabilityService:
             )
             commission = ZERO
             if quote_line is not None and order_line is not None:
-                accrued = self._commission(quote_line.id)
+                accrued = self.commission_of(quote_line.id)
                 ordered = order_line.quantity_ordered or line.quantity
                 commission = cents(accrued * line.quantity / ordered) if ordered else ZERO
+            order_costs = ZERO
+            if order is not None:
+                if order.id not in spent:
+                    spent[order.id] = self._spent_on(order)
+                total_spent, worth = spent[order.id]
+                order_costs = cents(total_spent * line.net / worth) if worth > ZERO else ZERO
             facts.append(
                 Fact(
                     source_type="sales_invoice",
@@ -264,9 +281,54 @@ class ProfitabilityService:
                     revenue=cents(line.net - credited),
                     cost=cents(unit_cost * line.quantity) if unit_cost is not None else None,
                     commission=commission,
+                    order_costs=order_costs,
                 )
             )
         return facts
+
+    def _spent_on(self, order: SalesOrder) -> tuple[Decimal, Decimal]:
+        """What was spent on carrying the order out, and the invoiced value sharing it."""
+        spent = self._db.scalar(
+            select(func.sum(Expense.net)).where(
+                Expense.sales_order_fk == order.id, Expense.state.in_(_POSTED_EXPENSES)
+            )
+        )
+        invoiced = self._db.scalar(
+            select(func.sum(SalesInvoice.net_total)).where(SalesInvoice.sales_order_fk == order.id)
+        )
+        return Decimal(spent or 0), Decimal(invoiced or 0)
+
+    def _order_expenses(
+        self,
+        business_id: uuid.UUID,
+        start: date,
+        end: date,
+        *,
+        codes: frozenset[str] | None = None,
+        groups: set[str] | None = None,
+    ) -> Decimal:
+        """The order costs in the window among the accounts asked for. Each order carries
+        its own, so they are not shared out again among all."""
+        query = select(func.sum(Expense.net)).where(
+            Expense.business_id == business_id,
+            Expense.sales_order_fk.is_not(None),
+            Expense.state.in_(_POSTED_EXPENSES),
+            Expense.incurred_on >= start,
+            Expense.incurred_on <= end,
+        )
+        if codes is not None:
+            query = query.where(Expense.category_code.in_(sorted(codes)))
+        if groups is not None:
+            query = query.where(
+                Expense.category_code.in_(
+                    select(Account.code)
+                    .join(AccountGroup, AccountGroup.id == Account.group_fk)
+                    .where(
+                        Account.business_id == business_id, AccountGroup.code.in_(sorted(groups))
+                    )
+                )
+            )
+        return money(Decimal(self._db.scalar(query) or 0))
 
     def _register_facts(self, business_id: uuid.UUID, start: date, end: date) -> list[Fact]:
         rows = self._db.execute(
@@ -346,8 +408,12 @@ class ProfitabilityService:
             self._merge(total, row)
         direct_pool = overhead_pool = ZERO
         if allocate and total.revenue > ZERO:
-            direct_pool = self._posted(business_id, start, end, codes=DIRECT_UNTRACED)
-            overhead_pool = self._posted(business_id, start, end, groups={"OPEX"})
+            direct_pool = self._posted(
+                business_id, start, end, codes=DIRECT_UNTRACED
+            ) - self._order_expenses(business_id, start, end, codes=DIRECT_UNTRACED)
+            overhead_pool = self._posted(
+                business_id, start, end, groups={"OPEX"}
+            ) - self._order_expenses(business_id, start, end, groups={"OPEX"})
             for row in rows.values():
                 share = row.revenue / total.revenue
                 row.direct = cents(direct_pool * share)
@@ -504,7 +570,7 @@ class ProfitabilityService:
             if order_line.quantity_ordered
             else ZERO
         )
-        commission_actual = self._commission(quote_line.id)
+        commission_actual = self.commission_of(quote_line.id)
         inputs = ErosionInputs(
             quantity_quoted=quantity,
             quantity_invoiced=q,
@@ -592,6 +658,26 @@ class ProfitabilityService:
             return unit + ((freight or ZERO) + tax) / quantity
         return None
 
+    def agreed_unit_cost(self, order_line: SalesOrderLine) -> Decimal | None:
+        """What a unit is to cost where nothing is billed yet: the price on the purchase
+        order, with the charges already recorded on its receipts."""
+        lines = list(
+            self._db.execute(
+                select(PurchaseOrderLine, PurchaseOrder.exchange_rate)
+                .join(PurchaseOrder, PurchaseOrder.id == PurchaseOrderLine.order_fk)
+                .where(
+                    PurchaseOrderLine.sales_order_line_fk == order_line.id,
+                    PurchaseOrder.state != PurchaseOrderState.CANCELLED.value,
+                )
+            )
+        )
+        quantity = sum((line.quantity_ordered for line, _ in lines), ZERO)
+        if quantity <= ZERO:
+            return None
+        price = sum((line.line_total * rate for line, rate in lines), ZERO)
+        landed = self._landed([line.id for line, _ in lines]) or ZERO
+        return Decimal(price + landed) / quantity
+
     def _purchased(
         self, order_line: SalesOrderLine
     ) -> tuple[Decimal, Decimal | None, Decimal] | None:
@@ -619,6 +705,11 @@ class ProfitabilityService:
             return None
         unit = sum((line.line_total for line in invoiced), ZERO) / quantity
         tax = sum((line.non_recoverable_tax for line in invoiced), ZERO)
+        return unit, self._landed(ids), tax
+
+    def _landed(self, purchase_line_ids: list[uuid.UUID]) -> Decimal | None:
+        """The charges on the receipts of these lines, by their share of each receipt."""
+        ids = purchase_line_ids
         freight: Decimal | None = None
         receipt_lines = list(
             self._db.scalars(
@@ -644,7 +735,7 @@ class ProfitabilityService:
             mine = receipt_line.unit_cost * receipt_line.quantity_accepted
             share = mine / value if value > ZERO else ZERO
             freight = (freight or ZERO) + sum((charge.amount for charge in charges), ZERO) * share
-        return unit, freight, tax
+        return freight
 
     def _issued_unit_cost(
         self, source_type: str, source_ids: Iterable[uuid.UUID], product_id: uuid.UUID
@@ -663,7 +754,7 @@ class ProfitabilityService:
             return None
         return abs(Decimal(value or 0)) / abs(Decimal(quantity))
 
-    def _commission(self, quotation_line_id: uuid.UUID) -> Decimal:
+    def commission_of(self, quotation_line_id: uuid.UUID) -> Decimal:
         rows = self._db.scalars(
             select(CommissionAccrual).where(
                 CommissionAccrual.quotation_line_fk == quotation_line_id,
@@ -774,6 +865,7 @@ class ProfitabilityService:
         row.lines += 1
         row.revenue = cents(row.revenue + fact.revenue)
         row.commission = cents(row.commission + fact.commission)
+        row.order_costs = cents(row.order_costs + fact.order_costs)
         if fact.cost is None:
             row.pending_lines += 1
             row.pending_revenue = cents(row.pending_revenue + fact.revenue)
@@ -787,6 +879,7 @@ class ProfitabilityService:
         total.revenue = cents(total.revenue + row.revenue)
         total.cost = cents(total.cost + row.cost)
         total.commission = cents(total.commission + row.commission)
+        total.order_costs = cents(total.order_costs + row.order_costs)
         total.traced_revenue = cents(total.traced_revenue + row.traced_revenue)
         total.pending_revenue = cents(total.pending_revenue + row.pending_revenue)
         total.pending_lines += row.pending_lines

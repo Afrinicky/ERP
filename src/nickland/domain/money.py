@@ -50,6 +50,15 @@ def present(value: Decimal, precision: int = DEFAULT_PRESENTATION_PRECISION) -> 
     return value.quantize(Decimal(1).scaleb(-precision), rounding=ROUND_HALF_UP)
 
 
+def rounding_allowance(lines: int, precision: int = DEFAULT_PRESENTATION_PRECISION) -> Decimal:
+    """How far apart two totals of the same lines may end by rounding alone.
+
+    One totalled once and one line by line: each line rounds its net and up to four taxes,
+    half a unit at most each time, and the single total half a unit more.
+    """
+    return Decimal(1).scaleb(-precision) * (5 * lines + 1) / 2
+
+
 def multiply(left: Decimal, right: Decimal) -> Decimal:
     """Multiply at working precision with guard digits."""
     with localcontext() as context:

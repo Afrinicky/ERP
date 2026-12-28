@@ -276,6 +276,42 @@ class ExpenseClass(StrEnum):
     CAPITAL = "capital"
 
 
+class OrderCostKind(StrEnum):
+    """What was spent on a customer's order beyond the goods themselves."""
+
+    TRANSPORT = "transport"
+    DUTY = "duty"
+    DOCUMENTATION = "documentation"
+    TOLL = "toll"
+    TAX = "tax"
+    HANDLING = "handling"
+    ACCOMMODATION = "accommodation"
+    PETTY = "petty"
+    OTHER = "other"
+
+    @property
+    def label(self) -> str:
+        return _ORDER_COSTS[self][0]
+
+    @property
+    def account(self) -> str:
+        """The expense account it is recorded to."""
+        return _ORDER_COSTS[self][1]
+
+
+_ORDER_COSTS: Final[dict[OrderCostKind, tuple[str, str]]] = {
+    OrderCostKind.TRANSPORT: ("Transport", "50200"),
+    OrderCostKind.DUTY: ("Duties and clearing", "50200"),
+    OrderCostKind.DOCUMENTATION: ("Documentation", "50200"),
+    OrderCostKind.TOLL: ("Tolls", "50200"),
+    OrderCostKind.TAX: ("Taxes and levies", "50100"),
+    OrderCostKind.HANDLING: ("Loading and handling", "50200"),
+    OrderCostKind.ACCOMMODATION: ("Accommodation and meals", "60300"),
+    OrderCostKind.PETTY: ("Petty payment", "60800"),
+    OrderCostKind.OTHER: ("Other", "60800"),
+}
+
+
 class Frequency(StrEnum):
     WEEKLY = "weekly"
     MONTHLY = "monthly"

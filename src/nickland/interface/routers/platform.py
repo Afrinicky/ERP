@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import uuid
+from datetime import date, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
 from sqlalchemy import func, select
 
+from nickland.application.services.archive import ReinstateService
 from nickland.interface.dependencies import (
     ActorDependency,
     BackupDependency,
     HealthDependency,
     LocalGuard,
+    RuntimeDependency,
     SessionDependency,
 )
 from nickland.interface.schemas import (
@@ -20,6 +24,7 @@ from nickland.interface.schemas import (
     CheckReply,
     HealthReply,
     PageReply,
+    Reply,
     RestoreContract,
     RunBackupContract,
 )
@@ -143,3 +148,135 @@ def audit_trail(
         offset=offset,
         limit=limit,
     )
+
+
+class DocumentEntryReply(Reply):
+    id: uuid.UUID
+    number: str
+    copy_number: int
+    kind: str
+    issued_on: date
+    issued_at: datetime
+    issued_by: str | None
+    party: str | None
+    source_type: str | None
+    status: str
+    record_id: uuid.UUID | None
+
+
+class DocumentRegisterReply(Reply):
+    items: list[DocumentEntryReply]
+    total: int
+
+
+class DeletionReply(Reply):
+    id: uuid.UUID
+    kind: str
+    noun: str
+    reference: str
+    deleted_at: datetime
+    deleted_by: str | None
+    items: list[str]
+    more: int
+    counts: dict[str, int]
+    reinstated_at: datetime | None
+    reinstated_by: str | None
+
+
+class DeletionsReply(Reply):
+    items: list[DeletionReply]
+    total: int
+
+
+class ReinstatedReply(Reply):
+    reinstated: list[str]
+
+
+@router.get(
+    "/audit/documents", response_model=DocumentRegisterReply, summary="Every document ever issued"
+)
+def document_register(
+    actor: ActorDependency,
+    db: SessionDependency,
+    runtime: RuntimeDependency,
+    kind: str | None = None,
+    search: str | None = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> DocumentRegisterReply:
+    """Issued, replaced, cancelled and deleted documents together, newest first."""
+    items, total = ReinstateService(db, clock=runtime.clock).documents(
+        actor, kind=kind, search=search, offset=offset, limit=limit
+    )
+    return DocumentRegisterReply(
+        items=[DocumentEntryReply.model_validate(item) for item in items], total=total
+    )
+
+
+@router.get(
+    "/audit/documents/{document_id}/file",
+    summary="Open a document deleted with its record",
+    response_class=Response,
+    responses={200: {"content": {"application/pdf": {}}}},
+)
+def deleted_document(
+    document_id: uuid.UUID,
+    actor: ActorDependency,
+    db: SessionDependency,
+    runtime: RuntimeDependency,
+) -> Response:
+    kept = ReinstateService(db, clock=runtime.clock).document(actor, document_id)
+    name = f"{kept.kind}-{kept.number.replace('/', '-')}.pdf"
+    return Response(
+        content=kept.content,
+        media_type=kept.media_type,
+        headers={"Content-Disposition": f'inline; filename="{name}"'},
+    )
+
+
+@router.get("/audit/deleted", response_model=DeletionsReply, summary="Permanent deletions")
+def deletions(
+    actor: ActorDependency,
+    db: SessionDependency,
+    runtime: RuntimeDependency,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> DeletionsReply:
+    rows, total = ReinstateService(db, clock=runtime.clock).deletions(
+        actor, offset=offset, limit=limit
+    )
+    return DeletionsReply(
+        items=[
+            DeletionReply(
+                id=row.id,
+                kind=row.kind,
+                noun=row.noun,
+                reference=row.reference,
+                deleted_at=row.deleted_at,
+                deleted_by=by,
+                items=row.summary.get("items", []),
+                more=row.summary.get("more", 0),
+                counts=row.summary.get("counts", {}),
+                reinstated_at=row.reinstated_at,
+                reinstated_by=undone,
+            )
+            for row, by, undone in rows
+        ],
+        total=total,
+    )
+
+
+@router.post(
+    "/audit/deleted/{record_id}/reinstate",
+    response_model=ReinstatedReply,
+    summary="Undo a permanent deletion",
+)
+def reinstate(
+    record_id: uuid.UUID,
+    actor: ActorDependency,
+    db: SessionDependency,
+    runtime: RuntimeDependency,
+) -> ReinstatedReply:
+    """Put back the record, its documents and everything that went with it."""
+    done = ReinstateService(db, clock=runtime.clock).reinstate(actor, record_id)
+    return ReinstatedReply(reinstated=[f"{item.noun} {item.reference}" for item in done])

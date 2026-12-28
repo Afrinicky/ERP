@@ -555,6 +555,7 @@ def profit_records(
             revenue=row.revenue,
             cost=row.cost,
             commission=row.commission,
+            order_costs=row.order_costs,
         )
         for row in service.records(actor, dimension=dimension, key=key, start=start, end=end)
     ]
@@ -804,6 +805,7 @@ def _profit(row) -> ProfitRowReply:  # type: ignore[no-untyped-def]
         cost=row.cost,
         gross=row.gross,
         commission=row.commission,
+        order_costs=row.order_costs,
         after_commission=row.after_commission,
         direct=row.direct,
         overheads=row.overheads,

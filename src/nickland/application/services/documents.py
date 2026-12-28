@@ -41,6 +41,7 @@ from nickland.domain.documents import (
     validate_document_number,
 )
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
+from nickland.domain.money import money
 from nickland.domain.templates import default_definition
 from nickland.persistence.document_models import (
     DocumentAcknowledgement,
@@ -263,7 +264,87 @@ SEEDED_TYPES: tuple[SeededType, ...] = (
         ),
         120,
     ),
+    SeededType(
+        "honour_certificate",
+        "Certificate of honour",
+        DocumentKind.HONOUR_CERTIFICATE,
+        "honour_certificate",
+        TemplateOptions(
+            show_ship_to=False,
+            show_banking=False,
+            show_unit_column=False,
+            show_discount_column=False,
+            classification=Classification.INTERNAL,
+        ),
+        130,
+    ),
 )
+
+
+@dataclass(frozen=True, slots=True)
+class HonourLine:
+    """One payment made without a receipt."""
+
+    kind: str
+    description: str
+    payee: str
+    paid_on: date | None
+    amount: Decimal
+
+
+def honour_context(
+    payments: list[HonourLine],
+    *,
+    number: str,
+    on: date,
+    issuer: Issuer,
+    business: Business | None,
+    prepared_by: str | None,
+    order_number: str | None,
+    watermark: str | None = None,
+) -> DocumentContext:
+    """A certificate of honour: whoever spent the money certifies what was paid, to whom
+    and for what, where nobody could give a receipt for it."""
+    total = money(sum((item.amount for item in payments), Decimal(0)))
+    return DocumentContext(
+        kind=DocumentKind.HONOUR_CERTIFICATE,
+        number=number,
+        issued_on=on,
+        issuer=issuer,
+        currency_code=business.base_currency if business else "GHS",
+        currency_symbol=business.currency_symbol if business else "GH₵",
+        currency_precision=business.currency_precision if business else 2,
+        order_reference=order_number,
+        prepared_by=prepared_by,
+        lines=[
+            Line(
+                sku="",
+                name=(
+                    item.kind
+                    if item.description.strip().casefold() in ("", item.kind.casefold())
+                    else f"{item.kind}: {item.description}"
+                )
+                + f". Paid to {item.payee}"
+                + (f" on {item.paid_on:%d %B %Y}" if item.paid_on else "")
+                + ".",
+                quantity=Decimal(1),
+                unit_price=item.amount,
+                line_total=item.amount,
+            )
+            for item in payments
+        ],
+        totals=Totals(
+            subtotal=total,
+            grand_total=total,
+            amount_in_words=amount_in_words(total),
+        ),
+        notes=[
+            "I certify on my honour that the payments listed above were made for the business"
+            + (f", for order {order_number}," if order_number else "")
+            + " in the amounts shown, and that no receipt could be obtained for them."
+        ],
+        watermark=watermark,
+    )
 
 
 def options_of(definition: dict[str, Any]) -> TemplateOptions:
@@ -545,12 +626,22 @@ class DocumentRecordService:
         return issued
 
     def issued(
-        self, actor: AnyActor, *, kind: str | None = None, limit: int = 50
+        self,
+        actor: AnyActor,
+        *,
+        kind: str | None = None,
+        source_type: str | None = None,
+        source_id: uuid.UUID | None = None,
+        limit: int = 50,
     ) -> list[IssuedDocument]:
         actor.require("document.view")
         query = select(IssuedDocument).where(IssuedDocument.business_id == _business_of(actor))
         if kind:
             query = query.where(IssuedDocument.kind == kind)
+        if source_type:
+            query = query.where(IssuedDocument.source_type == source_type)
+        if source_id:
+            query = query.where(IssuedDocument.source_id == source_id)
         return list(
             self._db.scalars(
                 query.order_by(IssuedDocument.issued_at.desc()).limit(max(min(limit, 200), 1))
@@ -674,7 +765,12 @@ class DocumentRecordService:
     # --------------------------------------------------------------- sample data
 
     def sample_context(
-        self, business_id: uuid.UUID, kind: DocumentKind, *, watermark: str | None = None
+        self,
+        business_id: uuid.UUID,
+        kind: DocumentKind,
+        *,
+        watermark: str | None = None,
+        lines_shown: int | None = None,
     ) -> DocumentContext:
         """A representative transaction, with enough lines to exercise pagination.
 
@@ -704,7 +800,7 @@ class DocumentRecordService:
             ("GAU-10", "Sterile gauze swab 10cm, pack of 50", "8", "46.75"),
         ]
         lines: list[Line] = []
-        for sku, name, quantity, price in catalogue:
+        for sku, name, quantity, price in catalogue[:lines_shown]:
             count = Decimal(quantity)
             unit_price = Decimal(price)
             lines.append(
@@ -728,6 +824,20 @@ class DocumentRecordService:
 
         paid = grand if kind is DocumentKind.RECEIPT else None
         currency = business.currency_symbol if business else "GH₵"
+        if kind is DocumentKind.HONOUR_CERTIFICATE:
+            return honour_context(
+                [
+                    HonourLine("Tolls", "Accra to Kumasi", "Toll booth", None, Decimal("40.00")),
+                    HonourLine("Loading and handling", "Offloading", "Porters", None, Decimal(150)),
+                ],
+                number="SAMPLE-0001",
+                on=self._today(business),
+                issuer=issuer,
+                business=business,
+                prepared_by="Sample Operator",
+                order_number="SO-SAMPLE-0001",
+                watermark=watermark,
+            )
 
         return DocumentContext(
             kind=kind,
@@ -771,18 +881,7 @@ class DocumentRecordService:
         address = self._db.scalar(
             select(Address).where(Address.owner_type == "business", Address.owner_id == business.id)
         )
-        lines: tuple[str, ...] = ()
-        if address is not None:
-            lines = tuple(
-                part
-                for part in (
-                    address.line_one,
-                    address.line_two,
-                    ", ".join(part for part in (address.city, address.region) if part),
-                    address.country,
-                )
-                if part
-            )
+        lines = address.lines() if address is not None else ()
         branch = self._db.scalar(
             select(Branch).where(Branch.business_fk == business.id, Branch.is_primary.is_(True))
         )

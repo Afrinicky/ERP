@@ -29,6 +29,20 @@ from nickland.platform.config import Environment, Settings
 ADMIN_PASSWORD = "Provision9Admin"
 
 
+@pytest.fixture(autouse=True)
+def _forget_compiled_statements() -> Iterator[None]:
+    """Let go of the statements compiled for this test's own database.
+
+    Each mapper keeps the statements it compiled, by engine. The application has one
+    engine and so one set; the suite makes an engine for every test, and by half way held
+    millions of objects, so that one collection of them could stop a timed test for
+    seconds.
+    """
+    yield
+    for mapper in Base.registry.mappers:
+        mapper._compiled_cache.clear()
+
+
 @pytest.fixture
 def clock() -> FixedClock:
     """A frozen clock, so time-dependent assertions are exact."""

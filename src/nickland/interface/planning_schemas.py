@@ -376,6 +376,7 @@ class ProfitRowReply(Reply):
     cost: Decimal
     gross: Decimal
     commission: Decimal
+    order_costs: Decimal
     after_commission: Decimal
     direct: Decimal
     overheads: Decimal
@@ -410,6 +411,7 @@ class FactReply(Reply):
     revenue: Decimal
     cost: Decimal | None
     commission: Decimal
+    order_costs: Decimal
 
 
 class ErosionRowReply(Reply):

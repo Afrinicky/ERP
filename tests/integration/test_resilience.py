@@ -363,3 +363,46 @@ class TestClientDisconnection:
             time.sleep(0.1)
         assert state in {"open", "completed"}
         assert not whole(session_factory, clock, admin)
+
+
+class TestAnswerAfterSave:
+    def test_nothing_is_answered_before_it_is_saved(
+        self, stocked: str, served: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A client may ask for what it just saved the moment it is told it was saved,
+        and is never told so of a save that then fails."""
+        import httpx
+
+        commit = Session.commit
+
+        def slow_disk(session: Session) -> None:
+            time.sleep(0.4)
+            commit(session)
+
+        base = f"http://127.0.0.1:{served}/api/v1"
+        monkeypatch.setattr(Session, "commit", slow_disk)
+        with httpx.Client(timeout=30) as client:
+            signed_in = client.post(
+                f"{base}/session",
+                json={"username": "proprietor", "password": "Provision9Admin"},
+            )
+            sale = client.get(
+                f"{base}/pos/sale", headers={"X-Nickland-Session": signed_in.json()["token"]}
+            )
+        assert sale.status_code == 200, sale.text
+
+    def test_a_save_that_fails_is_not_reported_as_done(
+        self, stocked: str, served: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        def disk_full(_session: Session) -> None:
+            raise OSError("No space left on device")
+
+        monkeypatch.setattr(Session, "commit", disk_full)
+        with httpx.Client(timeout=30) as client:
+            refused = client.post(
+                f"http://127.0.0.1:{served}/api/v1/session",
+                json={"username": "proprietor", "password": "Provision9Admin"},
+            )
+        assert refused.status_code == 500, refused.text

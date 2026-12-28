@@ -18,6 +18,7 @@ import { ChartOfAccounts } from './ChartOfAccounts';
 import { CommandCentre } from './CommandCentre';
 import { Expenses } from './Expenses';
 import { Financing } from './Financing';
+import { OrderFiles } from './OrderFiles';
 import { Receivables } from './Receivables';
 import { Reconciliation } from './Reconciliation';
 import { Treasury } from './Treasury';
@@ -29,6 +30,7 @@ import { AccountingCalendar } from './AccountingCalendar';
 type View =
   | 'command'
   | 'overview'
+  | 'orders'
   | 'treasury'
   | 'receivables'
   | 'expenses'
@@ -42,6 +44,7 @@ type View =
 const NAMES = [
   'command',
   'overview',
+  'orders',
   'treasury',
   'receivables',
   'expenses',
@@ -56,6 +59,7 @@ const NAMES = [
 const VIEWS: { id: View; label: string; permission?: string }[] = [
   { id: 'command', label: 'Overview', permission: 'report.view' },
   { id: 'overview', label: 'Balances' },
+  { id: 'orders', label: 'Orders', permission: 'report.view' },
   { id: 'treasury', label: 'Cash & bank', permission: 'journal.view' },
   { id: 'receivables', label: 'Invoices & receipts', permission: 'receivable.view' },
   { id: 'expenses', label: 'Expenses', permission: 'expense.manage' },
@@ -113,6 +117,7 @@ export function Finance() {
 
         {view === 'command' ? <CommandCentre /> : null}
         {view === 'overview' ? <FinanceOverview /> : null}
+        {view === 'orders' ? <OrderFiles /> : null}
         {view === 'treasury' ? <Treasury /> : null}
         {view === 'receivables' ? <Receivables /> : null}
         {view === 'expenses' ? <Expenses /> : null}

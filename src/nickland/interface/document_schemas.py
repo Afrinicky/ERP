@@ -4,11 +4,30 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from pydantic import Field
 
 from nickland.interface.schemas import Contract, ExtraPaymentContract, Reply
+
+
+class DocumentLayoutReply(Reply):
+    """Sizes and spacing every document prints with: points for text, millimetres else."""
+
+    text_size: Decimal
+    section_spacing: Decimal
+    signature_height: Decimal
+    signature_gap: Decimal
+    signature_space: Decimal
+
+
+class DocumentLayoutContract(Contract):
+    text_size: Decimal
+    section_spacing: Decimal
+    signature_height: Decimal
+    signature_gap: Decimal
+    signature_space: Decimal
 
 
 class TemplateReply(Reply):
@@ -267,6 +286,8 @@ class IssueContract(Contract):
     type_code: str = Field(min_length=1, max_length=40)
     source_type: str = Field(default="quotation", max_length=32)
     source_id: uuid.UUID
+    with_ids: list[uuid.UUID] = Field(default_factory=list, max_length=100)
+    """Further payments of the same order to list on one certificate of honour."""
     page: str | None = Field(default=None, max_length=12)
     payment_account_ids: list[uuid.UUID] | None = None
     """The payment details to print; left out, the business's defaults."""

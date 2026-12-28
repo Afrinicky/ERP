@@ -29,6 +29,8 @@ import {
   useToast,
 } from '@/components/primitives';
 import { describe, fieldError } from '@/lib/errors';
+import { date as formatDate } from '@/lib/format';
+import { showDocument } from '@/lib/paper';
 import { useSession } from '@/lib/session';
 
 const KIND_LABEL: Record<PaymentAccountKind, string> = {
@@ -475,6 +477,11 @@ export function usePaymentChoice() {
   return { fields, resolve, loading: accounts.isPending, saving };
 }
 
+/** Open a document already issued, as it was issued. */
+export async function openIssued(item: { id: string; number: string }): Promise<void> {
+  await showDocument(await api.documents.file(item.id), item.number);
+}
+
 /**
  * Generate a document, choosing the payment details it prints. The defaults are
  * ticked, so in a busy hour the operator presses Generate and nothing else.
@@ -482,16 +489,25 @@ export function usePaymentChoice() {
 export function GenerateDocumentDialog({
   title,
   busy,
+  source,
   onClose,
   onGenerate,
 }: {
   title: string;
   busy?: boolean;
+  /** What it is made from: copies already generated are offered to open or print again. */
+  source?: { type: string; id: string; kind: string };
   onClose: () => void;
   onGenerate: (choice: PaymentChoice) => void;
 }) {
   const toast = useToast();
   const payment = usePaymentChoice();
+  const kept = useQuery({
+    queryKey: ['documents', 'from', source?.type, source?.id, source?.kind],
+    queryFn: () => api.documents.issuedFrom(source!.type, source!.id, source!.kind),
+    enabled: Boolean(source),
+  });
+  const copies = (kept.data ?? []).filter((item) => !item.replaced_at && !item.cancelled_at);
 
   const generate = async () => {
     try {
@@ -512,19 +528,47 @@ export function GenerateDocumentDialog({
             Cancel
           </Button>
           <Button
-            tone="primary"
+            tone={copies.length > 0 ? 'secondary' : 'primary'}
             busy={busy || payment.saving}
             disabled={payment.loading}
             onClick={() => void generate()}
           >
-            Generate
+            {copies.length > 0 ? 'Generate a new one' : 'Generate'}
           </Button>
         </>
       }
     >
-      <div className="stack gap-3">
-        <span className="column-header">Payment details to print</span>
-        {payment.fields}
+      <div className="stack gap-5">
+        {copies.length > 0 ? (
+          <div className="stack gap-3">
+            <span className="column-header">Already generated</span>
+            <ul className="kept-copies">
+              {copies.map((item) => (
+                <li key={item.id}>
+                  <span>
+                    {item.number}
+                    <span className="cell-note">{formatDate(item.issued_on)}</span>
+                  </span>
+                  <Button
+                    tone="primary"
+                    size="compact"
+                    onClick={() =>
+                      void openIssued(item).catch((failure: unknown) =>
+                        toast.show('error', describe(failure).message),
+                      )
+                    }
+                  >
+                    Open
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        <div className="stack gap-3">
+          <span className="column-header">Payment details to print</span>
+          {payment.fields}
+        </div>
       </div>
     </Dialog>
   );

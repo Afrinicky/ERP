@@ -27,6 +27,7 @@ from nickland.application.services.documents import DocumentRecordService, optio
 from nickland.application.services.payment_accounts import PaymentAccountService, PaymentChoice
 from nickland.documents.render import (
     RenderedDocument,
+    lay_out,
     render_html,
     render_pdf,
     render_thermal_text,
@@ -34,6 +35,7 @@ from nickland.documents.render import (
 from nickland.domain.documents import (
     DocumentContext,
     DocumentKind,
+    DocumentLayout,
     PageFormat,
     Signatory,
     TemplateOptions,
@@ -62,6 +64,91 @@ class DocumentRenderService:
     def records(self) -> DocumentRecordService:
         """The record service, so a caller needs only one of these."""
         return self._records
+
+    # --------------------------------------------------------------------- layout
+
+    def layout(self, actor: AnyActor) -> DocumentLayout:
+        """The type size, spacing and signature sizes every document prints with."""
+        from nickland.persistence.models import Setting
+
+        stored = self._db.scalar(
+            select(Setting.value).where(
+                Setting.business_id == _business_of(actor), Setting.key == LAYOUT
+            )
+        )
+        return DocumentLayout.from_dict(stored if isinstance(stored, dict) else None)
+
+    def set_layout(self, actor: AnyActor, layout: DocumentLayout) -> DocumentLayout:
+        """Change it for the whole business, from the next document issued."""
+        from nickland.application.services.organisation import OrganisationService
+
+        actor.require("template.manage")
+        OrganisationService(self._db, clock=self._clock).set_setting(
+            actor, LAYOUT, layout.as_dict()
+        )
+        return layout
+
+    def location_shown(self, actor: AnyActor, kind: DocumentKind) -> bool:
+        """Whether the business's location prints on this kind of document."""
+        choice = self.location_choice(actor)
+        return bool(choice["show"]) and kind.value not in choice["hidden_on"]
+
+    def location_choice(self, actor: AnyActor) -> dict[str, Any]:
+        from nickland.persistence.models import Setting
+
+        stored = self._db.scalar(
+            select(Setting.value).where(
+                Setting.business_id == _business_of(actor), Setting.key == LOCATION
+            )
+        )
+        found = stored if isinstance(stored, dict) else {}
+        kinds = {kind.value for kind in DocumentKind}
+        return {
+            "show": found.get("show", True) is not False,
+            "hidden_on": sorted(kinds & set(found.get("hidden_on") or [])),
+        }
+
+    def set_location_choice(
+        self, actor: AnyActor, *, show: bool, hidden_on: list[str]
+    ) -> dict[str, Any]:
+        """Which documents print the business's location, from the next one issued."""
+        from nickland.application.services.organisation import OrganisationService
+
+        OrganisationService(self._db, clock=self._clock).set_setting(
+            actor, LOCATION, {"show": show, "hidden_on": sorted(set(hidden_on))}
+        )
+        return self.location_choice(actor)
+
+    def preview_layout(self, actor: AnyActor, type_id: uuid.UUID, layout: DocumentLayout) -> str:
+        """A sample of one document type at a layout not saved yet, as HTML, watermarked."""
+        document_type = self._records.require_type(actor, type_id)
+        template = self._records.published_template(document_type)
+        options = options_of(template.definition)
+        definition = TemplateDefinition.from_dict(template.definition)
+        context = self._signed(
+            actor,
+            self._records.sample_context(
+                _business_of(actor),
+                DocumentKind(document_type.kind),
+                watermark="Preview",
+                # Few enough that the sizes chosen show as chosen, not drawn in to fit.
+                lines_shown=4,
+            ),
+        )
+        context.layout = layout
+        chosen = definition.page.page if definition.sections else options.page
+        page = PageFormat.A4 if chosen.is_roll else chosen
+        sheet = page.geometry
+        # On screen there is no page box, so the page's own margins are drawn on the body.
+        # The markup is the one its pages were drawn from, so what fits here fits on paper.
+        _, markup = lay_out(context, page=page, options=options, definition=definition)
+        return markup.replace(
+            "</style>",
+            "@media screen { html { background: #fff; } .runningfoot { display: none; } "
+            f"body {{ width: {sheet.printable_width_mm}mm; "
+            f"margin: {sheet.margin_top_mm}mm {sheet.margin_left_mm}mm; }} }}</style>",
+            1,
+        )
 
     # ------------------------------------------------------------------- previews
 
@@ -430,17 +517,7 @@ class DocumentRenderService:
 
         sources = DocumentSourceService(self._db, clock=self._clock)
         receipt = sources.customer_receipt_of(actor, receipt_id)
-        existing = self._db.scalar(
-            select(IssuedDocument)
-            .where(
-                IssuedDocument.business_id == receipt.business_id,
-                IssuedDocument.source_type == "customer_receipt",
-                IssuedDocument.source_id == receipt.id,
-                IssuedDocument.replaced_at.is_(None),
-            )
-            .order_by(IssuedDocument.issued_at.desc())
-            .limit(1)
-        )
+        existing = self._kept(receipt.business_id, "customer_receipt", receipt.id)
         if existing is not None:
             return existing
         return self.issue(
@@ -451,14 +528,84 @@ class DocumentRenderService:
             source_type="customer_receipt",
             source_id=receipt.id,
             party_id=receipt.customer_fk,
-            shown=None
-            if page is not None and page.is_roll
-            else {
-                "show_terms": True,
-                "show_signatures": True,
-                "show_unit_column": False,
-                "show_discount_column": False,
-            },
+            shown=None if page is not None and page.is_roll else RECEIPT_ON_PAPER,
+        )
+
+    def issue_for_deposit(
+        self,
+        actor: AnyActor,
+        deposit_id: uuid.UUID,
+        *,
+        type_code: str = DocumentKind.RECEIPT.value,
+        page: PageFormat | None = None,
+    ) -> IssuedDocument:
+        """The receipt for money paid ahead of delivery, under its own number, once."""
+        from nickland.application.services.document_sources import DocumentSourceService
+
+        sources = DocumentSourceService(self._db, clock=self._clock)
+        deposit = sources.deposit_of(actor, deposit_id)
+        return self._kept(deposit.business_id, "customer_deposit", deposit.id) or self.issue(
+            actor,
+            type_code,
+            sources.context_for_deposit(actor, deposit_id),
+            page=page or PageFormat.A4,
+            source_type="customer_deposit",
+            source_id=deposit.id,
+            party_id=deposit.customer_fk,
+            shown=RECEIPT_ON_PAPER,
+        )
+
+    def issue_honour_certificate(
+        self, actor: AnyActor, *, expense_ids: list[uuid.UUID], page: PageFormat | None = None
+    ) -> IssuedDocument:
+        """One certificate for payments nobody gave a receipt for.
+
+        A payment certified already is not certified twice: asked for one alone, the copy
+        kept is returned; asked for among others, it is left off.
+        """
+        from nickland.application.services.document_sources import DocumentSourceService
+        from nickland.application.services.organisation import OrganisationService
+
+        business_id = _business_of(actor)
+        sources = DocumentSourceService(self._db, clock=self._clock)
+        expenses = sources.expenses_of(actor, expense_ids)
+        open_ones = [item for item in expenses if item.certificate_fk is None]
+        certified = expenses[0].certificate_fk
+        if not open_ones and certified is not None:
+            return self._records.require_issued(actor, certified)
+        self._records.seed(business_id)
+        number = (
+            OrganisationService(self._db, clock=self._clock)
+            .allocate_number(actor, "honour_certificate", branch_id=actor.branch_id)
+            .number
+        )
+        order_id = open_ones[0].sales_order_fk
+        issued = self.issue(
+            actor,
+            DocumentKind.HONOUR_CERTIFICATE.value,
+            sources.context_for_honour(actor, open_ones, number=number),
+            page=page,
+            source_type="sales_order" if order_id else "expense",
+            source_id=order_id or open_ones[0].id,
+        )
+        for item in open_ones:
+            item.certificate_fk = issued.id
+        self._db.flush()
+        return issued
+
+    def _kept(
+        self, business_id: uuid.UUID, source_type: str, source_id: uuid.UUID
+    ) -> IssuedDocument | None:
+        return self._db.scalar(
+            select(IssuedDocument)
+            .where(
+                IssuedDocument.business_id == business_id,
+                IssuedDocument.source_type == source_type,
+                IssuedDocument.source_id == source_id,
+                IssuedDocument.replaced_at.is_(None),
+            )
+            .order_by(IssuedDocument.issued_at.desc())
+            .limit(1)
         )
 
     def issue_for_pos_sale(self, actor: AnyActor, sale_id: uuid.UUID) -> IssuedDocument:
@@ -578,6 +725,9 @@ class DocumentRenderService:
             )
         )
         context.show_prepared_by = shown is True
+        context.layout = self.layout(actor)
+        if not self.location_shown(actor, context.kind):
+            context.issuer = replace(context.issuer, address_lines=())
         user = self._db.get(User, actor.user_id) if actor.user_id else None
         if user is None:
             return context
@@ -624,7 +774,7 @@ class DocumentRenderService:
         if required is False:
             return
         markup = render_html(context, page=page, options=options, definition=definition)
-        if "Authorised by" not in markup:
+        if "Authorised by" not in markup and "Certified by" not in markup:
             return
         raise SignatureRequiredError()
 
@@ -662,6 +812,14 @@ class DocumentRenderService:
         )
 
 
+RECEIPT_ON_PAPER: Mapping[str, Any] = {
+    "show_terms": True,
+    "show_signatures": True,
+    "show_unit_column": False,
+    "show_discount_column": False,
+}
+"""What a payment receipt on paper prints that the counter's roll does not."""
+
 PAYABLE_KINDS = frozenset(
     {DocumentKind.QUOTATION, DocumentKind.PRO_FORMA, DocumentKind.INVOICE, DocumentKind.STATEMENT}
 )
@@ -673,6 +831,8 @@ CARRIED_KINDS = frozenset({DocumentKind.WAYBILL, DocumentKind.DELIVERY_NOTE})
 
 SHOW_PREPARED_BY = "documents.show_prepared_by"
 REQUIRE_SIGNATURE = "documents.require_signature"
+LAYOUT = "documents.layout"
+LOCATION = "documents.location"
 
 NO_SIGNATURE_MESSAGE = (
     "You have no signature on file, so you cannot authorise this document. Add it under "

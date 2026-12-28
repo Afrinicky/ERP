@@ -22,6 +22,7 @@ from nickland.application.audit import AuditRecorder
 from nickland.application.context import AnyActor
 from nickland.application.services.journals import JournalDraft, JournalService
 from nickland.application.services.organisation import OrganisationService
+from nickland.application.services.stock import ships
 from nickland.application.services.tax_postings import (
     SaleLine,
     by_rule,
@@ -49,10 +50,17 @@ from nickland.domain.finance import (
     invoice_state,
 )
 from nickland.domain.ledger import EntryLine, JournalSource, Side, SubledgerKind
-from nickland.domain.money import ZERO, allocate, money, multiply, present
+from nickland.domain.money import (
+    ZERO,
+    allocate,
+    money,
+    multiply,
+    present,
+    rounding_allowance,
+)
 from nickland.domain.orders import AgeingBucket, ageing_bucket
 from nickland.domain.parties import PaymentTermKind, PaymentTerms
-from nickland.persistence.catalogue_models import Party
+from nickland.persistence.catalogue_models import Party, Product
 from nickland.persistence.finance_models import (
     CollectionNote,
     CustomerCreditNote,
@@ -93,6 +101,9 @@ class InvoiceDraft:
     customer_reference: str | None = None
     credit_override_reason: str | None = None
     notes: str | None = None
+    due_on: date | None = None
+    """When it is to be paid. Left out: the date agreed for the order, else the
+    customer's credit terms."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +170,9 @@ class ReceiptDraft:
 
     ``None`` works it out: a payment that comes short of an invoice by the withholding
     the customer was expected to deduct is that withholding, not a debt still owed."""
+    sales_order_id: uuid.UUID | None = None
+    """The order it pays for: settles what that order owes, booking it first if it was
+    delivered and not booked yet. Anything over stays as the customer's credit."""
 
 
 @dataclass(slots=True)
@@ -183,6 +197,9 @@ class CreditDraft:
     invoice_id: uuid.UUID
     lines: list[CreditLineDraft]
     reason: str
+    release_paid: bool = False
+    """Credit what was already paid for as well, freeing the payment for a refund or
+    another invoice. Otherwise no more than is still owed is credited."""
 
 
 # -- views ----------------------------------------------------------------------------------
@@ -271,6 +288,162 @@ class ReceivablesService:
     def issue_invoice(self, actor: AnyActor, draft: InvoiceDraft) -> SalesInvoice:
         """Bill a sales order: Dr trade receivables, Cr revenue and output tax."""
         actor.require("sales_invoice.issue")
+        return self._issue_invoice(actor, draft)
+
+    def bill_received(
+        self, actor: AnyActor, order_id: uuid.UUID, *, due_on: date | None = None
+    ) -> SalesInvoice | None:
+        """Book what the customer owes for what they have received and not been billed for.
+
+        Nobody raises an invoice for goods already delivered against an agreed price: the
+        delivery is what makes the money owed. So recording it books the amount, due when
+        the customer agreed to pay, and the order waits for their payment. It asks for no
+        permission of its own, as it follows from a delivery or a payment that did.
+        Services, which are never delivered on a waybill, are booked once every item that
+        ships has arrived. Nothing left to book: ``None``.
+        """
+        order = self._order(actor, order_id)
+        if order.state == "cancelled":
+            return None
+        if due_on is not None:
+            order.payment_due_on = due_on
+        shipped: list[SalesOrderLine] = []
+        other: list[SalesOrderLine] = []
+        for line in order.lines:
+            product = self._db.get(Product, line.product_fk) if line.product_fk else None
+            (shipped if ships(product) else other).append(line)
+        wanted = [(line, self._ceiling(line, "delivered")) for line in shipped]
+        if all(
+            line.quantity_delivered >= line.quantity_ordered - line.quantity_cancelled
+            for line in shipped
+        ):
+            wanted += [
+                (line, self._ceiling(line, "ordered"))
+                for line in other
+                if line.source_kind != "supplier"
+                or line.quantity_received >= line.quantity_ordered - line.quantity_cancelled
+            ]
+        lines = [
+            InvoiceLineDraft(sales_order_line_id=line.id, quantity=quantity)
+            for line, quantity in wanted
+            if quantity > ZERO
+        ]
+        if not lines:
+            self._db.flush()
+            return None
+        return self._issue_invoice(
+            actor,
+            InvoiceDraft(sales_order_id=order.id, lines=lines, basis="ordered"),
+            already_received=True,
+        )
+
+    def set_payment_due(self, actor: AnyActor, order_id: uuid.UUID, due_on: date) -> SalesOrder:
+        """Change when an order is to be paid, on the order and on what it already owes."""
+        actor.require_any("receipt.manage", "sales_invoice.issue", "sales_order.manage")
+        order = self._order(actor, order_id)
+        before = order.payment_due_on
+        order.payment_due_on = due_on
+        if any(line.quantity_delivered > line.quantity_invoiced for line in order.lines):
+            self.bill_received(actor, order_id)
+        for invoice in self._db.scalars(
+            select(SalesInvoice).where(
+                SalesInvoice.sales_order_fk == order.id,
+                SalesInvoice.state.in_((InvoiceState.OPEN.value, InvoiceState.PART_SETTLED.value)),
+            )
+        ).all():
+            invoice.due_on = max(due_on, invoice.issued_on)
+        self._db.flush()
+        self._audit.record(
+            actor,
+            "payment_due_changed",
+            entity_type="sales_order",
+            entity_id=order.id,
+            entity_label=order.number,
+            before={"payment_due_on": str(before) if before else None},
+            after={"payment_due_on": str(due_on)},
+        )
+        return order
+
+    def payments_of(
+        self, actor: AnyActor, order_id: uuid.UUID
+    ) -> list[tuple[str, uuid.UUID, str, date, Decimal]]:
+        """What the customer has paid towards the order, oldest first: the kind of record,
+        its id and number, when, and how much of it went to this order."""
+        actor.require("receivable.view")
+        order = self._db.get(SalesOrder, order_id)
+        if order is None or order.business_id != _business_of(actor):
+            raise NotFoundError("Order not found.")
+        found = [
+            ("customer_deposit", item.id, item.number, item.received_on, item.amount)
+            for item in self._db.scalars(
+                select(CustomerDeposit).where(
+                    CustomerDeposit.sales_order_fk == order.id,
+                    CustomerDeposit.amount > CustomerDeposit.refunded,
+                )
+            )
+        ]
+        paid: dict[uuid.UUID, Decimal] = {}
+        for share in self._db.scalars(
+            select(ReceiptAllocation)
+            .join(SalesInvoice, SalesInvoice.id == ReceiptAllocation.invoice_fk)
+            .where(SalesInvoice.sales_order_fk == order.id)
+        ):
+            paid[share.receipt_fk] = paid.get(share.receipt_fk, ZERO) + share.amount
+        found += [
+            ("customer_receipt", item.id, item.number, item.received_on, money(paid[item.id]))
+            for item in self._db.scalars(
+                select(CustomerReceipt).where(CustomerReceipt.id.in_(paid))
+            )
+        ]
+        return sorted(found, key=lambda item: (item[3], item[2]))
+
+    def invoices_of(self, order_id: uuid.UUID) -> list[SalesInvoice]:
+        return list(
+            self._db.scalars(
+                select(SalesInvoice)
+                .where(SalesInvoice.sales_order_fk == order_id)
+                .order_by(SalesInvoice.issued_on, SalesInvoice.number)
+            ).all()
+        )
+
+    def credit_returned(self, actor: AnyActor, order_id: uuid.UUID, *, reason: str) -> None:
+        """Credit the goods the customer sent back and will not have replaced. What they had
+        already paid for them stays theirs, on the payment, to refund or use elsewhere."""
+        order = self._order(actor, order_id)
+        for line in order.lines:
+            billed = list(
+                self._db.scalars(
+                    select(SalesInvoiceLine)
+                    .join(SalesInvoice, SalesInvoice.id == SalesInvoiceLine.invoice_fk)
+                    .where(SalesInvoiceLine.sales_order_line_fk == line.id)
+                    .order_by(SalesInvoice.issued_on.desc(), SalesInvoice.number.desc())
+                ).all()
+            )
+            excess = money(
+                sum((item.quantity - item.quantity_credited for item in billed), ZERO)
+                - (line.quantity_ordered - line.quantity_cancelled)
+            )
+            for item in billed:
+                quantity = min(excess, money(item.quantity - item.quantity_credited))
+                if quantity <= ZERO:
+                    continue
+                invoice = self.require_invoice(actor, item.invoice_fk)
+                if invoice.amount_written_off > ZERO:
+                    continue
+                self.credit(
+                    actor,
+                    CreditDraft(
+                        invoice_id=invoice.id,
+                        lines=[CreditLineDraft(invoice_line_id=item.id, quantity=quantity)],
+                        reason=reason,
+                        release_paid=True,
+                    ),
+                )
+                excess = money(excess - quantity)
+
+    def _issue_invoice(
+        self, actor: AnyActor, draft: InvoiceDraft, *, already_received: bool = False
+    ) -> SalesInvoice:
         business_id = _business_of(actor)
         order = self._order(actor, draft.sales_order_id)
         if order.state == "cancelled":
@@ -315,7 +488,9 @@ class ReceivablesService:
             customer_fk=customer.id,
             sales_order_fk=order.id,
             issued_on=issued_on,
-            due_on=self._due(customer, issued_on),
+            due_on=max(
+                draft.due_on or order.payment_due_on or self._due(customer, issued_on), issued_on
+            ),
             currency_code=order.currency_code,
             customer_reference=_clean(draft.customer_reference) or order.customer_reference,
             notes=_clean(draft.notes),
@@ -361,6 +536,7 @@ class ReceivablesService:
             billed.tax = charged.total if charged else ZERO
             billed.tax_breakdown = charged.breakdown if charged and charged.breakdown else None
             billed.total = money(billed.net + billed.tax)
+        self._agree_with_order(order, invoice, wanted, precision)
         invoice.net_total = money(sum((item.net for item in invoice.lines), ZERO))
         invoice.tax_total = money(sum((item.tax for item in invoice.lines), ZERO))
         invoice.total = money(invoice.net_total + invoice.tax_total)
@@ -374,7 +550,11 @@ class ReceivablesService:
         refusal = self.credit_position(customer).refuses(invoice.total)
         if refusal is not None:
             reason = _clean(draft.credit_override_reason)
-            if reason is None or not actor.has("payment.approve"):
+            if already_received:
+                # The goods are with the customer: the money is owed whatever the limit,
+                # and a refusal here would only leave it out of the books.
+                reason = "Goods already delivered"
+            elif reason is None or not actor.has("payment.approve"):
                 raise ConflictError(
                     f"{refusal} An invoice beyond the limit needs approval: someone holding "
                     "payment approval, with a reason."
@@ -442,6 +622,43 @@ class ReceivablesService:
             after={"order": order.number, "total": str(invoice.total), "lines": len(wanted)},
         )
         return invoice
+
+    def _agree_with_order(
+        self,
+        order: SalesOrder,
+        invoice: SalesInvoice,
+        wanted: list[tuple[SalesOrderLine, Decimal]],
+        precision: int,
+    ) -> None:
+        """Bring the bill that completes an order to the total the customer agreed.
+
+        The order is totalled once, and its bills line by line and tax by tax, each to the
+        pesewa, so the two can end a pesewa or so apart. The customer pays the figure on
+        their pro forma: the difference goes on the largest line, and nothing is left over.
+        """
+        billing = {line.id: quantity for line, quantity in wanted}
+        if any(
+            line.quantity_invoiced + billing.get(line.id, ZERO)
+            < line.quantity_ordered - line.quantity_cancelled
+            for line in order.lines
+        ):
+            return
+        before = self._db.scalars(
+            select(SalesInvoice).where(
+                SalesInvoice.sales_order_fk == order.id, SalesInvoice.id != invoice.id
+            )
+        ).all()
+        billed = sum((item.total - item.amount_credited for item in before), ZERO) + sum(
+            (item.net + item.tax for item in invoice.lines), ZERO
+        )
+        apart = present(order.total_payable - order.never_billed[1], precision) - billed
+        if apart == ZERO or abs(apart) > rounding_allowance(len(order.lines), precision):
+            return
+        largest = max(invoice.lines, key=lambda item: item.net)
+        if largest.net + apart < ZERO:
+            return
+        largest.net = money(largest.net + apart)
+        largest.total = money(largest.net + largest.tax)
 
     def amend_invoice(
         self, actor: AnyActor, invoice_id: uuid.UUID, draft: InvoiceAmendment
@@ -765,12 +982,24 @@ class ReceivablesService:
             raise ValidationError("A receipt carries an amount above zero.", field="amount")
         if draft.withheld is not None and money(draft.withheld) < ZERO:
             raise ValidationError("Withholding cannot be negative.", field="withheld")
+        targets: list[SalesInvoice] | None = None
+        if draft.sales_order_id is not None and draft.allocations is None:
+            order = self._order(actor, draft.sales_order_id)
+            if order.customer_fk != customer.id:
+                raise ConflictError("That order belongs to another customer.")
+            self.bill_received(actor, order.id)
+            targets = [
+                invoice
+                for invoice in self._open_invoices(customer.id)
+                if invoice.sales_order_fk == order.id
+            ]
         plan = self._plan_receipt(
             actor,
             customer.id,
             cash,
             None if draft.withheld is None else money(draft.withheld),
             draft.allocations,
+            targets,
         )
         withheld = money(sum((part for _, _, part in plan.parts), ZERO) + plan.withheld_over)
         if cash <= ZERO and withheld <= ZERO:
@@ -883,6 +1112,7 @@ class ReceivablesService:
         cash: Decimal,
         withheld: Decimal | None,
         allocations: list[tuple[uuid.UUID, Decimal]] | None,
+        among: list[SalesInvoice] | None = None,
     ) -> _ReceiptPlan:
         """Which invoices a receipt settles, with how much of each part withheld.
 
@@ -917,7 +1147,7 @@ class ReceivablesService:
             plan.withheld_over = left if withheld is not None else ZERO
             return plan
 
-        open_invoices = self._open_invoices(customer_id)
+        open_invoices = self._open_invoices(customer_id) if among is None else among
         if withheld is not None:
             spread = money(cash + withheld)
             left = withheld
@@ -1263,6 +1493,8 @@ class ReceivablesService:
             raise ValidationError("A credit note credits at least one line.", field="lines")
         tax_total = money(sum(tax_totals.values(), ZERO))
         total = money(net_total + tax_total)
+        if draft.release_paid and total > money(invoice.outstanding):
+            self._release(actor, invoice, money(total - invoice.outstanding))
         if total > money(invoice.outstanding):
             raise ConflictError(
                 f"{money(invoice.outstanding)} of {invoice.number} is outstanding. Credit no more "
@@ -1836,6 +2068,74 @@ class ReceivablesService:
         receipt.allocated = money(receipt.allocated + amount)
         invoice.amount_received = money(invoice.amount_received + amount)
         self._settle_state(invoice)
+
+    def _release(self, actor: AnyActor, invoice: SalesInvoice, amount: Decimal) -> None:
+        """Take back from an invoice what was paid on it, the latest payment first.
+
+        A payment stays the customer's: a receipt's share becomes unapplied, still a credit
+        on their account, and a deposit's goes back to being held, by a posting of its own.
+        """
+        left = amount
+        for allocation in self._db.scalars(
+            select(ReceiptAllocation)
+            .where(ReceiptAllocation.invoice_fk == invoice.id)
+            .order_by(ReceiptAllocation.allocated_on.desc(), ReceiptAllocation.id.desc())
+        ).all():
+            part = min(left, allocation.amount)
+            if part <= ZERO:
+                continue
+            receipt = allocation.receipt
+            allocation.amount = money(allocation.amount - part)
+            allocation.withheld = min(allocation.withheld, allocation.amount)
+            if allocation.amount <= ZERO:
+                receipt.allocations.remove(allocation)
+            receipt.allocated = money(receipt.allocated - part)
+            invoice.amount_received = money(invoice.amount_received - part)
+            left = money(left - part)
+        for application in self._db.scalars(
+            select(DepositApplication)
+            .where(DepositApplication.invoice_fk == invoice.id)
+            .order_by(DepositApplication.applied_on.desc(), DepositApplication.id.desc())
+        ).all():
+            part = min(left, application.amount)
+            if part <= ZERO:
+                continue
+            deposit = self._db.get(CustomerDeposit, application.deposit_fk)
+            assert deposit is not None
+            application.amount = money(application.amount - part)
+            deposit.applied = money(deposit.applied - part)
+            deposit.state = self._deposit_state(deposit).value
+            invoice.amount_received = money(invoice.amount_received - part)
+            left = money(left - part)
+            self._post(
+                actor,
+                narration=f"Deposit {deposit.number} released from {invoice.number}",
+                lines=[
+                    EntryLine(
+                        TRADE_RECEIVABLES,
+                        Side.DEBIT,
+                        part,
+                        f"Deposit {deposit.number}",
+                        party_id=invoice.customer_fk,
+                        subledger=SubledgerKind.CUSTOMER,
+                    ),
+                    EntryLine(
+                        CUSTOMER_DEPOSITS,
+                        Side.CREDIT,
+                        part,
+                        f"Released from {invoice.number}",
+                        party_id=deposit.customer_fk,
+                        subledger=SubledgerKind.CUSTOMER,
+                    ),
+                ],
+                on=self._today(invoice.business_id),
+                source=JournalSource.RECEIPT,
+                reference=deposit.number,
+                source_id=application.id,
+                key=f"deposit_release:{application.id}:{application.amount}",
+            )
+        self._settle_state(invoice)
+        self._db.flush()
 
     def _settle_state(self, invoice: SalesInvoice) -> None:
         invoice.state = invoice_state(

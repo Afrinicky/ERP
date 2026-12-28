@@ -10,6 +10,7 @@ from nickland.application.services.payment_accounts import PaymentAccountDraft
 from nickland.domain.organisation import DOCUMENT_KIND_LABELS, DocumentKind
 from nickland.interface.dependencies import (
     ActorDependency,
+    DocumentDependency,
     OrganisationDependency,
     PaymentAccountDependency,
 )
@@ -18,6 +19,8 @@ from nickland.interface.schemas import (
     AmendPaymentAccountContract,
     AmendSequenceContract,
     BranchReply,
+    BusinessLocationContract,
+    BusinessLocationReply,
     BusinessPreferencesContract,
     BusinessPreferencesReply,
     BusinessReply,
@@ -56,6 +59,33 @@ def set_preferences(
     return BusinessPreferencesReply(
         **organisation.set_preferences(actor, contract.model_dump(exclude_none=True))
     )
+
+
+@router.get(
+    "/business/location", response_model=BusinessLocationReply, summary="Where the business is"
+)
+def get_location(
+    actor: ActorDependency, organisation: OrganisationDependency, documents: DocumentDependency
+) -> BusinessLocationReply:
+    return BusinessLocationReply(**organisation.location(actor), **documents.location_choice(actor))
+
+
+@router.put(
+    "/business/location",
+    response_model=BusinessLocationReply,
+    summary="Set where the business is, and which documents print it",
+)
+def set_location(
+    contract: BusinessLocationContract,
+    actor: ActorDependency,
+    organisation: OrganisationDependency,
+    documents: DocumentDependency,
+) -> BusinessLocationReply:
+    values = contract.model_dump()
+    show, hidden_on = values.pop("show"), values.pop("hidden_on")
+    organisation.set_location(actor, values)
+    documents.set_location_choice(actor, show=show, hidden_on=hidden_on)
+    return get_location(actor, organisation, documents)
 
 
 @router.get("/business", response_model=BusinessReply, summary="Describe the business")

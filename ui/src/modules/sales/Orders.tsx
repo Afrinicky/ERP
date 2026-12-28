@@ -33,8 +33,10 @@ import { describe } from "@/lib/errors";
 import { date as formatDate, humanise, money, quantity, editable } from "@/lib/format";
 import { useCurrency, useSession } from "@/lib/session";
 import { RecordLink, RecordLinks, Related, RequestLink } from "@/components/links";
+import { openIssued } from "@/components/payment";
 import { usePurge } from "@/components/purge";
 
+import { OrderCosts } from "./OrderCosts";
 import { OrderSteps } from "./OrderSteps";
 
 type Tone = "neutral" | "info" | "ok" | "warning" | "error";
@@ -55,7 +57,7 @@ export const STAGE_LABEL: Record<SalesOrder["stage"], string> = {
   awaiting_supplier: "Awaiting supplier",
   ready_to_ship: "Ready to ship",
   in_transit: "In transit",
-  to_invoice: "To invoice",
+  to_invoice: "Awaiting payment",
   awaiting_payment: "Awaiting payment",
   completed: "Completed",
   cancelled: "Cancelled",
@@ -450,6 +452,8 @@ function OrderDetail({
         </div>
       </Card>
 
+      <OrderCosts orderId={order.id} orderNumber={order.number} closed={order.state === "cancelled"} />
+
       {canSeeCosting ? <CostVariance orderId={order.id} /> : null}
     </div>
   );
@@ -473,11 +477,18 @@ function OrderRelated({ order }: { order: SalesOrder }) {
     queryFn: () => api.dispatch.shipments({ order_id: order.id }),
     enabled: can("dispatch.view"),
   });
+  const toast = useToast();
   const invoices = useQuery({
     queryKey: ["receivables", "invoices", order.id],
     queryFn: () => api.receivables.invoices({ order_id: order.id }),
     enabled: can("receivable.view"),
   });
+  const proFormas = useQuery({
+    queryKey: ["documents", "from", "quotation", order.quotation_fk, "pro_forma"],
+    queryFn: () => api.documents.issuedFrom("quotation", order.quotation_fk, "pro_forma"),
+    enabled: can("document.view"),
+  });
+  const priced = (proFormas.data ?? []).filter((item) => !item.replaced_at && !item.cancelled_at);
   const raised = (purchases.data ?? []).filter((item) => item.state !== "cancelled");
   const sent = (shipments.data ?? []).filter((item) => item.state !== "cancelled");
   return (
@@ -499,6 +510,27 @@ function OrderRelated({ order }: { order: SalesOrder }) {
           "Request",
           <RequestLink id={order.request_fk} />,
         ],
+        priced.length > 0 && [
+          "Pro forma",
+          <span className="record-links">
+            {priced.map((item, index) => (
+              <span key={item.id}>
+                {index > 0 ? ", " : null}
+                <button
+                  type="button"
+                  className="text-button record-link"
+                  onClick={() =>
+                    void openIssued(item).catch((error: unknown) =>
+                      toast.show("error", describe(error).message),
+                    )
+                  }
+                >
+                  {item.number}
+                </button>
+              </span>
+            ))}
+          </span>,
+        ],
         ["Payment", humanise(order.payment_plan)],
         can("purchase_order.view") && [
           "Purchase orders",
@@ -516,8 +548,8 @@ function OrderRelated({ order }: { order: SalesOrder }) {
             empty="None yet"
           />,
         ],
-        can("receivable.view") && [
-          "Invoices",
+        (invoices.data ?? []).length > 0 && [
+          "Customer account",
           <RecordLinks
             kind="invoice"
             items={(invoices.data ?? []).map((item) => ({ id: item.id, label: item.number }))}

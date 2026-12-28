@@ -40,6 +40,7 @@ from nickland.application.services.inventory_reports import InventoryReportServi
 from nickland.application.services.journals import JournalService
 from nickland.application.services.ledger_reports import LedgerReportService
 from nickland.application.services.loans import LoanService
+from nickland.application.services.order_file import OrderFileService
 from nickland.application.services.orders import SalesOrderService
 from nickland.application.services.organisation import OrganisationService
 from nickland.application.services.parties import PartyService
@@ -105,7 +106,9 @@ def get_unit_of_work(runtime: RuntimeDependency) -> Iterator[Session]:
     """One transaction per request.
 
     Commits when the handler returns, rolls back on any exception, so a failed
-    operation leaves no partial write.
+    operation leaves no partial write. The commit comes before the answer is sent: a
+    client told something is saved can ask for it at once, and one whose save failed is
+    told so.
     """
     session = runtime.session_factory()
     try:
@@ -118,7 +121,7 @@ def get_unit_of_work(runtime: RuntimeDependency) -> Iterator[Session]:
         session.close()
 
 
-SessionDependency = Annotated[Session, Depends(get_unit_of_work)]
+SessionDependency = Annotated[Session, Depends(get_unit_of_work, scope="function")]
 
 
 def verify_local_token(
@@ -418,6 +421,10 @@ def get_analytics(session: SessionDependency, runtime: RuntimeDependency) -> Ana
     return AnalyticsService(session, clock=runtime.clock)
 
 
+def get_order_files(session: SessionDependency, runtime: RuntimeDependency) -> OrderFileService:
+    return OrderFileService(session, clock=runtime.clock)
+
+
 def get_profitability(session: SessionDependency) -> ProfitabilityService:
     return ProfitabilityService(session)
 
@@ -441,6 +448,7 @@ LoanDependency = Annotated[LoanService, Depends(get_loans)]
 BudgetDependency = Annotated[BudgetService, Depends(get_budgets)]
 ForecastDependency = Annotated[ForecastService, Depends(get_forecasts)]
 AnalyticsDependency = Annotated[AnalyticsService, Depends(get_analytics)]
+OrderFileDependency = Annotated[OrderFileService, Depends(get_order_files)]
 ProfitabilityDependency = Annotated[ProfitabilityService, Depends(get_profitability)]
 DebtDependency = Annotated[DebtService, Depends(get_debts)]
 ReconciliationDependency = Annotated[ReconciliationService, Depends(get_reconciliation)]

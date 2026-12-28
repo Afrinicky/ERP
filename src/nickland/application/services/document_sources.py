@@ -22,7 +22,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session as DbSession
 
 from nickland.application.context import AnyActor
-from nickland.application.services.documents import DocumentRecordService
+from nickland.application.services.documents import (
+    DocumentRecordService,
+    HonourLine,
+    honour_context,
+)
 from nickland.application.services.quotations import QuotationService
 from nickland.application.services.receivables import ReceivablesService
 from nickland.domain.documents import (
@@ -35,16 +39,24 @@ from nickland.domain.documents import (
     amount_in_words,
 )
 from nickland.domain.errors import ConflictError, NotFoundError
+from nickland.domain.finance import ExpenseState, OrderCostKind
 from nickland.domain.money import ZERO, money
 from nickland.domain.pricing import InstalmentFrequency, QuotationState
 from nickland.persistence.catalogue_models import Product
-from nickland.persistence.finance_models import CustomerReceipt, FinancialAccount, SalesInvoice
+from nickland.persistence.document_models import IssuedDocument
+from nickland.persistence.finance_models import (
+    CustomerDeposit,
+    CustomerReceipt,
+    Expense,
+    FinancialAccount,
+    SalesInvoice,
+)
 from nickland.persistence.models import Business, Contact
 from nickland.persistence.models import Party as PartyRow
-from nickland.persistence.order_models import PurchaseOrder
+from nickland.persistence.order_models import PurchaseOrder, SalesOrder
 from nickland.persistence.pricing_models import Quotation
 from nickland.persistence.tax_models import TaxRule, TaxRuleVersion
-from nickland.platform.clock import Clock, SystemClock
+from nickland.platform.clock import Clock, SystemClock, business_date
 
 ISSUABLE_STATES = frozenset(
     {
@@ -247,7 +259,7 @@ class DocumentSourceService:
             lines.append(
                 Line(
                     sku="",
-                    name=f"Payment against invoice {invoice.number if invoice else ''}".strip(),
+                    name=self._paid_for(invoice),
                     quantity=Decimal("1"),
                     unit_price=paid,
                     line_total=paid,
@@ -316,6 +328,118 @@ class DocumentSourceService:
             terms=terms,
             notes=[part for part in (receipt.notes,) if part],
         )
+
+    def deposit_of(self, actor: AnyActor, deposit_id: uuid.UUID) -> CustomerDeposit:
+        actor.require_any("receivable.view", "receipt.manage")
+        deposit = self._db.get(CustomerDeposit, deposit_id)
+        if deposit is None or deposit.business_id != actor.business_id:
+            raise NotFoundError("Payment not found.")
+        return deposit
+
+    def context_for_deposit(self, actor: AnyActor, deposit_id: uuid.UUID) -> DocumentContext:
+        """Money paid ahead of delivery, as the receipt the customer is handed for it."""
+        deposit = self.deposit_of(actor, deposit_id)
+        business = self._db.get(Business, deposit.business_id)
+        order = self._db.get(SalesOrder, deposit.sales_order_fk) if deposit.sales_order_fk else None
+        account = self._db.get(FinancialAccount, deposit.financial_account_fk)
+        amount = money(deposit.amount)
+        terms = [("Received on", _on(deposit.received_on))]
+        if account is not None:
+            terms.append(("Paid into", account.name))
+        if deposit.reference:
+            terms.append(("Reference", deposit.reference))
+        return DocumentContext(
+            kind=DocumentKind.RECEIPT,
+            heading="Payment Receipt",
+            number=deposit.number,
+            issued_on=deposit.received_on,
+            issuer=self._records.issuer_for(deposit.business_id),
+            currency_code=business.base_currency if business else "GHS",
+            currency_symbol=business.currency_symbol if business else "GH₵",
+            currency_precision=business.currency_precision if business else 2,
+            bill_to=self._party(deposit.customer_fk, None),
+            customer_reference=deposit.reference,
+            prepared_by=actor.full_name,
+            lines=[
+                Line(
+                    sku="",
+                    name=f"Payment in advance for order {order.number}"
+                    if order
+                    else "Payment in advance",
+                    quantity=Decimal(1),
+                    unit_price=amount,
+                    line_total=amount,
+                )
+            ],
+            totals=Totals(
+                total_units=Decimal(1),
+                subtotal=amount,
+                grand_total=amount,
+                amount_in_words=amount_in_words(amount),
+            ),
+            terms=terms,
+        )
+
+    def expenses_of(self, actor: AnyActor, expense_ids: list[uuid.UUID]) -> list[Expense]:
+        """Payments made without a receipt, all for the same order or for none."""
+        actor.require_any("expense.manage", "expense.approve")
+        found = [self._db.get(Expense, item) for item in dict.fromkeys(expense_ids)]
+        expenses = [
+            item for item in found if item is not None and item.business_id == actor.business_id
+        ]
+        if not expenses or len(expenses) != len(found):
+            raise NotFoundError("Expense not found.")
+        if any(not item.without_receipt for item in expenses):
+            raise ConflictError("A certificate of honour is for a payment without a receipt.")
+        if any(item.state == ExpenseState.REJECTED.value for item in expenses):
+            raise ConflictError("A rejected expense is not certified.")
+        if len({item.sales_order_fk for item in expenses}) > 1:
+            raise ConflictError("One certificate covers the payments of one order.")
+        return sorted(expenses, key=lambda item: (item.incurred_on, item.number))
+
+    def context_for_honour(
+        self, actor: AnyActor, expenses: list[Expense], *, number: str
+    ) -> DocumentContext:
+        business = self._db.get(Business, expenses[0].business_id)
+        order_id = expenses[0].sales_order_fk
+        order = self._db.get(SalesOrder, order_id) if order_id else None
+        zone = business.timezone if business else "Africa/Accra"
+        return honour_context(
+            [
+                HonourLine(
+                    kind=OrderCostKind(item.cost_kind).label if item.cost_kind else "Payment",
+                    description=item.description.rstrip("."),
+                    payee=item.payee_name,
+                    paid_on=item.incurred_on,
+                    amount=money(item.total),
+                )
+                for item in expenses
+            ],
+            number=number,
+            on=business_date(self._clock.now(), zone),
+            issuer=self._records.issuer_for(expenses[0].business_id),
+            business=business,
+            prepared_by=actor.full_name,
+            order_number=order.number if order else None,
+        )
+
+    def _paid_for(self, invoice: SalesInvoice | None) -> str:
+        """What a payment was for, in words the customer has seen: the invoice where one
+        was sent to them, else the order it was billed on."""
+        if invoice is None:
+            return "Payment"
+        order = self._db.get(SalesOrder, invoice.sales_order_fk) if invoice.sales_order_fk else None
+        sent = self._db.scalar(
+            select(IssuedDocument.id)
+            .where(
+                IssuedDocument.source_type == "sales_invoice",
+                IssuedDocument.source_id == invoice.id,
+            )
+            .limit(1)
+        )
+        if order is not None and sent is None:
+            return f"Payment for order {order.number}"
+        return f"Payment against invoice {invoice.number}"
 
     def purchase_order_of(self, actor: AnyActor, order_id: uuid.UUID) -> PurchaseOrder:
         """The purchase order itself, issued: a draft has no number to print."""
