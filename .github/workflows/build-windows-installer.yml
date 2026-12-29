@@ -108,6 +108,23 @@ jobs:
           & $iscc "/DAppVersion=$env:APP_VERSION" packaging\installer.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      - name: Install over an earlier copy
+        shell: pwsh
+        # An upgrade must leave nothing of the copy it replaces: a leftover database step
+        # stops the application from starting.
+        run: |
+          $setup = (Get-ChildItem release\*.exe | Select-Object -First 1).FullName
+          $folder = Join-Path $env:RUNNER_TEMP "NicklandERP"
+          $arguments = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$folder"
+          $steps = "$folder\_internal\nickland\persistence\migrations"
+          Start-Process -FilePath $setup -ArgumentList $arguments -Wait
+          $stray = "$steps\versions\b14d7c9a52e1_phase_16_document_revisions.py"
+          Copy-Item "$steps\retired\b14d7c9a52e1_phase_16_document_revisions.py" $stray
+          Start-Process -FilePath $setup -ArgumentList $arguments -Wait
+          if (Test-Path $stray) { Write-Error "The upgrade left an earlier file behind."; exit 1 }
+          $test = Start-Process -FilePath "$folder\NicklandERP.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($test.ExitCode -ne 0) { Write-Error "The installed application failed its self-test."; exit 1 }
+
       - name: List release output
         if: always()
         shell: bash

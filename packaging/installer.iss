@@ -50,6 +50,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
 
+; An upgrade replaces the program whole. Copying over an earlier copy would leave behind any
+; file this version no longer has, and a leftover database step stops the application from
+; starting. Nothing of a business's is kept here.
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
 Source: "..\dist\NicklandERP\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\docs\modules\lan.md"; DestDir: "{app}\docs"; DestName: "LAN host installation.md"; Flags: ignoreversion
