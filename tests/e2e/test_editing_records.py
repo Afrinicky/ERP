@@ -20,10 +20,10 @@ def _party(client: TestClient, name: str, **roles: bool | str) -> dict[str, str]
     return dict(response.json())
 
 
-def _product(client: TestClient, sku: str, name: str) -> dict[str, str]:
+def _product(client: TestClient, sku: str, name: str, **more: str) -> dict[str, str]:
     unit = client.get(f"{API}/units").json()[0]
     response = client.post(
-        f"{API}/products", json={"sku": sku, "name": name, "stock_unit_id": unit["id"]}
+        f"{API}/products", json={"sku": sku, "name": name, "stock_unit_id": unit["id"], **more}
     )
     assert response.status_code == 201, response.text
     return dict(response.json())

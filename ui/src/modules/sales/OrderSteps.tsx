@@ -157,11 +157,9 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
   const told = (error: unknown) => toast.show("error", describe(error).message);
 
   const live = order.lines.filter((line) => line.state !== "cancelled");
-  const wanted = (line: (typeof live)[number]) =>
-    Number(line.quantity_ordered) - Number(line.quantity_cancelled);
   const bought = live.filter((line) => line.source_kind === "supplier");
-  const procured = bought.every((line) => Number(line.quantity_procured) >= wanted(line));
-  const received = bought.every((line) => Number(line.quantity_received) >= wanted(line));
+  const procured = bought.every((line) => Number(line.quantity_to_procure) <= 0);
+  const received = bought.every((line) => line.state === "fulfilled");
 
   const products = new Set(bought.map((line) => line.product_fk));
   const held = (positions.data ?? []).find(

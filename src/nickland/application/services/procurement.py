@@ -9,6 +9,8 @@ in supplier_billing, later replaces the accrual with the supplier's own figure.
 from __future__ import annotations
 
 import uuid
+from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -19,7 +21,7 @@ from sqlalchemy.orm import Session as DbSession
 from nickland.application.audit import AuditRecorder
 from nickland.application.context import AnyActor
 from nickland.application.services.inventory import InventoryService
-from nickland.application.services.orders import SalesOrderService
+from nickland.application.services.orders import SalesOrderService, vacate_places
 from nickland.application.services.organisation import OrganisationService
 from nickland.application.services.stock import holds_stock
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
@@ -46,7 +48,11 @@ from nickland.persistence.order_models import (
     SalesOrder,
     SalesOrderLine,
 )
-from nickland.persistence.pricing_models import QuotationLineSource, SupplierQuotationLine
+from nickland.persistence.pricing_models import (
+    QuotationLine,
+    QuotationLineSource,
+    SupplierQuotationLine,
+)
 from nickland.platform.clock import Clock, SystemClock, business_date
 
 
@@ -125,26 +131,10 @@ class ProcurementService:
         actor.require("purchase_order.manage")
         order = self._orders.require(actor, order_id)
         drafts: dict[uuid.UUID, PurchaseOrderDraft] = {}
-        for line in order.lines:
-            unprocured = line.quantity_ordered - line.quantity_cancelled - line.quantity_procured
-            if unprocured <= ZERO or line.source_kind == SourceKind.STOCK.value:
-                continue
-            # Only the supplier sources share the unprocured quantity: the stock part
-            # of a split line was drawn on the day the order was converted.
-            sources = [
-                source
-                for source in self._sources_of(line)
-                if source.kind == SourceKind.SUPPLIER.value and source.supplier_fk is not None
-            ]
-            if not sources:
-                continue
-            total_sourced = sum((source.quantity for source in sources), ZERO) or Decimal("1")
-            for source in sources:
+        for line, wanted in self._to_buy(order):
+            for source, share in self._shares(line, wanted):
                 supplier_id = source.supplier_fk
-                if supplier_id is None:
-                    continue
-                share = money(unprocured * source.quantity / total_sourced)
-                if share <= ZERO:
+                if supplier_id is None or share <= ZERO:
                     continue
                 draft = drafts.get(supplier_id)
                 if draft is None:
@@ -172,6 +162,94 @@ class ProcurementService:
                     if offered is not None:
                         draft.supplier_quotation_id = offered.supplier_quotation_fk
         return drafts
+
+    def without_supplier(self, actor: AnyActor, order_id: uuid.UUID) -> list[PurchaseLineDraft]:
+        """What is still to buy that no supplier was chosen for: quoted from a typed cost,
+        or meant for stock that was not there. The buyer names the supplier."""
+        actor.require("purchase_order.manage")
+        order = self._orders.require(actor, order_id)
+        found: list[PurchaseLineDraft] = []
+        for line, wanted in self._to_buy(order):
+            if self._supplier_sources(line):
+                continue
+            quoted = (
+                self._db.get(QuotationLine, line.quotation_line_fk)
+                if line.quotation_line_fk is not None
+                else None
+            )
+            found.append(
+                PurchaseLineDraft(
+                    description=line.description,
+                    quantity=wanted,
+                    unit_cost=quoted.unit_cost if quoted is not None else line.expected_unit_cost,
+                    product_id=line.product_fk,
+                    sales_order_line_id=line.id,
+                    unit_id=line.unit_fk,
+                )
+            )
+        return found
+
+    def _to_buy(self, order: SalesOrder) -> list[tuple[SalesOrderLine, Decimal]]:
+        """Each line's quantity that is neither supplied, on order nor on a draft."""
+        drafted: dict[uuid.UUID | None, Decimal] = defaultdict(lambda: ZERO)
+        for item in self._placed(line.id for line in order.lines):
+            if item.order.state in self.UNSENT_STATES:
+                drafted[item.sales_order_line_fk] += item.quantity_ordered
+        found = []
+        for line, position in zip(order.lines, self._orders.position(order), strict=True):
+            wanted = money(position.unprocured - drafted[line.id])
+            if wanted > ZERO:
+                found.append((line, wanted))
+        return found
+
+    def _placed(self, line_ids: Iterable[uuid.UUID]) -> list[PurchaseOrderLine]:
+        """The purchase order lines, sent or in draft, serving these order lines."""
+        return list(
+            self._db.scalars(
+                select(PurchaseOrderLine)
+                .join(PurchaseOrder, PurchaseOrder.id == PurchaseOrderLine.order_fk)
+                .where(
+                    PurchaseOrderLine.sales_order_line_fk.in_(list(line_ids)),
+                    PurchaseOrder.state != PurchaseOrderState.CANCELLED.value,
+                )
+            ).all()
+        )
+
+    def _supplier_sources(self, line: SalesOrderLine) -> list[QuotationLineSource]:
+        return [
+            source
+            for source in self._sources_of(line)
+            if source.kind == SourceKind.SUPPLIER.value and source.supplier_fk is not None
+        ]
+
+    def _shares(
+        self, line: SalesOrderLine, wanted: Decimal
+    ) -> list[tuple[QuotationLineSource, Decimal]]:
+        """What is still to buy, among the suppliers the quotation chose, by what each has
+        yet to be asked for. The stock part of a split line was drawn on the day the order
+        was converted, so only the suppliers share."""
+        sources = self._supplier_sources(line)
+        if len(sources) == 1:
+            return [(sources[0], wanted)]
+        asked: dict[uuid.UUID | None, Decimal] = defaultdict(lambda: ZERO)
+        for item in self._placed([line.id]):
+            asked[item.order.supplier_fk] += (
+                item.quantity_received
+                if item.order.state == PurchaseOrderState.CLOSED.value
+                else item.quantity_ordered
+            )
+        weights: list[Decimal] = []
+        for source in sources:
+            used = min(asked[source.supplier_fk], source.quantity)
+            asked[source.supplier_fk] -= used
+            weights.append(source.quantity - used)
+        if sum(weights, ZERO) <= ZERO:
+            weights = [source.quantity for source in sources]
+        total = sum(weights, ZERO) or Decimal("1")
+        return [
+            (source, money(wanted * weight / total))
+            for source, weight in zip(sources, weights, strict=True)
+        ]
 
     def raise_order(self, actor: AnyActor, draft: PurchaseOrderDraft) -> PurchaseOrder:
         """A purchase order in draft. Issue allocates its number."""
@@ -216,6 +294,7 @@ class ProcurementService:
             tax_total=ZERO,
             notes=(draft.notes or "").strip() or None,
         )
+        self._serve(sales_order, draft.lines)
         for position, item in enumerate(draft.lines, start=1):
             order.lines.append(self._line_from(actor, item, position, sales_order))
         self._total(order)
@@ -230,6 +309,29 @@ class ProcurementService:
             after={"lines": len(order.lines), "total": str(order.total)},
         )
         return order
+
+    def _serve(self, sales_order: SalesOrder | None, items: list[PurchaseLineDraft]) -> None:
+        """Tie each item bought for an order to the order's line for the same product, where
+        the buyer did not name one, so that what is bought is counted against the order."""
+        if sales_order is None:
+            return
+        taken = {item.sales_order_line_id for item in items}
+        for item in items:
+            if item.sales_order_line_id is not None or item.product_id is None:
+                continue
+            match = next(
+                (
+                    line
+                    for line in sales_order.lines
+                    if line.product_fk == item.product_id
+                    and line.id not in taken
+                    and line.quantity_ordered > line.quantity_cancelled
+                ),
+                None,
+            )
+            if match is not None:
+                item.sales_order_line_id = match.id
+                taken.add(match.id)
 
     def _line_from(
         self,
@@ -358,11 +460,40 @@ class ProcurementService:
         order.supplier_reference = (draft.supplier_reference or "").strip() or None
         order.notes = (draft.notes or "").strip() or None
 
-        sales_order = (
-            self._orders.require(actor, order.sales_order_fk) if order.sales_order_fk else None
-        )
+        joining = order.sales_order_fk is None and draft.sales_order_id is not None
+        sales_order_id = order.sales_order_fk or draft.sales_order_id
+        sales_order = self._orders.require(actor, sales_order_id) if sales_order_id else None
+        self._serve(sales_order, draft.lines)
+        if joining and sales_order is not None:
+            # Bought before it was said who for: it now counts against that order.
+            if sales_order.cancelled_at is not None:
+                raise ConflictError(
+                    f"Order {sales_order.number} is cancelled.", field="sales_order_id"
+                )
+            if all(item.sales_order_line_id is None for item in draft.lines):
+                raise ConflictError(
+                    f"Nothing on {label} is on order {sales_order.number}.",
+                    field="sales_order_id",
+                )
+            order.sales_order_fk = sales_order.id
+            order.purpose = "order"
         existing = {line.id: line for line in order.lines}
-        kept: set[uuid.UUID] = set()
+        kept = {item.line_id for item in draft.lines if item.line_id in existing}
+        for line_id, dropped in existing.items():
+            if line_id in kept:
+                continue
+            if dropped.quantity_received > ZERO or dropped.quantity_invoiced > ZERO:
+                raise ConflictError(
+                    f"{dropped.description}: goods were received or invoiced against it, so "
+                    "the line stays.",
+                    field="lines",
+                )
+            if issued:
+                self._procure(dropped, -dropped.quantity_ordered)
+            order.lines.remove(dropped)
+        vacate_places(
+            self._db, order.lines, [item.line_id for item in draft.lines], len(kept) < len(existing)
+        )
         for position, item in enumerate(draft.lines, start=1):
             line = existing.get(item.line_id) if item.line_id is not None else None
             if line is None:
@@ -371,7 +502,6 @@ class ProcurementService:
                 if issued:
                     self._procure(added, added.quantity_ordered)
                 continue
-            kept.add(line.id)
             fresh = self._line_from(actor, item, position, sales_order)
             floor = max(line.quantity_received, line.quantity_invoiced)
             if fresh.quantity_ordered < floor:
@@ -387,10 +517,10 @@ class ProcurementService:
                 )
             if fresh.sales_order_line_fk != line.sales_order_line_fk:
                 if issued:
-                    self._procure(line, -line.quantity_ordered)
+                    self._procure(line, -line.quantity_ordered, -line.quantity_accepted)
                 line.sales_order_line_fk = fresh.sales_order_line_fk
                 if issued:
-                    self._procure(line, fresh.quantity_ordered)
+                    self._procure(line, fresh.quantity_ordered, line.quantity_accepted)
             elif issued:
                 self._procure(line, fresh.quantity_ordered - line.quantity_ordered)
             line.position = position
@@ -404,18 +534,6 @@ class ProcurementService:
             line.line_total = fresh.line_total
             line.expected_on = fresh.expected_on
             line.notes = fresh.notes
-        for line_id, line in existing.items():
-            if line_id in kept:
-                continue
-            if line.quantity_received > ZERO or line.quantity_invoiced > ZERO:
-                raise ConflictError(
-                    f"{line.description}: goods were received or invoiced against it, so "
-                    "the line stays.",
-                    field="lines",
-                )
-            if issued:
-                self._procure(line, -line.quantity_ordered)
-            order.lines.remove(line)
         self._total(order)
         if order.state in (
             PurchaseOrderState.ISSUED.value,
@@ -443,17 +561,25 @@ class ProcurementService:
         )
         return order
 
-    def _procure(self, line: PurchaseOrderLine, quantity: Decimal) -> None:
-        """Count ``quantity`` more (or less) as procured on the sales line it serves."""
-        if line.sales_order_line_fk is None or quantity == ZERO:
+    def _procure(
+        self, line: PurchaseOrderLine, quantity: Decimal, received: Decimal = ZERO
+    ) -> None:
+        """Count ``quantity`` more (or less) as procured on the sales line it serves, and
+        ``received`` more (or less) as arrived."""
+        if line.sales_order_line_fk is None:
             return
         sales_line = self._db.get(SalesOrderLine, line.sales_order_line_fk)
-        if sales_line is not None:
+        if sales_line is None:
+            return
+        if quantity != ZERO:
             self._orders.record_procured(sales_line, quantity)
+        if received != ZERO:
+            self._orders.record_received(sales_line, received)
 
     def _amendable(self, order: PurchaseOrder) -> dict[str, object]:
         return {
             "supplier": str(order.supplier_fk),
+            "sales_order": str(order.sales_order_fk) if order.sales_order_fk else None,
             "expected_on": str(order.expected_on) if order.expected_on else None,
             "supplier_reference": order.supplier_reference,
             "total": str(order.total),

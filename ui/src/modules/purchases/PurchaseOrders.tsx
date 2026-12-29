@@ -108,6 +108,14 @@ export function PurchaseOrders({
 
   /* Back from adding a supplier or a product: the form as it was, with the new record in it. */
   useResume<RaiseState>((saved, slot, created) => {
+    if (created && slot.startsWith("line:")) {
+      const line = slot.slice("line:".length);
+      setRaising({
+        ...saved,
+        choices: { ...saved.choices, [line]: { ...saved.choices?.[line], supplier: created } },
+      });
+      return;
+    }
     if (created && slot === "supplier") {
       setRaising({ ...saved, supplier: created });
       return;
@@ -388,7 +396,11 @@ function EditOrderDialog({ orderId, onClose }: { orderId: string; onClose: () =>
     expected_on: string;
     supplier_reference: string;
     notes: string;
+    salesOrderId: string;
   } | null>(null);
+  /* Bought before it was said who for: it can still be put against a customer's order. */
+  const unassigned = order.data !== undefined && order.data.sales_order_fk === null;
+  const wanting = useWantingOrders(unassigned);
   useEffect(() => {
     const loaded = order.data;
     if (!loaded || form) return;
@@ -405,6 +417,7 @@ function EditOrderDialog({ orderId, onClose }: { orderId: string; onClose: () =>
       expected_on: loaded.expected_on ?? "",
       supplier_reference: loaded.supplier_reference ?? "",
       notes: loaded.notes ?? "",
+      salesOrderId: "",
     });
   }, [order.data, form]);
 
@@ -415,6 +428,7 @@ function EditOrderDialog({ orderId, onClose }: { orderId: string; onClose: () =>
       const before = new Map(loaded.lines.map((line) => [line.id, line]));
       return api.purchases.amend(orderId, {
         supplier_id: current.supplier!.id,
+        sales_order_id: current.salesOrderId || loaded.sales_order_fk,
         warehouse_id: loaded.warehouse_fk,
         currency_code: loaded.currency_code,
         exchange_rate: loaded.exchange_rate,
@@ -490,6 +504,24 @@ function EditOrderDialog({ orderId, onClose }: { orderId: string; onClose: () =>
               }
             />
           )}
+          {unassigned && wanting.orders.length > 0 ? (
+            <Field label="Customer order" optional>
+              {(id) => (
+                <Select
+                  id={id}
+                  value={form.salesOrderId}
+                  onChange={(event) => setForm({ ...form, salesOrderId: event.target.value })}
+                >
+                  <option value="">None, for stock</option>
+                  {wanting.orders.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.number} · {item.customer_name ?? "Customer"}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+          ) : null}
           <LinesEditor
             lines={form.lines}
             onChange={(lines) => setForm({ ...form, lines })}
@@ -620,11 +652,38 @@ export async function openPurchaseOrder(orderId: string): Promise<void> {
   await showDocument(url, issued.number);
 }
 
-/** What a purchase order for stock holds while it is being written. */
+/** The supplier and price given for an order line quoted without a supplier. */
+interface Choice {
+  supplier?: { id: string; name: string } | null;
+  unitCost?: string;
+}
+
+/** What a purchase order holds while it is being written. */
 export interface RaiseState {
   supplier: { id: string; name: string } | null;
   lines: PurchaseLineInput[];
   notes: string;
+  /** Buying for a customer's order: which one, and what was chosen for its lines. */
+  salesOrderId?: string;
+  choices?: Record<string, Choice>;
+}
+
+/** Customer orders with something nobody has yet been asked to supply. */
+function useWantingOrders(enabled = true) {
+  const orders = useQuery({
+    queryKey: ["sales", "orders", "for-purchasing"],
+    queryFn: () => api.orders.list(undefined, 200),
+    enabled,
+  });
+  return {
+    all: orders.data ?? [],
+    orders: (orders.data ?? []).filter(
+      (item) =>
+        item.state !== "cancelled" &&
+        item.lines.some((line) => Number(line.quantity_to_procure) > 0),
+    ),
+    ready: orders.isSuccess,
+  };
 }
 
 const RAISE_ORIGIN = "/purchases?tab=orders";
@@ -654,10 +713,15 @@ export function RaiseDialog({
   const mayIssue = can("purchase_order.approve");
   const resumed = restored && (restored.supplier !== null || restored.lines.some((line) => line.description));
   const [chosenMode, setMode] = useState<"order" | "replenishment" | null>(
-    presetSalesOrderId ? "order" : resumed ? "replenishment" : null,
+    presetSalesOrderId || restored?.salesOrderId ? "order" : resumed ? "replenishment" : null,
   );
-  const [salesOrderId, setSalesOrderId] = useState(presetSalesOrderId ?? "");
-  const start = restored ?? blankRaise();
+  const [salesOrderId, setSalesOrderId] = useState(
+    presetSalesOrderId ?? restored?.salesOrderId ?? "",
+  );
+  const [choices, setChoices] = useState<Record<string, Choice>>(restored?.choices ?? {});
+  const start: RaiseState = restored
+    ? { supplier: restored.supplier, lines: restored.lines, notes: restored.notes }
+    : blankRaise();
   const [supplier, setSupplier] = useState(start.supplier);
   const [lines, setLines] = useState<PurchaseLineInput[]>(start.lines);
   const [notes, setNotes] = useState(start.notes);
@@ -689,25 +753,75 @@ export function RaiseDialog({
       slot,
       from: "New purchase order",
       name: typed,
-      state: { supplier, lines, notes },
+      state:
+        mode === "order"
+          ? { supplier, lines, notes, salesOrderId, choices }
+          : { supplier, lines, notes },
       origin: RAISE_ORIGIN,
       preset: kind === "product" ? { item_class: "stocked" } : undefined,
     });
 
-  const salesOrders = useQuery({
-    queryKey: ["sales", "orders", "for-purchasing"],
-    queryFn: () => api.orders.list(undefined, 100),
-  });
+  const wanting = useWantingOrders();
+  const chosenOrder: SalesOrder | undefined = wanting.all.find((item) => item.id === salesOrderId);
+  /* The order the form was opened for stays on the list, even with nothing left to buy. */
+  const openOrders =
+    chosenOrder && !wanting.orders.includes(chosenOrder)
+      ? [chosenOrder, ...wanting.orders]
+      : wanting.orders;
   /* With no customer order to buy for, buying for stock is the only sensible start. */
-  const pending = (salesOrders.data ?? []).filter(
-    (item: SalesOrder) => item.state === "open" || item.state === "partially_fulfilled",
-  );
   const mode =
-    chosenMode ?? (salesOrders.isSuccess && pending.length === 0 ? "replenishment" : "order");
+    chosenMode ?? (wanting.ready && wanting.orders.length === 0 ? "replenishment" : "order");
   const suggestions = useQuery({
     queryKey: ["purchases", "suggest", salesOrderId],
     queryFn: () => api.purchases.suggest(salesOrderId),
     enabled: mode === "order" && Boolean(salesOrderId),
+  });
+
+  const placed = (suggestions.data ?? []).filter((item) => item.supplier_id !== null);
+  const unplaced = (suggestions.data ?? [])
+    .filter((item) => item.supplier_id === null)
+    .flatMap((item) => item.lines);
+  const choiceOf = (line: PurchaseLineInput) => {
+    const choice = choices[line.sales_order_line_id ?? ""];
+    return {
+      supplier: choice?.supplier ?? null,
+      unitCost: choice?.unitCost ?? editable(line.unit_cost),
+    };
+  };
+  const choose = (line: PurchaseLineInput, patch: Choice) => {
+    const key = line.sales_order_line_id ?? "";
+    setChoices((rows) => ({ ...rows, [key]: { ...rows[key], ...patch } }));
+  };
+  /* One order per supplier, whether the quotation named the supplier or the buyer did. */
+  const toRaise = (): SuggestedOrder[] => {
+    const orders = placed.map((item) => ({ ...item, lines: [...item.lines] }));
+    for (const line of unplaced) {
+      const { supplier: chosen, unitCost } = choiceOf(line);
+      if (!chosen) continue;
+      const bought = { ...line, unit_cost: unitCost };
+      const same = orders.find(
+        (item) =>
+          item.supplier_id === chosen.id &&
+          item.currency_code === currency.code &&
+          Number(item.exchange_rate) === 1,
+      );
+      if (same) same.lines.push(bought);
+      else
+        orders.push({
+          supplier_id: chosen.id,
+          supplier_name: chosen.name,
+          currency_code: currency.code,
+          exchange_rate: "1",
+          expected_on: null,
+          supplier_quotation_id: null,
+          lines: [bought],
+        });
+    }
+    return orders;
+  };
+  const priced = unplaced.every((line) => {
+    const { supplier: chosen, unitCost } = choiceOf(line);
+    return !chosen || (unitCost.trim() !== "" && Number(unitCost) >= 0);
   });
 
   const raise = useMutation({
@@ -757,7 +871,7 @@ export function RaiseDialog({
         for (const suggestion of payloads) {
           raised.push(
             await api.purchases.raise({
-              supplier_id: suggestion.supplier_id,
+              supplier_id: suggestion.supplier_id!,
               sales_order_id: salesOrderId,
               supplier_quotation_id: suggestion.supplier_quotation_id,
               currency_code: suggestion.currency_code,
@@ -782,10 +896,9 @@ export function RaiseDialog({
   const amend = (index: number, patch: Partial<PurchaseLineInput>) =>
     setLines((rows) => rows.map((row, position) => (position === index ? { ...row, ...patch } : row)));
 
-  const openOrders = pending;
   const ready =
     mode === "order"
-      ? Boolean(salesOrderId) && (suggestions.data ?? []).length > 0
+      ? Boolean(salesOrderId) && priced && toRaise().length > 0
       : Boolean(supplierId) && lines.some((line) => line.description.trim());
 
   return (
@@ -802,7 +915,7 @@ export function RaiseDialog({
             tone={mayIssue ? "secondary" : "primary"}
             onClick={() =>
               raise.mutate({
-                payloads: mode === "order" ? (suggestions.data ?? []) : null,
+                payloads: mode === "order" ? toRaise() : null,
                 send: false,
               })
             }
@@ -816,7 +929,7 @@ export function RaiseDialog({
               tone="primary"
               onClick={() =>
                 raise.mutate({
-                  payloads: mode === "order" ? (suggestions.data ?? []) : null,
+                  payloads: mode === "order" ? toRaise() : null,
                   send: true,
                 })
               }
@@ -863,10 +976,69 @@ export function RaiseDialog({
             </Field>
             {salesOrderId && suggestions.isPending ? <Skeleton rows={3} /> : null}
             {salesOrderId && suggestions.data && suggestions.data.length === 0 ? (
-              <Alert tone="info" title="Nothing left to procure on this order." />
+              <Alert
+                tone="info"
+                title={
+                  chosenOrder?.lines.some((line) => Number(line.quantity_to_procure) > 0)
+                    ? "Already on a draft purchase order."
+                    : "Nothing left to procure on this order."
+                }
+              />
             ) : null}
-            {(suggestions.data ?? []).map((suggestion) => (
-              <Card key={suggestion.supplier_id} title={suggestion.supplier_name} flush>
+            {suggestions.isError ? (
+              <Alert tone="error" title={describe(suggestions.error).message} />
+            ) : null}
+            {unplaced.map((line) => {
+              const choice = choiceOf(line);
+              const key = line.sales_order_line_id ?? line.description;
+              const others = unplaced.some((row) => row !== line && !choiceOf(row).supplier);
+              return (
+                <div className="stack gap-2" key={key}>
+                  <p className="caption caption--strong">
+                    {line.description} · {quantity(line.quantity)}
+                  </p>
+                  <div className="form-grid">
+                    <PartyFinder
+                      label="Supplier"
+                      kind="supplier"
+                      selected={choice.supplier}
+                      onSelect={(party) =>
+                        choose(line, { supplier: party ? { id: party.id, name: party.name } : null })
+                      }
+                      onCreate={(typed) => away("supplier", `line:${key}`, typed)}
+                    />
+                    <Field label="Unit cost">
+                      {(id) => (
+                        <TextInput
+                          id={id}
+                          numeric
+                          inputMode="decimal"
+                          value={choice.unitCost}
+                          onChange={(event) => choose(line, { unitCost: event.target.value })}
+                        />
+                      )}
+                    </Field>
+                  </div>
+                  {choice.supplier && others ? (
+                    <div>
+                      <Button
+                        tone="plain"
+                        size="compact"
+                        onClick={() =>
+                          unplaced
+                            .filter((row) => !choiceOf(row).supplier)
+                            .forEach((row) => choose(row, { supplier: choice.supplier }))
+                        }
+                      >
+                        Use {choice.supplier.name} for the rest
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+            {placed.map((suggestion) => (
+              <Card key={suggestion.supplier_id} title={suggestion.supplier_name ?? "Supplier"} flush>
                 <div className="table-frame">
                   <table className="table table--compact">
                     <thead>

@@ -249,7 +249,7 @@ function EditOrderDialog({ orderId, onClose }: { orderId: string; onClose: () =>
         description: line.description,
         quantity: editable(line.quantity_ordered),
         price: editable(line.unit_price),
-        floor: Math.max(Number(line.quantity_procured), Number(line.quantity_received)),
+        floor: Math.max(Number(line.quantity_procured), Number(line.quantity_on_hand)),
       })),
       customer_reference: loaded.customer_reference ?? "",
       required_by: loaded.required_by ?? "",
@@ -429,8 +429,12 @@ function OrderDetail({
                       <span className="cell-note">−{quantity(line.quantity_cancelled)} cancelled</span>
                     ) : null}
                   </td>
-                  <td className="numeric">{quantity(line.quantity_procured)}</td>
-                  <td className="numeric">{quantity(line.quantity_received)}</td>
+                  <td className="numeric">
+                    {quantity(
+                      Math.max(Number(line.quantity_procured), Number(line.quantity_on_hand)),
+                    )}
+                  </td>
+                  <td className="numeric">{quantity(line.quantity_on_hand)}</td>
                   <td className="numeric">{money(line.unit_price, currency)}</td>
                   <td className="numeric">{money(line.line_total, currency)}</td>
                   <td>

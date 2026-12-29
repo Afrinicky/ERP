@@ -475,7 +475,7 @@ class DispatchService:
         shipment.dispatched_by_id = actor.user_id
         shipment.dispatch_operation_id = operation.id
         shipment.state = ShipmentState.DISPATCHED.value
-        self._db.flush()
+        self._refresh_order(shipment)
         self._audit.record(
             actor,
             "shipment_dispatched",
@@ -690,7 +690,7 @@ class DispatchService:
         shipment.state = state.value
         shipment.delivered_on = today
         shipment.delivery_operation_id = operation.id
-        self._db.flush()
+        self._refresh_order(shipment)
         self._audit.record(
             actor,
             "shipment_delivered",
@@ -781,7 +781,7 @@ class DispatchService:
             operation,
             replacement_owed=replacement_owed,
         )
-        self._db.flush()
+        self._refresh_order(shipment)
         self._audit.record(
             actor,
             "shipment_returned_by_customer",
@@ -1155,7 +1155,7 @@ class DispatchService:
             operation,
             replacement_owed=replacement_owed,
         )
-        self._db.flush()
+        self._refresh_order(shipment)
         self._audit.record(
             actor,
             "shipment_returned_by_customer",
@@ -1166,6 +1166,13 @@ class DispatchService:
             after={"quantity": str(quantity), "replacement_owed": replacement_owed},
         )
         return shipment
+
+    def _refresh_order(self, shipment: Shipment) -> None:
+        """What left, or came back, changes where the order stands."""
+        self._db.flush()
+        order = self._db.get(SalesOrder, shipment.sales_order_fk)
+        if order is not None:
+            self._orders.refresh_position(order)
 
     def _leave_bay(self, order_line: SalesOrderLine, quantity: Decimal) -> None:
         """A unit that will not be staged again: neither dispatched nor assembled now."""

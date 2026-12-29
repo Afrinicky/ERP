@@ -27,11 +27,11 @@ def _ok(response: Any) -> Any:
 class Walk:
     """An order carried as far as a test needs it."""
 
-    def __init__(self, client: TestClient) -> None:
+    def __init__(self, client: TestClient, **product: Any) -> None:
         self.client = client
         self.customer = _party(client, "Banhart Hospital", is_customer=True)
         self.supplier = _party(client, "Shenzhen Medical", is_supplier=True)
-        self.product = _product(client, "MON-1", "Patient monitor")
+        self.product = _product(client, "MON-1", "Patient monitor", **product)
         self.quotation = _ok(
             client.post(
                 f"{API}/quotations",
@@ -322,6 +322,256 @@ class TestGoodsComeBack:
         assert D(deposit["held"]) == D("5000")
         assert agreed > D("5000")
         assert D(walk.now()["balance_due"]) == D("0")
+
+
+class TestWhatIsLeftToBuy:
+    """An order asks for what nobody has supplied yet: no less, and nothing twice."""
+
+    @staticmethod
+    def suggested(walk: Walk, order_id: str | None = None) -> Any:
+        order_id = order_id or walk.order["id"]
+        return _ok(walk.client.get(f"{API}/purchases/orders/suggest/{order_id}"))
+
+    def test_a_line_quoted_with_no_supplier_is_still_to_buy(self, walk: Walk) -> None:
+        quotation = _ok(
+            walk.client.post(
+                f"{API}/quotations",
+                json={
+                    "customer_id": walk.customer["id"],
+                    "lines": [
+                        {
+                            "description": "Sterile swab",
+                            "quantity": "10",
+                            "product_id": walk.product["id"],
+                            "unit_cost": "100",
+                            "margin_method": "markup_on_cost",
+                            "margin_rate": "0.4",
+                        }
+                    ],
+                },
+            )
+        )
+        _ok(walk.client.post(f"{API}/quotations/{quotation['id']}/issue", json={}))
+        _ok(
+            walk.client.post(
+                f"{API}/orders/quotations/{quotation['id']}/acceptance",
+                json={"method": "purchase_order", "reference": "LPO-8"},
+            )
+        )
+        order = _ok(walk.client.post(f"{API}/orders/quotations/{quotation['id']}/convert", json={}))
+        assert D(order["lines"][0]["quantity_to_procure"]) == D("10")
+        (found,) = self.suggested(walk, order["id"])
+        assert found["supplier_id"] is None
+        assert found["supplier_name"] is None
+        (line,) = found["lines"]
+        assert line["sales_order_line_id"] == order["lines"][0]["id"]
+        assert (D(line["quantity"]), D(line["unit_cost"])) == (D("10"), D("100"))
+
+        # The buyer names the supplier, and the order is then fully bought.
+        purchase = _ok(
+            walk.client.post(
+                f"{API}/purchases/orders",
+                json={
+                    "supplier_id": walk.supplier["id"],
+                    "sales_order_id": order["id"],
+                    "lines": found["lines"],
+                },
+            )
+        )
+        assert self.suggested(walk, order["id"]) == []  # on a draft: not offered twice
+        _ok(walk.client.post(f"{API}/purchases/orders/{purchase['id']}/approve"))
+        _ok(walk.client.post(f"{API}/purchases/orders/{purchase['id']}/issue"))
+        assert self.suggested(walk, order["id"]) == []
+
+    def test_goods_delivered_from_stock_are_not_bought_again(self, walk: Walk) -> None:
+        line = walk.order["lines"][0]
+        assert len(self.suggested(walk)) == 1
+        purchase = _ok(
+            walk.client.post(
+                f"{API}/purchases/orders",
+                json={
+                    "supplier_id": walk.supplier["id"],
+                    "purpose": "replenishment",
+                    "lines": [
+                        {
+                            "description": "Patient monitor",
+                            "quantity": "4",
+                            "unit_cost": "1000",
+                            "product_id": walk.product["id"],
+                        }
+                    ],
+                },
+            )
+        )
+        _ok(walk.client.post(f"{API}/purchases/orders/{purchase['id']}/approve"))
+        sent = _ok(walk.client.post(f"{API}/purchases/orders/{purchase['id']}/issue"))
+        _ok(
+            walk.client.post(
+                f"{API}/purchases/receipts",
+                json={
+                    "purchase_order_id": sent["id"],
+                    "lines": [
+                        {
+                            "purchase_order_line_id": sent["lines"][0]["id"],
+                            "quantity_received": "4",
+                        }
+                    ],
+                },
+            )
+        )
+        reserve = f"{API}/inventory/assembly/{walk.order['id']}/lines/{line['id']}/reserve"
+        _ok(walk.client.post(reserve, json={"quantity": "3"}))
+        # Three are held from stock, so one is left to buy.
+        assert D(self.suggested(walk)[0]["lines"][0]["quantity"]) == D("1")
+        _ok(walk.client.post(reserve, json={"quantity": "1"}))
+        assert self.suggested(walk) == []
+
+        walk.deliver()
+        assert self.suggested(walk) == []
+        order = walk.now()
+        assert order["stage"] == "awaiting_payment"
+        assert (order["state"], order["lines"][0]["state"]) == ("fulfilled", "fulfilled")
+        assert D(order["lines"][0]["quantity_to_procure"]) == 0
+        refused = walk.client.post(
+            f"{API}/orders/{walk.order['id']}/cancel", json={"reason": "Mistake"}
+        )
+        assert refused.status_code == 409
+
+    def test_goods_bought_for_the_order_and_delivered_are_not_bought_again(
+        self, walk: Walk
+    ) -> None:
+        walk.buy()
+        assert self.suggested(walk) == []
+        walk.deliver()
+        assert self.suggested(walk) == []
+        assert D(walk.now()["lines"][0]["quantity_to_procure"]) == 0
+
+    def test_a_purchase_for_stock_can_be_tied_to_the_order(self, admin_client: TestClient) -> None:
+        """Bought on demand, but recorded without saying who for."""
+        walk = Walk(admin_client, item_class="non_stock")
+        purchase = _ok(
+            walk.client.post(
+                f"{API}/purchases/orders",
+                json={
+                    "supplier_id": walk.supplier["id"],
+                    "purpose": "replenishment",
+                    "lines": [
+                        {
+                            "description": "Patient monitor",
+                            "quantity": "4",
+                            "unit_cost": "1000",
+                            "product_id": walk.product["id"],
+                        }
+                    ],
+                },
+            )
+        )
+        base = f"{API}/purchases/orders/{purchase['id']}"
+        _ok(walk.client.post(f"{base}/approve"))
+        sent = _ok(walk.client.post(f"{base}/issue"))
+        bought = sent["lines"][0]
+        _ok(
+            walk.client.post(
+                f"{API}/purchases/receipts",
+                json={
+                    "purchase_order_id": sent["id"],
+                    "lines": [{"purchase_order_line_id": bought["id"], "quantity_received": "4"}],
+                },
+            )
+        )
+        assert len(self.suggested(walk)) == 1
+        line = {
+            "line_id": bought["id"],
+            "description": bought["description"],
+            "quantity": "4",
+            "unit_cost": "1000",
+            "product_id": walk.product["id"],
+        }
+        tied = _ok(
+            walk.client.put(
+                base,
+                json={
+                    "supplier_id": walk.supplier["id"],
+                    "sales_order_id": walk.order["id"],
+                    "warehouse_id": sent["warehouse_fk"],
+                    "lines": [line],
+                },
+            )
+        )
+        assert tied["sales_order_number"] == walk.order["number"]
+        assert tied["lines"][0]["sales_order_line_fk"] == walk.order["lines"][0]["id"]
+        assert self.suggested(walk) == []
+        assert walk.now()["stage"] == "ready_to_ship"
+        walk.deliver()
+        assert walk.now()["stage"] == "awaiting_payment"
+
+        # The purchase deleted afterwards does not make delivered goods wanted again.
+        plan = _ok(walk.client.get(f"{API}/purge/purchase-order/{purchase['id']}"))
+        _ok(
+            walk.client.post(
+                f"{API}/purge/purchase-order/{purchase['id']}",
+                json={"confirmation": plan["sentence"], "fingerprint": plan["fingerprint"]},
+            )
+        )
+        now = walk.now()
+        assert D(now["lines"][0]["quantity_procured"]) == 0
+        assert self.suggested(walk) == []
+        assert now["stage"] == "awaiting_payment"
+
+    def test_an_item_put_back_on_a_purchase_still_counts_for_the_order(self, walk: Walk) -> None:
+        draft = self.suggested(walk)[0]
+        purchase = _ok(
+            walk.client.post(
+                f"{API}/purchases/orders",
+                json={
+                    "supplier_id": draft["supplier_id"],
+                    "sales_order_id": walk.order["id"],
+                    "lines": draft["lines"],
+                },
+            )
+        )
+        base = f"{API}/purchases/orders/{purchase['id']}"
+        _ok(walk.client.post(f"{base}/approve"))
+        _ok(walk.client.post(f"{base}/issue"))
+        _ok(
+            walk.client.put(
+                base,
+                json={
+                    "supplier_id": draft["supplier_id"],
+                    "lines": [
+                        {
+                            "description": "Patient monitor",
+                            "quantity": "4",
+                            "unit_cost": "950",
+                            "product_id": walk.product["id"],
+                        }
+                    ],
+                },
+            )
+        )
+        assert self.suggested(walk) == []
+        assert D(walk.now()["lines"][0]["quantity_procured"]) == D("4")
+
+    def test_an_item_on_the_order_is_replaced_by_another(self, walk: Walk) -> None:
+        other = _product(walk.client, "MON-2", "Bedside monitor")
+        changed = _ok(
+            walk.client.put(
+                f"{API}/orders/{walk.order['id']}",
+                json={
+                    "lines": [
+                        {
+                            "description": "Bedside monitor",
+                            "quantity": "2",
+                            "unit_price": "900",
+                            "product_id": other["id"],
+                        }
+                    ]
+                },
+            )
+        )
+        assert [line["description"] for line in changed["lines"]] == ["Bedside monitor"]
+        (found,) = self.suggested(walk)
+        assert (found["supplier_id"], D(found["lines"][0]["quantity"])) == (None, D("2"))
 
 
 class TestCostsAndTheOrderFile:

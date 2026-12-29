@@ -1850,7 +1850,7 @@ def _refresh_states(
     for order_id in sales_orders:
         order = db.get(SalesOrder, order_id)
         if order is not None and order.lines:
-            orders._refresh_position(order)
+            orders.refresh_position(order)
     owed: set[uuid.UUID | None] = set(obligations)
     if owed:
         TaxService(db, clock=clock)._refresh_obligations(business_id, owed)

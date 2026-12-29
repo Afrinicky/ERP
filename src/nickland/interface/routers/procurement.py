@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date
+from decimal import Decimal
 
 from fastapi import APIRouter, Response
 
@@ -214,34 +215,47 @@ def suggest(
     procurement: ProcurementDependency,
     parties: PartyDependency,
 ) -> list[SuggestedOrderReply]:
-    """One draft per supplier, from the sources the quotation chose. Nothing is raised."""
-    found = []
-    for supplier_id, draft in procurement.suggest_from_order(actor, sales_order_id).items():
-        supplier = parties.require(actor, supplier_id)
+    """One draft per supplier, from the sources the quotation chose, then what no supplier
+    was chosen for. Nothing is raised."""
+    found = [
+        SuggestedOrderReply(
+            supplier_id=supplier_id,
+            supplier_name=parties.require(actor, supplier_id).name,
+            currency_code=draft.currency_code,
+            exchange_rate=draft.exchange_rate,
+            expected_on=draft.expected_on,
+            supplier_quotation_id=draft.supplier_quotation_id,
+            lines=[_suggested_line(line) for line in draft.lines],
+        )
+        for supplier_id, draft in procurement.suggest_from_order(actor, sales_order_id).items()
+    ]
+    unplaced = procurement.without_supplier(actor, sales_order_id)
+    if unplaced:
         found.append(
             SuggestedOrderReply(
-                supplier_id=supplier_id,
-                supplier_name=supplier.name,
-                currency_code=draft.currency_code,
-                exchange_rate=draft.exchange_rate,
-                expected_on=draft.expected_on,
-                supplier_quotation_id=draft.supplier_quotation_id,
-                lines=[
-                    PurchaseLineContract(
-                        description=line.description,
-                        quantity=line.quantity,
-                        unit_cost=line.unit_cost,
-                        product_id=line.product_id,
-                        sales_order_line_id=line.sales_order_line_id,
-                        supplier_quotation_line_id=line.supplier_quotation_line_id,
-                        discount_rate=line.discount_rate,
-                        unit_id=line.unit_id,
-                    )
-                    for line in draft.lines
-                ],
+                supplier_id=None,
+                supplier_name=None,
+                currency_code=None,
+                exchange_rate=Decimal("1"),
+                expected_on=None,
+                supplier_quotation_id=None,
+                lines=[_suggested_line(line) for line in unplaced],
             )
         )
     return found
+
+
+def _suggested_line(line: PurchaseLineDraft) -> PurchaseLineContract:
+    return PurchaseLineContract(
+        description=line.description,
+        quantity=line.quantity,
+        unit_cost=line.unit_cost,
+        product_id=line.product_id,
+        sales_order_line_id=line.sales_order_line_id,
+        supplier_quotation_line_id=line.supplier_quotation_line_id,
+        discount_rate=line.discount_rate,
+        unit_id=line.unit_id,
+    )
 
 
 @router.post(

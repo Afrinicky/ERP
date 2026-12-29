@@ -189,16 +189,25 @@ class LinePosition:
     procured: Decimal
     """Ordered from suppliers, or drawn from stock, against this line."""
     received: Decimal
+    supplied: Decimal = ZERO
+    """Held for this line in stock, or already sent to the customer, however it was bought.
+    Goods bought for the line are received and then held, so the two overlap."""
+
+    @property
+    def on_hand(self) -> Decimal:
+        """What the business has, or has already sent, for this line."""
+        return max(self.received, self.supplied)
 
     @property
     def outstanding(self) -> Decimal:
-        """What is still owed to the customer."""
-        return money(max(ZERO, self.ordered - self.cancelled - self.received))
+        """What is still to come in for the customer."""
+        return money(max(ZERO, self.ordered - self.cancelled - self.on_hand))
 
     @property
     def unprocured(self) -> Decimal:
         """What nobody has yet been asked to supply."""
-        return money(max(ZERO, self.ordered - self.cancelled - self.procured))
+        awaited = max(ZERO, self.procured - self.received)
+        return money(max(ZERO, self.outstanding - awaited))
 
     @property
     def state(self) -> SalesOrderLineState:
