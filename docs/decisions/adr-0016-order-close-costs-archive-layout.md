@@ -84,3 +84,12 @@ Goods returned for good are credited in full, whether or not they were paid for.
 been paid on them stays the customer's: the receipt's share becomes unapplied, and a
 deposit's is held again, to refund or use on another bill. The order's figures take a
 cancelled quantity off either as never billed or through its credit note, never both.
+
+## Installing over another version
+
+The installer removes the earlier program files before it copies its own. It used to copy
+over them, so a database step from a branch that was never merged stayed behind, gave the
+migrations two ends and stopped the application from starting. That step is kept in
+`migrations/retired`, outside the main line, so that a database it reached is taken back
+off it and brought forward. Data from a version later than the program is refused by name
+and left unchanged.

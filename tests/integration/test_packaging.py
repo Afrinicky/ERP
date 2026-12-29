@@ -5,13 +5,14 @@ runs before it packages."""
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select, text
 
 from nickland.application.services.documents import DocumentRecordService
 from nickland.application.services.identity import IdentityService
@@ -19,10 +20,12 @@ from nickland.application.services.profile import ProfileService
 from nickland.application.services.setup import SetupRequest, SetupService
 from nickland.documents.service import DocumentRenderService
 from nickland.domain.documents import DocumentKind
-from nickland.persistence.document_models import DocumentAcknowledgement
+from nickland.persistence.document_models import DocumentAcknowledgement, IssuedDocument
 from nickland.persistence.engine import create_database_engine, create_session_factory
 from nickland.persistence.schema import (
     MIGRATIONS,
+    RETIRED,
+    NewerDataError,
     _config,
     current_revision,
     ensure_current,
@@ -124,6 +127,100 @@ class TestFirstStart:
             engine.dispose()
 
 
+def _with_retired(url: str) -> Config:
+    config = _config(url)
+    config.set_main_option("path_separator", "newline")
+    config.set_main_option(
+        "version_locations", f"{MIGRATIONS / 'versions'}\n{MIGRATIONS / 'retired'}"
+    )
+    return config
+
+
+class TestRetiredStep:
+    """An installer built from a branch that was never merged left its own step behind."""
+
+    def test_the_main_line_has_one_end_and_no_retired_step(self) -> None:
+        def steps(folder: str) -> set[str]:
+            return {path.name.split("_")[0] for path in (MIGRATIONS / folder).glob("*.py")}
+
+        assert head_revision() in steps("versions")
+        assert steps("retired") == set(RETIRED)
+        assert not steps("versions") & set(RETIRED)
+
+    def test_a_database_it_reached_is_brought_forward_whole(self, standalone: Settings) -> None:
+        engine = create_database_engine(standalone)
+        try:
+            ensure_current(standalone, engine)
+            clock = FixedClock(datetime(2026, 11, 5, 9, 30, tzinfo=UTC))
+            with create_session_factory(engine)() as db:
+                made = SetupService(db, clock=clock).provision(
+                    SetupRequest(
+                        business_name="Upgrade Test",
+                        administrator_username="proprietor",
+                        administrator_full_name="P. Proprietor",
+                        administrator_password=ADMIN_PASSWORD,
+                        theme_preset="charcoal",
+                    )
+                )
+                actor = (
+                    IdentityService(db, clock=clock)
+                    .sign_in("proprietor", ADMIN_PASSWORD, business_id=made.business_id)
+                    .actor
+                )
+                ProfileService(db).set_signature(actor, SIGNATURE, "image/png")
+                records = DocumentRecordService(db, clock=clock)
+                context = records.sample_context(made.business_id, DocumentKind.DELIVERY_NOTE)
+                renderer = DocumentRenderService(db, clock=clock)
+                first = renderer.issue(actor, "delivery_note", replace(context, number="DN-1"))
+                second = renderer.issue(actor, "delivery_note", replace(context, number="DN-2"))
+                # A number that already reads as the first one marked with its revision.
+                other = renderer.issue(actor, "delivery_note", replace(context, number="DN-1/1"))
+                records.acknowledge(actor, first.id, recipient_name="A. Mensah")
+                sent = {item.id: item.content_hash for item in (first, second, other)}
+                replaced_id, standing_id, other_id = first.id, second.id, other.id
+                db.commit()
+
+            # As the retired version left it: one number, corrected once.
+            step, main_line = next(iter(RETIRED.items()))
+            url = str(engine.url)
+            command.downgrade(_config(url), main_line)
+            command.upgrade(_with_retired(url), step)
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "UPDATE issued_documents SET number = 'DN-1', revision = 2, "
+                        "supersedes_fk = (SELECT id FROM issued_documents WHERE number = 'DN-1') "
+                        "WHERE number = 'DN-2'"
+                    )
+                )
+
+            assert ensure_current(standalone, engine) == (step, head_revision())
+            assert list(standalone.backup_directory.glob(f"before-upgrade-{step}-*.db"))
+            with create_session_factory(engine)() as db:
+                kept = {row.id: row for row in db.scalars(select(IssuedDocument))}
+                assert {key: row.content_hash for key, row in kept.items()} == sent
+                assert kept[standing_id].number == "DN-1"
+                assert kept[replaced_id].number == "DN-1/1-2"
+                assert kept[other_id].number == "DN-1/1"
+                assert db.scalar(select(func.count()).select_from(DocumentAcknowledgement)) == 1
+            columns = {item["name"] for item in inspect(engine).get_columns("issued_documents")}
+            assert columns == {column.name for column in IssuedDocument.__table__.columns}
+        finally:
+            engine.dispose()
+
+    def test_data_from_a_newer_version_is_left_alone(self, standalone: Settings) -> None:
+        engine = create_database_engine(standalone)
+        try:
+            ensure_current(standalone, engine)
+            with engine.begin() as connection:
+                connection.execute(text("UPDATE alembic_version SET version_num = 'ffffffffffff'"))
+            with pytest.raises(NewerDataError, match="newer version"):
+                ensure_current(standalone, engine)
+            assert current_revision(engine) == "ffffffffffff"
+        finally:
+            engine.dispose()
+
+
 class TestBundle:
     def test_from_source_there_is_no_bundle_and_nothing_to_prepare(self) -> None:
         assert bundle_root() is None
@@ -161,6 +258,12 @@ def test_the_self_test_finds_the_interface_and_draws_a_pdf(
 
     assert self_test() == 0
     assert '"pdf": true' in capsys.readouterr().out
+
+
+def test_an_upgrade_replaces_the_program_whole() -> None:
+    script = (ROOT / "packaging" / "installer.iss").read_text(encoding="utf-8")
+    cleared = script.split("[InstallDelete]")[1].split("[")[0]
+    assert 'Name: "{app}\\_internal"' in cleared
 
 
 def test_the_packaging_files_are_present() -> None:

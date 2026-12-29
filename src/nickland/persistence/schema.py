@@ -5,6 +5,9 @@ behind the code. Either way the standalone application applies the migrations be
 serves anything. Before changing an existing database it copies it aside, so an upgrade
 that goes wrong can be undone by putting the copy back.
 
+A step that shipped in an installer but never reached the main line is kept in
+``migrations/retired``: a database it reached is taken back off it, then brought forward.
+
 The LAN host does not upgrade itself: its schema is changed by its owner role with
 ``nickland-host upgrade``, and the host refuses to serve a schema that is behind.
 """
@@ -26,6 +29,19 @@ from nickland.platform.config import Settings
 
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
 
+RETIRED = {"b14d7c9a52e1": "3d034cf54ce5"}
+"""Each retired step, and the step on the main line it was taken from."""
+
+
+class NewerDataError(RuntimeError):
+    """The database was last opened by a version later than this one."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This business was last opened with a newer version of Nickland ERP. "
+            "Nothing has been changed. Install the latest version to open it."
+        )
+
 
 def _config(url: str) -> Config:
     config = Config()
@@ -34,8 +50,25 @@ def _config(url: str) -> Config:
     return config
 
 
+def _scripts() -> ScriptDirectory:
+    return ScriptDirectory.from_config(_config("sqlite://"))
+
+
 def head_revision() -> str | None:
-    return ScriptDirectory.from_config(_config("sqlite://")).get_current_head()
+    return _scripts().get_current_head()
+
+
+def _known(revision: str) -> bool:
+    return any(script.revision == revision for script in _scripts().walk_revisions())
+
+
+def _leave_retired(url: str, revision: str) -> None:
+    config = _config(url)
+    config.set_main_option("path_separator", "newline")
+    config.set_main_option(
+        "version_locations", f"{MIGRATIONS / 'versions'}\n{MIGRATIONS / 'retired'}"
+    )
+    command.downgrade(config, RETIRED[revision])
 
 
 def current_revision(engine: Engine) -> str | None:
@@ -73,9 +106,14 @@ def ensure_current(settings: Settings, engine: Engine) -> tuple[str | None, str 
     head = head_revision()
     if before == head:
         return before, head
+    if before is not None and before not in RETIRED and not _known(before):
+        raise NewerDataError
     if before is not None:
         _copy_aside(settings, before)
-    command.upgrade(_config(engine.url.render_as_string(hide_password=False)), "head")
+    url = engine.url.render_as_string(hide_password=False)
+    if before in RETIRED:
+        _leave_retired(url, before)
+    command.upgrade(_config(url), "head")
     return before, current_revision(engine)
 
 
@@ -86,6 +124,8 @@ def restore_copy(copy: Path, settings: Settings) -> None:
 
 __all__ = [
     "MIGRATIONS",
+    "RETIRED",
+    "NewerDataError",
     "current_revision",
     "ensure_current",
     "head_revision",
