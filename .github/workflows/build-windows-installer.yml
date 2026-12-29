@@ -1,7 +1,7 @@
 name: Build Windows Installer
 
 # Builds NicklandERP-Setup-<version>.exe on a Windows runner, the same way SECH_LIMS is
-# packaged: run by hand from the Actions tab, or on every push to main, and uploaded as the
+# packaged: on every push to main, or by hand from the Actions tab, always from main, and uploaded as the
 # Nickland_ERP_Windows_Installer artifact. A tag such as v0.2.0 also publishes it as a
 # GitHub release.
 #
@@ -29,8 +29,12 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: Checkout repository
+      # Every installer is main's, whichever branch is picked when it is run by hand: one
+      # built from another branch does not agree with the data main's version leaves.
+      - name: Checkout main
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
