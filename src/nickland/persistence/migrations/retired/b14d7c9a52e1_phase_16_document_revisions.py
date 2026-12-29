@@ -54,15 +54,28 @@ def upgrade() -> None:
 def downgrade() -> None:
     # The revision that stands keeps the number. One it replaced keeps its bytes under the
     # number marked with its revision, so that the number alone is unique again.
-    op.execute(
+    connection = op.get_bind()
+    rows = connection.execute(
         sa.text(
-            "UPDATE issued_documents SET number = number || '/' || CAST(revision AS VARCHAR(8)) "
-            "WHERE EXISTS (SELECT 1 FROM issued_documents AS later "
-            "WHERE later.business_id = issued_documents.business_id "
-            "AND later.number = issued_documents.number "
-            "AND later.revision > issued_documents.revision)"
+            "SELECT id, business_id, number, revision FROM issued_documents "
+            "ORDER BY number, revision DESC"
         )
-    )
+    ).all()
+    taken = {(row.business_id, row.number) for row in rows}
+    standing: set[tuple[object, str]] = set()
+    for row in rows:
+        if (row.business_id, row.number) not in standing:
+            standing.add((row.business_id, row.number))
+            continue
+        mark, again = f"/{row.revision}", 1
+        while (row.business_id, number := row.number[: 40 - len(mark)] + mark) in taken:
+            again += 1
+            mark = f"/{row.revision}-{again}"
+        taken.add((row.business_id, number))
+        connection.execute(
+            sa.text("UPDATE issued_documents SET number = :number WHERE id = :id"),
+            {"number": number, "id": row.id},
+        )
     with op.batch_alter_table("issued_documents", schema=None) as batch_op:
         batch_op.drop_constraint(
             "fk_issued_documents_supersedes_fk_issued_documents", type_="foreignkey"

@@ -173,9 +173,11 @@ class TestRetiredStep:
                 renderer = DocumentRenderService(db, clock=clock)
                 first = renderer.issue(actor, "delivery_note", replace(context, number="DN-1"))
                 second = renderer.issue(actor, "delivery_note", replace(context, number="DN-2"))
+                # A number that already reads as the first one marked with its revision.
+                other = renderer.issue(actor, "delivery_note", replace(context, number="DN-1/1"))
                 records.acknowledge(actor, first.id, recipient_name="A. Mensah")
-                sent = {first.id: first.content_hash, second.id: second.content_hash}
-                replaced_id, standing_id = first.id, second.id
+                sent = {item.id: item.content_hash for item in (first, second, other)}
+                replaced_id, standing_id, other_id = first.id, second.id, other.id
                 db.commit()
 
             # As the retired version left it: one number, corrected once.
@@ -198,7 +200,8 @@ class TestRetiredStep:
                 kept = {row.id: row for row in db.scalars(select(IssuedDocument))}
                 assert {key: row.content_hash for key, row in kept.items()} == sent
                 assert kept[standing_id].number == "DN-1"
-                assert kept[replaced_id].number == "DN-1/1"
+                assert kept[replaced_id].number == "DN-1/1-2"
+                assert kept[other_id].number == "DN-1/1"
                 assert db.scalar(select(func.count()).select_from(DocumentAcknowledgement)) == 1
             columns = {item["name"] for item in inspect(engine).get_columns("issued_documents")}
             assert columns == {column.name for column in IssuedDocument.__table__.columns}
