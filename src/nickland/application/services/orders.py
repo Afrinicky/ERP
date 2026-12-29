@@ -8,6 +8,7 @@ figures on the order are the figures that were offered, because they were copied
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -18,14 +19,14 @@ from sqlalchemy.orm import Session as DbSession
 
 from nickland.application.audit import AuditRecorder
 from nickland.application.context import AnyActor
-from nickland.application.services.inventory import InventoryService
+from nickland.application.services.inventory import InventoryService, open_quantity
 from nickland.application.services.organisation import OrganisationService
 from nickland.application.services.quotations import QuotationService
 from nickland.application.services.receivables import withholding_due
 from nickland.application.services.stock import holds_stock, ships
 from nickland.domain.errors import ConflictError, NotFoundError, ValidationError
 from nickland.domain.finance import InvoiceState
-from nickland.domain.inventory import MovementType
+from nickland.domain.inventory import MovementType, ReservationState
 from nickland.domain.money import ZERO, divide, money, present, rounding_allowance
 from nickland.domain.orders import (
     AcceptanceMethod,
@@ -40,10 +41,12 @@ from nickland.domain.pricing import QuotationState
 from nickland.persistence.base import as_dict
 from nickland.persistence.catalogue_models import Product
 from nickland.persistence.finance_models import CustomerDeposit, SalesInvoice
+from nickland.persistence.inventory_models import StockReservation
 from nickland.persistence.models import Business
 from nickland.persistence.order_models import (
     CustomerAcceptance,
     PurchaseOrder,
+    PurchaseOrderLine,
     SalesOrder,
     SalesOrderLine,
 )
@@ -294,7 +297,7 @@ class SalesOrderService:
         self._db.flush()
         order.withholding_expected = self._expected_withholding(actor, order)
         self._reserve_stock_part(actor, quotation, order)
-        self._refresh_position(order)
+        self.refresh_position(order)
         self._audit.record(
             actor,
             "sales_order_converted",
@@ -524,9 +527,10 @@ class SalesOrderService:
             product = self._db.get(Product, line.product_fk) if line.product_fk else None
             return ships(product)
 
+        positions = dict(zip((line.id for line in order.lines), self.position(order), strict=True))
         shipped = [line for line in live if travels(line)]
         delivered = all(line.quantity_delivered >= wanted(line) for line in shipped) and all(
-            line.quantity_received >= wanted(line) for line in live if line not in shipped
+            positions[line.id].outstanding <= ZERO for line in live if line not in shipped
         )
         if delivered and all(line.quantity_invoiced >= wanted(line) for line in live):
             outstanding = sum(
@@ -544,22 +548,49 @@ class SalesOrderService:
             return "to_invoice"
         if any(line.quantity_dispatched > line.quantity_delivered for line in shipped):
             return "in_transit"
-        if all(line.quantity_received >= wanted(line) for line in live):
+        if all(positions[line.id].outstanding <= ZERO for line in live):
             return "ready_to_ship"
         if any(line.quantity_procured > line.quantity_received for line in live):
             return "awaiting_supplier"
         return "to_source"
 
     def position(self, order: SalesOrder) -> list[LinePosition]:
+        """Where each line stands. Goods held from stock for a line, or sent out on it,
+        need no buying, whichever purchase brought them in."""
+        held = self._held_for(order)
         return [
             LinePosition(
                 ordered=line.quantity_ordered,
                 cancelled=line.quantity_cancelled,
                 procured=line.quantity_procured,
                 received=line.quantity_received,
+                supplied=money(line.quantity_dispatched + held.get(line.id, ZERO)),
             )
             for line in order.lines
         ]
+
+    def _held_for(self, order: SalesOrder) -> dict[uuid.UUID, Decimal]:
+        """Stock reserved for each line that is not already covered without it."""
+        short = [
+            line.id
+            for line in order.lines
+            if max(line.quantity_received, line.quantity_dispatched)
+            < line.quantity_ordered - line.quantity_cancelled
+        ]
+        if not short:
+            return {}
+        held: dict[uuid.UUID, Decimal] = {}
+        for reservation in self._db.scalars(
+            select(StockReservation).where(
+                StockReservation.sales_order_line_fk.in_(short),
+                StockReservation.state == ReservationState.ACTIVE.value,
+            )
+        ):
+            assert reservation.sales_order_line_fk is not None
+            held[reservation.sales_order_line_fk] = held.get(
+                reservation.sales_order_line_fk, ZERO
+            ) + open_quantity(reservation)
+        return held
 
     # -- changes ----------------------------------------------------------------------
 
@@ -580,16 +611,20 @@ class SalesOrderService:
             raise ValidationError("The cancelled quantity is above zero.", field="quantity")
         if not reason.strip():
             raise ValidationError("A cancellation records why.", field="reason")
-        remaining = line.quantity_ordered - line.quantity_cancelled - line.quantity_received
+        remaining = (
+            line.quantity_ordered
+            - line.quantity_cancelled
+            - max(line.quantity_received, line.quantity_dispatched)
+        )
         if quantity > remaining:
             raise ConflictError(
                 f"Only {remaining} of line {line.position} is still outstanding; what has "
-                "been received cannot be cancelled.",
+                "been received or sent out cannot be cancelled.",
                 outstanding=str(remaining),
             )
         before = as_dict(line)
         line.quantity_cancelled = line.quantity_cancelled + quantity
-        self._refresh_position(order)
+        self.refresh_position(order)
         self._audit.record(
             actor,
             "sales_order_line_cancelled",
@@ -625,11 +660,35 @@ class SalesOrderService:
         order.notes = (draft.notes or "").strip() or None
 
         existing = {line.id: line for line in order.lines}
-        kept: set[uuid.UUID] = set()
+        kept = {item.line_id for item in draft.lines if item.line_id in existing}
         net_change = ZERO
         tax_change = ZERO
         cost_change = ZERO
         added: list[SalesOrderLine] = []
+        for line_id, dropped in existing.items():
+            if line_id in kept:
+                continue
+            if (
+                max(
+                    dropped.quantity_procured,
+                    dropped.quantity_received,
+                    dropped.quantity_dispatched,
+                    dropped.quantity_invoiced,
+                )
+                > ZERO
+            ):
+                raise ConflictError(
+                    f"{dropped.description}: it has been sourced, shipped or invoiced, so the "
+                    "line stays. Cancel what is outstanding on it instead.",
+                    field="lines",
+                )
+            net_change -= dropped.line_total
+            tax_change -= dropped.tax_amount
+            cost_change -= dropped.quantity_ordered * dropped.expected_unit_cost
+            order.lines.remove(dropped)
+        vacate_places(
+            self._db, order.lines, [item.line_id for item in draft.lines], len(kept) < len(existing)
+        )
         for position, item in enumerate(draft.lines, start=1):
             description = item.description.strip()
             if not description:
@@ -649,8 +708,8 @@ class SalesOrderService:
                 if product is None or product.business_id != order.business_id:
                     raise NotFoundError("Product not found.")
             line_total = present(item.unit_price * item.quantity, order.precision)
-            line = existing.get(item.line_id) if item.line_id is not None else None
-            if line is None:
+            found = existing.get(item.line_id) if item.line_id is not None else None
+            if found is None:
                 line = SalesOrderLine(
                     business_id=order.business_id,
                     position=position,
@@ -669,7 +728,7 @@ class SalesOrderService:
                 added.append(line)
                 net_change += line.line_total
                 continue
-            kept.add(line.id)
+            line = found
             floor = max(
                 line.quantity_procured,
                 line.quantity_received,
@@ -710,27 +769,6 @@ class SalesOrderService:
             line.tax_amount = new_tax
             if not had_basis and line.line_total > ZERO:
                 added.append(line)
-        for line_id, line in existing.items():
-            if line_id in kept:
-                continue
-            if (
-                max(
-                    line.quantity_procured,
-                    line.quantity_received,
-                    line.quantity_dispatched,
-                    line.quantity_invoiced,
-                )
-                > ZERO
-            ):
-                raise ConflictError(
-                    f"{line.description}: it has been sourced, shipped or invoiced, so the "
-                    "line stays. Cancel what is outstanding on it instead.",
-                    field="lines",
-                )
-            net_change -= line.line_total
-            tax_change -= line.tax_amount
-            cost_change -= line.quantity_ordered * line.expected_unit_cost
-            order.lines.remove(line)
         self._db.flush()
 
         # Lines with no tax to scale from are taxed as the invoice will tax them.
@@ -760,7 +798,7 @@ class SalesOrderService:
         order.total_payable = money(order.total_payable + net_change + tax_change)
         order.withholding_expected = self._expected_withholding(actor, order)
         order.expected_cost_total = money(order.expected_cost_total + cost_change)
-        self._refresh_position(order)
+        self.refresh_position(order)
         self._audit.record(
             actor,
             "sales_order_amended",
@@ -818,16 +856,18 @@ class SalesOrderService:
         order = self.require(actor, order_id)
         if not reason.strip():
             raise ValidationError("A cancellation records why.", field="reason")
-        if any(line.quantity_received > ZERO for line in order.lines):
+        if any(
+            max(line.quantity_received, line.quantity_dispatched) > ZERO for line in order.lines
+        ):
             raise ConflictError(
-                f"Order {order.number} has received goods and cannot be cancelled outright. "
+                f"Order {order.number} has goods received or sent out, so it cannot be cancelled. "
                 "Cancel the outstanding quantity line by line.",
             )
         for line in order.lines:
             line.quantity_cancelled = line.quantity_ordered
         order.cancelled_at = self._clock.now()
         order.cancellation_reason = reason.strip()
-        self._refresh_position(order)
+        self.refresh_position(order)
         self._audit.record(
             actor,
             "sales_order_cancelled",
@@ -892,18 +932,19 @@ class SalesOrderService:
     def record_procured(self, line: SalesOrderLine, quantity: Decimal) -> None:
         """A purchase order line was issued against this line."""
         line.quantity_procured = line.quantity_procured + quantity
-        self._refresh_position(line.order)
+        self.refresh_position(line.order)
 
     def record_received(self, line: SalesOrderLine, quantity: Decimal) -> None:
         """Goods for this line arrived and were accepted."""
         line.quantity_received = line.quantity_received + quantity
-        self._refresh_position(line.order)
+        self.refresh_position(line.order)
 
     def record_actual_cost(self, line: SalesOrderLine, unit_cost: Decimal) -> None:
         """The supplier's invoice is posted, so the cost is now known."""
         line.actual_unit_cost = unit_cost
 
-    def _refresh_position(self, order: SalesOrder) -> None:
+    def refresh_position(self, order: SalesOrder) -> None:
+        """Work out again where each line, and so the order, stands."""
         positions = self.position(order)
         for line, position in zip(order.lines, positions, strict=True):
             line.state = position.state.value
@@ -1002,6 +1043,23 @@ def summary_of(order: SalesOrder, purchase_orders: list[PurchaseOrder]) -> dict[
         "purchase_orders": len(purchase_orders),
         "purchase_order_numbers": [item.number for item in purchase_orders if item.number],
     }
+
+
+def vacate_places(
+    db: DbSession,
+    lines: Sequence[SalesOrderLine] | Sequence[PurchaseOrderLine],
+    wanted: Sequence[uuid.UUID | None],
+    dropped: bool,
+) -> None:
+    """Before an edit gives out the lines' places again, clear those that change hands: two
+    lines may not hold one place, even on the way."""
+    places = {line_id: place for place, line_id in enumerate(wanted, start=1)}
+    if not dropped and all(line.position == places.get(line.id) for line in lines):
+        return
+    clear = len(wanted) + max((line.position for line in lines), default=0)
+    for line in lines:
+        line.position += clear
+    db.flush()
 
 
 def _business_of(actor: AnyActor) -> uuid.UUID:

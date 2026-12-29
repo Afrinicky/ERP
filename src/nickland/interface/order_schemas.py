@@ -133,6 +133,10 @@ class SalesOrderLineReply(Reply):
     quantity_cancelled: Decimal
     quantity_procured: Decimal
     quantity_received: Decimal
+    quantity_on_hand: Decimal
+    """Received, held from stock, or already sent to the customer."""
+    quantity_to_procure: Decimal
+    """What nobody has yet been asked to supply."""
     state: str
     unit_price: Decimal
     line_total: Decimal
@@ -285,10 +289,11 @@ class PurchaseOrderReply(Reply):
 
 
 class SuggestedOrderReply(Reply):
-    """A purchase order the buyer may raise, from the quotation's chosen sources."""
+    """A purchase order the buyer may raise, from the quotation's chosen sources. With no
+    supplier, its lines are still to buy and the buyer names one."""
 
-    supplier_id: uuid.UUID
-    supplier_name: str
+    supplier_id: uuid.UUID | None
+    supplier_name: str | None
     currency_code: str | None
     exchange_rate: Decimal
     expected_on: date | None

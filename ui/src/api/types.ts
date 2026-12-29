@@ -1818,6 +1818,10 @@ export interface SalesOrderLine {
   quantity_cancelled: string;
   quantity_procured: string;
   quantity_received: string;
+  /** Received, held from stock, or already sent to the customer. */
+  quantity_on_hand: string;
+  /** What nobody has yet been asked to supply. */
+  quantity_to_procure: string;
   state: 'open' | 'backordered' | 'fulfilled' | 'cancelled';
   unit_price: string;
   line_total: string;
@@ -1928,8 +1932,9 @@ export interface PurchaseOrderInput {
 }
 
 export interface SuggestedOrder {
-  supplier_id: string;
-  supplier_name: string;
+  /** Empty for what no supplier was chosen for: the buyer names one. */
+  supplier_id: string | null;
+  supplier_name: string | null;
   currency_code: string | null;
   exchange_rate: string;
   expected_on: string | null;

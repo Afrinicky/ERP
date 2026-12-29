@@ -13,6 +13,7 @@ from nickland.application.services.orders import (
     SalesOrderService,
 )
 from nickland.domain.money import present
+from nickland.domain.orders import order_state
 from nickland.interface.dependencies import (
     ActorDependency,
     PartyDependency,
@@ -44,6 +45,7 @@ def _reply(
     settlement = orders.settlement(order)
     quotation = orders.quotation_of(order)
     precision = order.precision
+    positions = orders.position(order)
     return SalesOrderReply(
         id=order.id,
         number=order.number,
@@ -54,7 +56,7 @@ def _reply(
         customer_fk=order.customer_fk,
         customer_name=customer.name,
         customer_reference=order.customer_reference,
-        state=order.state,
+        state=order_state(positions).value,
         stage=orders.stage(order),
         ordered_on=order.ordered_on,
         required_by=order.required_by,
@@ -84,14 +86,16 @@ def _reply(
                 quantity_cancelled=line.quantity_cancelled,
                 quantity_procured=line.quantity_procured,
                 quantity_received=line.quantity_received,
-                state=line.state,
+                quantity_on_hand=position.on_hand,
+                quantity_to_procure=position.unprocured,
+                state=position.state.value,
                 unit_price=present(line.unit_price, precision),
                 line_total=present(line.line_total, precision),
                 tax_amount=present(line.tax_amount, precision),
                 substituted_from_product_fk=line.substituted_from_product_fk,
                 substitution_reason=line.substitution_reason,
             )
-            for line in order.lines
+            for line, position in zip(order.lines, positions, strict=True)
         ],
         purchase_order_numbers=[item.number for item in linked if item.number],
     )
