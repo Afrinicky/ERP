@@ -55,7 +55,7 @@ type Open =
   | { kind: "deliver"; shipment: Shipment }
   | { kind: "deposit" }
   | { kind: "receipt" }
-  | { kind: "due" }
+  | { kind: "due"; thenInvoice?: boolean }
   | { kind: "pro-forma" }
   | { kind: "invoice-pdf"; invoiceId: string; number: string };
 
@@ -155,6 +155,15 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
     onError: (error) => toast.show("error", describe(error).message),
   });
   const told = (error: unknown) => toast.show("error", describe(error).message);
+  const openFirstInvoice = async () => {
+    try {
+      const [bill] = await api.receivables.invoices({ order_id: order.id });
+      if (bill) setOpen({ kind: "invoice-pdf", invoiceId: bill.id, number: bill.number });
+      else toast.show("error", "Nothing has been received on this order to invoice yet.");
+    } catch (error) {
+      told(error);
+    }
+  };
 
   const live = order.lines.filter((line) => line.state !== "cancelled");
   const bought = live.filter((line) => line.source_kind === "supplier");
@@ -248,7 +257,15 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
 
   const waybill = consignments.map((item) => item.waybill).find((link) => link !== null) ?? null;
   const customer = { id: order.customer_fk, name: order.customer_name ?? "Customer" };
-  const firstBill = (invoices.data ?? [])[0];
+  const bills = invoices.data ?? [];
+  const firstBill = bills[0];
+  /* Delivered before delivery billed by itself: the invoice is made when it is asked for. */
+  const unbilled =
+    invoices.isSuccess &&
+    lines.isSuccess &&
+    !invoiced &&
+    (delivered || (!ships && received)) &&
+    order.state !== "cancelled";
   const priced = (proFormas.data ?? []).filter((item) => !item.replaced_at && !item.cancelled_at);
   const paidIn = payments.data ?? [];
   const lastPayment = paidIn[paidIn.length - 1];
@@ -295,6 +312,29 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
                 onClick={() => void openIssued(waybill).catch(told)}
               >
                 Waybill PDF
+              </Button>
+            ) : null}
+            {can("document.issue")
+              ? bills.map((bill) => (
+                  <Button
+                    key={bill.id}
+                    tone="plain"
+                    size="compact"
+                    onClick={() =>
+                      setOpen({ kind: "invoice-pdf", invoiceId: bill.id, number: bill.number })
+                    }
+                  >
+                    {bills.length > 1 ? bill.number : "Sales invoice PDF"}
+                  </Button>
+                ))
+              : null}
+            {unbilled && can("document.issue") ? (
+              <Button
+                tone="plain"
+                size="compact"
+                onClick={() => setOpen({ kind: "due", thenInvoice: true })}
+              >
+                Sales invoice PDF
               </Button>
             ) : null}
             {lastPayment && can("document.issue") ? (
@@ -452,6 +492,7 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
           order={order}
           unbilled={finished && !invoiced}
           onClose={() => setOpen(null)}
+          onSaved={open.thenInvoice ? () => void openFirstInvoice() : undefined}
         />
       ) : null}
       {open?.kind === "pro-forma" ? (
@@ -489,11 +530,13 @@ function PaymentDueDialog({
   order,
   unbilled,
   onClose,
+  onSaved,
 }: {
   order: SalesOrder;
   /** Delivered but not yet on the customer's account: setting the date puts it there. */
   unbilled: boolean;
   onClose: () => void;
+  onSaved?: () => void;
 }) {
   const client = useQueryClient();
   const toast = useToast();
@@ -507,6 +550,7 @@ function PaymentDueDialog({
       void client.invalidateQueries({ queryKey: ["sales"] });
       void client.invalidateQueries({ queryKey: ["receivables"] });
       onClose();
+      onSaved?.();
     },
     onError: (error) => toast.show("error", describe(error).message),
   });
