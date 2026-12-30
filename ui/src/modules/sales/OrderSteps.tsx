@@ -266,6 +266,8 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
     !invoiced &&
     (delivered || (!ships && received)) &&
     order.state !== "cancelled";
+  const canBill =
+    can("sales_invoice.issue") || can("receipt.manage") || can("proof_of_delivery.capture");
   const priced = (proFormas.data ?? []).filter((item) => !item.replaced_at && !item.cancelled_at);
   const paidIn = payments.data ?? [];
   const lastPayment = paidIn[paidIn.length - 1];
@@ -328,7 +330,7 @@ export function OrderSteps({ order }: { order: SalesOrder }) {
                   </Button>
                 ))
               : null}
-            {unbilled && can("document.issue") ? (
+            {unbilled && canBill && can("document.issue") ? (
               <Button
                 tone="plain"
                 size="compact"
