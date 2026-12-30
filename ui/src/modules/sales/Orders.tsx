@@ -552,8 +552,8 @@ function OrderRelated({ order }: { order: SalesOrder }) {
             empty="None yet"
           />,
         ],
-        (invoices.data ?? []).length > 0 && [
-          "Customer account",
+        can("receivable.view") && [
+          "Sales invoice",
           <RecordLinks
             kind="invoice"
             items={(invoices.data ?? []).map((item) => ({ id: item.id, label: item.number }))}
